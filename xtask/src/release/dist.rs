@@ -57,13 +57,24 @@ pub fn release_files(version: &str) -> Vec<String> {
     files
 }
 
-/// The `cargo build` command for one target.
+/// The targets built with `cargo zigbuild` (ORD-141): the release
+/// container has no other C compiler for them, and C dependencies such as
+/// aws-lc need one.
+pub const ZIGBUILD_TARGETS: &[&str] = &["aarch64-unknown-linux-musl"];
+
+/// The `cargo build` command for one target, or `cargo zigbuild` for a
+/// target in [`ZIGBUILD_TARGETS`].
 #[must_use]
 pub fn build_command(root: &Path, target: &str) -> Cmd {
+    let build = if ZIGBUILD_TARGETS.contains(&target) {
+        "zigbuild"
+    } else {
+        "build"
+    };
     let mut cmd = Cmd::new("cargo")
         .dir(root)
         .args([
-            "build",
+            build,
             "--release",
             "--locked",
             "--offline",
@@ -513,10 +524,18 @@ mod tests {
         assert!(cmd.interactive);
         assert_eq!(
             cmd.display(),
-            "cargo build --release --locked --offline --target aarch64-unknown-linux-musl \
+            "cargo zigbuild --release --locked --offline --target aarch64-unknown-linux-musl \
              --package ordin --package ordind --package ordin-helper --package ordin-build-bin \
              --package ordin-repo-bin --package ordin-rescue"
         );
+        // Every other target uses cargo build.
+        for target in TARGETS.iter().filter(|t| !ZIGBUILD_TARGETS.contains(t)) {
+            let cmd = build_command(Path::new("/src"), target);
+            assert!(
+                cmd.display().starts_with("cargo build --release"),
+                "{target}"
+            );
+        }
     }
 
     #[test]

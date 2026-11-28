@@ -125,10 +125,15 @@ fn dist_builds_every_target_and_packs_deterministic_archives() {
     let builds = fake.calls_to("cargo");
     assert_eq!(builds.len(), TARGETS.len());
     for (args, target) in builds.iter().zip(TARGETS) {
+        let build = if dist::ZIGBUILD_TARGETS.contains(target) {
+            "zigbuild"
+        } else {
+            "build"
+        };
         assert_eq!(
             args[..6],
             [
-                "build",
+                build,
                 "--release",
                 "--locked",
                 "--offline",

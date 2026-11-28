@@ -10,7 +10,7 @@ use std::path::Path;
 
 use ordin_core::{Digest, Facet};
 use ordin_manifest::Manifest;
-use ordin_sign::Signature;
+use ordin_sign::{Bundle, Signature};
 use ordin_tree::chunk::{ChunkIndex, ChunkParams, IndexFile, chunk_file};
 use ordin_tree::{File, FileDigests, Kind, Tree, TreePath};
 
@@ -56,6 +56,10 @@ pub struct Package<'a> {
     /// Signatures over the package's identity, at most one per key, in
     /// any order. They are written sorted by key.
     pub signatures: &'a [Signature],
+    /// Keyless signatures over the package's identity, at most one per
+    /// identity and issuer, in any order. They are written after the
+    /// signatures, sorted by identity, then issuer.
+    pub bundles: &'a [Bundle],
 }
 
 /// How to write.
@@ -311,16 +315,19 @@ fn copy_blob<W: Write>(
     Ok(())
 }
 
-/// Adds the signature layers, sorted by key, after checking that each is
-/// for `package` and that no key signs twice.
+/// Adds the signature layers, sorted by key, then the keyless signature
+/// layers, sorted by identity and issuer, after checking that each is for
+/// `package` and that no key or identity signs twice.
 fn add_signatures(
     contents: &mut Contents,
     package: Digest,
     signatures: &[Signature],
+    bundles: &[Bundle],
 ) -> Result<(), WriteError> {
-    if signatures.len() > MAX_SIGNATURES {
+    let count = signatures.len() + bundles.len();
+    if count > MAX_SIGNATURES {
         return Err(WriteError::TooManySignatures {
-            count: signatures.len(),
+            count,
             max: MAX_SIGNATURES,
         });
     }
@@ -346,6 +353,35 @@ fn add_signatures(
             media::SIGNATURE,
             &[(annotations::KEY, key.as_str())],
             signature.to_bytes(),
+        );
+    }
+    let mut sorted: Vec<&Bundle> = bundles.iter().collect();
+    sorted.sort_by(|a, b| (a.identity(), a.issuer()).cmp(&(b.identity(), b.issuer())));
+    for pair in sorted.windows(2) {
+        if let [a, b] = pair
+            && (a.identity(), a.issuer()) == (b.identity(), b.issuer())
+        {
+            return Err(WriteError::DuplicateBundle {
+                identity: a.identity().to_owned(),
+                issuer: a.issuer().to_owned(),
+            });
+        }
+    }
+    for bundle in sorted {
+        if bundle.package() != package {
+            return Err(WriteError::BundleFor {
+                identity: bundle.identity().to_owned(),
+                signed: bundle.package(),
+                package,
+            });
+        }
+        contents.bytes(
+            media::BUNDLE,
+            &[
+                (annotations::IDENTITY, bundle.identity()),
+                (annotations::ISSUER, bundle.issuer()),
+            ],
+            bundle.to_bytes(),
         );
     }
     Ok(())
@@ -475,7 +511,12 @@ pub fn write(
     let index_digest = Digest::blake3(&chunk_index);
     let mut contents = Contents::default();
     contents.bytes(media::MANIFEST, &[], manifest);
-    add_signatures(&mut contents, package_digest, package.signatures)?;
+    add_signatures(
+        &mut contents,
+        package_digest,
+        package.signatures,
+        package.bundles,
+    )?;
     for (id, text) in licenses {
         contents.bytes(media::LICENSE, &[(annotations::LICENSE, id)], text.to_vec());
     }
@@ -508,19 +549,20 @@ pub fn write(
 }
 
 /// Writes the package `reader` holds to `out` again, with exactly
-/// `signatures` and every other part as it is, copied byte for byte. The
-/// result is the file [`write`] gives for the same package and
-/// signatures. The manifest, and so the package's identity, doesn't
+/// `signatures` and `bundles` and every other part as it is, copied byte
+/// for byte. The result is the file [`write`] gives for the same package
+/// and signatures. The manifest, and so the package's identity, doesn't
 /// change; the image manifest's digest does.
 ///
 /// # Errors
 ///
-/// A signature is for another package, two are by one key, or there are
-/// too many; reading the package or writing the output failed; or a blob
+/// A signature is for another package, two are by one key or identity, or
+/// there are too many; reading the package or writing the output failed; or a blob
 /// read back differently.
 pub fn rewrite<R: Read + Seek>(
     reader: &mut Reader<R>,
     signatures: &[Signature],
+    bundles: &[Bundle],
     out: &mut impl Write,
 ) -> Result<Written, WriteError> {
     let package = reader.package();
@@ -534,7 +576,7 @@ pub fn rewrite<R: Read + Seek>(
         match part {
             Part::Manifest => {
                 contents.layer(media::MANIFEST, &[], *id, data);
-                add_signatures(&mut contents, package, signatures)?;
+                add_signatures(&mut contents, package, signatures, bundles)?;
             }
             Part::License(license) => contents.layer(
                 media::LICENSE,

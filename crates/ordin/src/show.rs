@@ -45,12 +45,14 @@ pub fn run(args: &ShowArgs) -> Result<String> {
     let facets: Vec<Facet> = reader.facets().cloned().collect();
     let manifest = reader.manifest().clone();
     let signatures = reader.signatures().to_vec();
+    let bundles = reader.bundles().to_vec();
     let package = Package {
         file: path,
         manifest: &manifest,
         package: reader.package(),
         image: reader.image(),
         signatures: &signatures,
+        bundles: &bundles,
     };
     if args.json {
         let signed = String::from_utf8(manifest.to_canonical_bytes()?)?;

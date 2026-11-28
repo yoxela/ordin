@@ -2,11 +2,13 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `ordin verify`: whether a package file is intact, and signed by a key
-//! the caller trusts.
+//! or a sigstore identity the caller trusts.
 //!
 //! Every byte is checked (see `ordin_archive::Reader::verify`), then each
-//! signature's key against the keys given with `--trust`. Only a package
-//! signed by one of them is trusted: with no `--trust`, nothing is.
+//! signature's key against the keys given with `--trust`, and each keyless
+//! signature against the trusted root and the identity and issuer given
+//! with `--identity` and `--issuer`. Only a package signed by one of them
+//! is trusted: with neither, nothing is.
 
 use std::collections::BTreeSet;
 use std::io::{BufReader, Read, Seek};
@@ -15,7 +17,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use ordin_archive::{ReadError, ReadErrorKind, Reader, Verified};
 use ordin_core::Digest;
-use ordin_sign::{MAX_KEY_FILE_SIZE, PublicKey, PublicKeyFile};
+use ordin_sign::{
+    Bundle, MAX_KEY_FILE_SIZE, MAX_TRUSTED_ROOT_SIZE, Pin, PublicKey, PublicKeyFile, TrustedRoot,
+};
 
 use crate::cli::VerifyArgs;
 use crate::files;
@@ -71,10 +75,72 @@ pub struct Report {
     pub image: Digest,
     /// What was checked.
     pub verified: Verified,
-    /// Each signature's key, sorted, and whether it is trusted.
-    pub signers: Vec<(PublicKey, bool)>,
-    /// Whether any `--trust` key was given.
+    /// Who signed, keys first and sorted, and whether each is trusted.
+    pub signers: Vec<Signer>,
+    /// Whether any `--trust` key or `--identity` was given.
     pub trust_given: bool,
+}
+
+/// One signer of a package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Signer {
+    /// A plain key.
+    Key {
+        /// The key.
+        key: PublicKey,
+        /// Whether it was given with `--trust`.
+        trusted: bool,
+    },
+    /// A sigstore identity.
+    Keyless {
+        /// The identity its certificate names.
+        identity: String,
+        /// The OIDC issuer its certificate names.
+        issuer: String,
+        /// Why it doesn't verify against the trusted root, if it doesn't.
+        failed: Option<String>,
+        /// Whether it verifies and is the identity given with `--identity`
+        /// and `--issuer`.
+        trusted: bool,
+    },
+}
+
+impl Signer {
+    /// Whether it is trusted.
+    #[must_use]
+    pub fn trusted(&self) -> bool {
+        match self {
+            Self::Key { trusted, .. } | Self::Keyless { trusted, .. } => *trusted,
+        }
+    }
+}
+
+/// What a keyless signature is checked against.
+pub struct Trust<'a> {
+    /// The keys given with `--trust`.
+    pub keys: &'a BTreeSet<PublicKey>,
+    /// The identity given with `--identity` and `--issuer`.
+    pub pin: Option<&'a Pin>,
+    /// The trusted root.
+    pub root: &'a TrustedRoot,
+}
+
+/// Checks a keyless signature against the root, and the pin if it names
+/// the same identity and issuer.
+fn keyless(bundle: &Bundle, trust: &Trust<'_>) -> Signer {
+    let pin = trust
+        .pin
+        .filter(|p| p.identity == bundle.identity() && p.issuer == bundle.issuer());
+    let failed = bundle.verify(trust.root, pin).err().map(|e| match e {
+        ordin_sign::Error::Unverified { reason, .. } => reason,
+        other => other.to_string(),
+    });
+    Signer::Keyless {
+        identity: bundle.identity().to_owned(),
+        issuer: bundle.issuer().to_owned(),
+        trusted: pin.is_some() && failed.is_none(),
+        failed,
+    }
 }
 
 impl Report {
@@ -86,8 +152,8 @@ impl Report {
 }
 
 /// The conclusion from the signers and whether each is trusted.
-fn verdict(signers: &[(PublicKey, bool)]) -> Verdict {
-    if signers.iter().any(|(_, trusted)| *trusted) {
+fn verdict(signers: &[Signer]) -> Verdict {
+    if signers.iter().any(Signer::trusted) {
         Verdict::Trusted
     } else if signers.is_empty() {
         Verdict::Unsigned
@@ -118,26 +184,49 @@ pub fn is_corruption(e: &ReadError) -> bool {
     !matches!(e.kind(), ReadErrorKind::Io(_) | ReadErrorKind::Output(_))
 }
 
+/// The trusted root `--trusted-root` names, or Sigstore's public-good one.
+fn trusted_root(path: Option<&Path>) -> Result<TrustedRoot> {
+    match path {
+        Some(path) => {
+            let bytes = files::read_small(path, MAX_TRUSTED_ROOT_SIZE as u64, "a trusted root")?;
+            TrustedRoot::from_json(&bytes).with_context(|| path.display().to_string())
+        }
+        None => Ok(TrustedRoot::public_good()?),
+    }
+}
+
 /// Runs `ordin verify`.
 ///
 /// # Errors
 ///
-/// A `--trust` file isn't a public key file, or the package can't be
-/// opened or read. A package that reads but is damaged is
-/// [`Checked::Corrupt`], not an error.
+/// A `--trust` file isn't a public key file, the `--trusted-root` file
+/// isn't a trusted root, or the package can't be opened or read. A package
+/// that reads but is damaged is [`Checked::Corrupt`], not an error.
 pub fn run(args: &VerifyArgs) -> Result<Checked> {
-    let trusted = args
+    let keys = args
         .trust
         .iter()
         .map(|p| trusted_key(p))
         .collect::<Result<BTreeSet<PublicKey>>>()?;
+    let pin = match (&args.identity, &args.issuer) {
+        (Some(identity), Some(issuer)) => Some(Pin {
+            identity: identity.clone(),
+            issuer: issuer.clone(),
+        }),
+        _ => None,
+    };
+    let root = trusted_root(args.trusted_root.as_deref())?;
     let file = files::open_regular(&args.file, "not a regular file")?;
-    check(BufReader::new(file), &args.file, &trusted)
+    let trust = Trust {
+        keys: &keys,
+        pin: pin.as_ref(),
+        root: &root,
+    };
+    check(BufReader::new(file), &args.file, &trust)
 }
 
-/// Checks the package read from `input`, named `path`, against the
-/// `trusted` keys.
-fn check(input: impl Read + Seek, path: &Path, trusted: &BTreeSet<PublicKey>) -> Result<Checked> {
+/// Checks the package read from `input`, named `path`, against `trust`.
+fn check(input: impl Read + Seek, path: &Path, trust: &Trust<'_>) -> Result<Checked> {
     let shown = path.display().to_string();
     let checked = Reader::open(input).and_then(|mut reader| {
         let verified = reader.verify()?;
@@ -155,7 +244,11 @@ fn check(input: impl Read + Seek, path: &Path, trusted: &BTreeSet<PublicKey>) ->
     let signers = reader
         .signatures()
         .iter()
-        .map(|s| (s.key(), trusted.contains(&s.key())))
+        .map(|s| Signer::Key {
+            key: s.key(),
+            trusted: trust.keys.contains(&s.key()),
+        })
+        .chain(reader.bundles().iter().map(|b| keyless(b, trust)))
         .collect();
     Ok(Checked::Intact(Report {
         file: path.to_path_buf(),
@@ -163,7 +256,7 @@ fn check(input: impl Read + Seek, path: &Path, trusted: &BTreeSet<PublicKey>) ->
         image: reader.image(),
         verified,
         signers,
-        trust_given: !trusted.is_empty(),
+        trust_given: !trust.keys.is_empty() || trust.pin.is_some(),
     }))
 }
 
@@ -188,7 +281,13 @@ mod tests {
 
     #[test]
     fn a_read_failure_is_an_error_and_damage_is_corruption() {
-        let none = BTreeSet::new();
+        let keys = BTreeSet::new();
+        let root = TrustedRoot::public_good().unwrap();
+        let none = Trust {
+            keys: &keys,
+            pin: None,
+            root: &root,
+        };
         let e = check(Unreadable, Path::new("p.ordin"), &none).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
@@ -206,18 +305,22 @@ mod tests {
 
     #[test]
     fn only_a_trusted_signer_makes_a_package_trusted() {
-        let key = |_| ordin_sign::SecretKey::generate().unwrap().public_key();
+        let key = |trusted| Signer::Key {
+            key: ordin_sign::SecretKey::generate().unwrap().public_key(),
+            trusted,
+        };
+        let keyless = |trusted| Signer::Keyless {
+            identity: "i".to_owned(),
+            issuer: "u".to_owned(),
+            failed: None,
+            trusted,
+        };
         assert_eq!(verdict(&[]), Verdict::Unsigned);
-        assert_eq!(verdict(&[(key(1), false)]), Verdict::Untrusted);
-        assert_eq!(
-            verdict(&[(key(1), false), (key(2), false)]),
-            Verdict::Untrusted
-        );
-        assert_eq!(verdict(&[(key(1), true)]), Verdict::Trusted);
-        assert_eq!(
-            verdict(&[(key(1), false), (key(2), true)]),
-            Verdict::Trusted
-        );
+        assert_eq!(verdict(&[key(false)]), Verdict::Untrusted);
+        assert_eq!(verdict(&[key(false), keyless(false)]), Verdict::Untrusted);
+        assert_eq!(verdict(&[key(true)]), Verdict::Trusted);
+        assert_eq!(verdict(&[key(false), key(true)]), Verdict::Trusted);
+        assert_eq!(verdict(&[key(false), keyless(true)]), Verdict::Trusted);
         assert_eq!(
             [Verdict::Trusted, Verdict::Unsigned, Verdict::Untrusted].map(Verdict::exit_code),
             [0, 4, 5]

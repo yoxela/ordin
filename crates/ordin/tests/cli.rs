@@ -941,9 +941,21 @@ mod cli {
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
-            ["file", "image", "key", "package", "replaced", "signatures"]
+            [
+                "bundles",
+                "file",
+                "identity",
+                "image",
+                "key",
+                "package",
+                "replaced",
+                "signatures"
+            ]
         );
         assert_eq!(v["replaced"], true);
+        // Signed with a key: no sigstore identity.
+        assert_eq!(v["identity"], Value::Null);
+        assert_eq!(v["bundles"], serde_json::json!([]));
         assert_eq!(v["image"], after["image"]);
         assert_eq!(fs::read(dir.path().join("hello.ordin")).unwrap(), once);
         let o = ordin(dir.path(), &["sign", "hello.ordin", "--key", "alice"]);
@@ -1204,8 +1216,8 @@ mod cli {
             (
                 Some(5),
                 untrusted.clone(),
-                "ordin: error: hello.ordin is intact, but no key is trusted; \
-                 give the keys you trust with --trust\n"
+                "ordin: error: hello.ordin is intact, but no signer is trusted; \
+                 give the keys you trust with --trust, or the sigstore identity with --identity and --issuer\n"
                     .to_owned()
             )
         );
@@ -1214,7 +1226,8 @@ mod cli {
             (
                 Some(5),
                 untrusted,
-                "ordin: error: hello.ordin is intact, but no key given with --trust signed it\n"
+                "ordin: error: hello.ordin is intact, but no key given with --trust or identity \
+                 given with --identity signed it\n"
                     .to_owned()
             )
         );
@@ -2346,5 +2359,337 @@ extra = ["/usr/bin/hello"]
         );
         assert_eq!(o.status.code(), Some(2));
         assert!(stderr(&o).starts_with("error: "), "{}", stderr(&o));
+    }
+
+    /// The CI environment variables `ambient-id` looks for, so a test
+    /// finds no token wherever it runs.
+    const CI_VARS: &[&str] = &[
+        "GITHUB_ACTIONS",
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "GITLAB_CI",
+        "SIGSTORE_ID_TOKEN",
+        "BUILDKITE",
+        "CIRCLECI",
+    ];
+
+    fn ordin_outside_ci(dir: &Path, args: &[&str]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ordin"));
+        cmd.current_dir(dir).args(args);
+        for var in CI_VARS {
+            cmd.env_remove(var);
+        }
+        cmd.output().unwrap()
+    }
+
+    /// A JWT whose payload is `claims`; its signature is nothing, since
+    /// Ordin never checks one (Fulcio does).
+    fn jwt(claims: &str) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut payload = String::new();
+        for chunk in claims.as_bytes().chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..=chunk.len() {
+                payload.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
+            }
+        }
+        format!("eyJhbGciOiJSUzI1NiJ9.{payload}.c2ln")
+    }
+
+    fn token_file(dir: &Path, name: &str, claims: &str, mode: u32) {
+        let path = dir.join(name);
+        fs::write(&path, format!("{}\n", jwt(claims))).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn keyless_signing_refuses_what_would_publish_a_person_or_leak_a_token() {
+        let dir = packed();
+        let d = dir.path();
+        let before = fs::read(d.join("hello.ordin")).unwrap();
+        let ci = r#"{"iss":"https://token.actions.githubusercontent.com","sub":"repo:o/r:ref:refs/heads/main","aud":"sigstore","exp":4102444800,"iat":0"#;
+        token_file(d, "open", &format!("{ci}}}"), 0o644);
+        token_file(
+            d,
+            "person",
+            &format!(r#"{ci},"email":"someone@example.org"}}"#),
+            0o600,
+        );
+        token_file(
+            d,
+            "expired",
+            &format!("{}}}", ci.replace("4102444800", "1")),
+            0o600,
+        );
+        // A long token is read whole; one past 16 KiB is refused unread.
+        let padding = "x".repeat(4000);
+        token_file(
+            d,
+            "long",
+            &format!(r#"{},"pad":"{padding}"}}"#, ci.replace("4102444800", "1")),
+            0o600,
+        );
+        fs::write(d.join("huge"), "x".repeat(16 * 1024 + 1)).unwrap();
+        fs::set_permissions(d.join("huge"), Permissions::from_mode(0o600)).unwrap();
+        fs::write(d.join("junk"), "not a token\n").unwrap();
+        fs::set_permissions(d.join("junk"), Permissions::from_mode(0o600)).unwrap();
+        let sign = |args: &[&str]| {
+            let mut all = vec!["sign", "hello.ordin"];
+            all.extend_from_slice(args);
+            ordin_outside_ci(d, &all)
+        };
+        let cases: [(&[&str], &str); 7] = [
+            (
+                &["--sigstore", "--identity-token-file", "long"],
+                "ordin: error: the identity token for repo:o/r:ref:refs/heads/main has expired\n",
+            ),
+            (
+                &["--sigstore", "--identity-token-file", "huge"],
+                "ordin: error: huge: an identity token file is at most 16384 bytes\n",
+            ),
+            (
+                &["--sigstore", "--identity-token-file", "open"],
+                "ordin: error: open: an identity token file must be readable by its owner only, not mode 0644; run chmod 600 open\n",
+            ),
+            (
+                &["--sigstore", "--identity-token-file", "person"],
+                "ordin: error: the identity token names the email address someone@example.org, which Rekor would publish permanently; sign from CI, or allow it explicitly\n",
+            ),
+            (
+                &[
+                    "--sigstore",
+                    "--identity-token-file",
+                    "expired",
+                    "--publish-email",
+                ],
+                "ordin: error: the identity token for repo:o/r:ref:refs/heads/main has expired\n",
+            ),
+            (
+                &["--sigstore", "--identity-token-file", "junk"],
+                "ordin: error: the identity token: Token error: invalid JWT format\n",
+            ),
+            (
+                &["--sigstore"],
+                "ordin: error: no CI identity token was found; in GitHub Actions, give the job `permissions: id-token: write`, or pass a token\n",
+            ),
+        ];
+        for (args, expected) in cases {
+            let o = sign(args);
+            assert_eq!(
+                (o.status.code(), stderr(&o).as_str()),
+                (Some(1), expected),
+                "{args:?}"
+            );
+            assert!(stdout(&o).is_empty());
+        }
+        // As JSON, the error alone.
+        let o = sign(&["--sigstore", "--identity-token-file", "person", "--json"]);
+        assert_eq!(o.status.code(), Some(1));
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("someone@example.org"));
+        // A key and --sigstore are one or the other; the sigstore options
+        // need --sigstore; signing needs one of them.
+        let alice = clear_key(d, "alice");
+        assert!(!alice.is_empty());
+        for args in [
+            &["--key", "alice", "--sigstore"][..],
+            &["--identity-token-file", "person", "--key", "alice"],
+            &["--publish-email", "--key", "alice"],
+            &["--sigstore", "--passphrase-file", "person"],
+            &[],
+        ] {
+            let o = sign(args);
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        }
+        // Nothing was written.
+        assert_eq!(fs::read(d.join("hello.ordin")).unwrap(), before);
+    }
+
+    #[test]
+    fn verify_takes_an_identity_with_its_issuer_and_a_trusted_root() {
+        let dir = packed();
+        let d = dir.path();
+        for args in [&["--identity", "i"][..], &["--issuer", "https://u"]] {
+            let mut all = vec!["verify", "hello.ordin"];
+            all.extend_from_slice(args);
+            let o = ordin(d, &all);
+            assert_eq!(o.status.code(), Some(2), "{args:?}");
+        }
+        fs::write(d.join("root.json"), "{}").unwrap();
+        let o = ordin(d, &["verify", "hello.ordin", "--trusted-root", "root.json"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(
+            stderr(&o).starts_with("ordin: error: root.json: a sigstore trusted root: "),
+            "{}",
+            stderr(&o)
+        );
+        // An unsigned package with an identity asked for is still unsigned.
+        let o = ordin(
+            d,
+            &[
+                "verify",
+                "hello.ordin",
+                "--identity",
+                "https://github.com/o/r/.github/workflows/ci.yml@refs/heads/main",
+                "--issuer",
+                "https://token.actions.githubusercontent.com",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    }
+
+    /// A package this repository's CI `sigstore` job signed keylessly.
+    const KEYLESS: &[u8] = include_bytes!("../../ordin-archive/tests/data/keyless.ordin");
+    const IDENTITY: &str =
+        "https://github.com/yoxela/ordin/.github/workflows/ci.yml@refs/pull/45/merge";
+    const ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+    fn keyless() -> Scratch {
+        let dir = temp();
+        fs::write(dir.path().join("keyless.ordin"), KEYLESS).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_keyless_signature_is_trusted_from_its_pinned_identity_only() {
+        let dir = keyless();
+        let d = dir.path();
+        let verify = |args: &[&str]| {
+            let mut all = vec!["verify", "keyless.ordin"];
+            all.extend_from_slice(args);
+            ordin(d, &all)
+        };
+        let o = verify(&["--identity", IDENTITY, "--issuer", ISSUER]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert!(
+            stdout(&o).ends_with(&format!(
+                "signed by sigstore identity {IDENTITY} (issuer {ISSUER}), trusted\n"
+            )),
+            "{}",
+            stdout(&o)
+        );
+        let o = verify(&["--identity", IDENTITY, "--issuer", ISSUER, "--json"]);
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(v["result"], "trusted");
+        assert_eq!(
+            v["signatures"],
+            serde_json::json!([{"error": null, "identity": IDENTITY, "issuer": ISSUER, "trusted": true}])
+        );
+        // Not pinned, or another identity or issuer: it verifies, but isn't
+        // trusted.
+        for args in [
+            &[][..],
+            &["--identity", &format!("{IDENTITY}x"), "--issuer", ISSUER],
+            &[
+                "--identity",
+                IDENTITY,
+                "--issuer",
+                "https://accounts.google.com",
+            ],
+        ] {
+            let o = verify(args);
+            assert_eq!(o.status.code(), Some(5), "{args:?}");
+            assert!(
+                stdout(&o).ends_with(&format!(
+                    "signed by sigstore identity {IDENTITY} (issuer {ISSUER}), not trusted\n"
+                )),
+                "{}",
+                stdout(&o)
+            );
+        }
+        // Against another trusted root, it doesn't verify at all.
+        fs::write(
+            d.join("staging.json"),
+            sigstore_verify::trust_root::SIGSTORE_STAGING_TRUSTED_ROOT,
+        )
+        .unwrap();
+        let o = verify(&[
+            "--identity",
+            IDENTITY,
+            "--issuer",
+            ISSUER,
+            "--trusted-root",
+            "staging.json",
+            "--json",
+        ]);
+        assert_eq!(o.status.code(), Some(5));
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(v["signatures"][0]["trusted"], false);
+        assert!(
+            v["signatures"][0]["error"]
+                .as_str()
+                .is_some_and(|e| !e.is_empty())
+        );
+        let o = verify(&["--trusted-root", "staging.json"]);
+        assert!(
+            stdout(&o).contains(&format!(
+                "signed by sigstore identity {IDENTITY} (issuer {ISSUER}), not trusted: it doesn't verify: "
+            )),
+            "{}",
+            stdout(&o)
+        );
+    }
+
+    #[test]
+    fn show_lists_keyless_signers_and_a_key_signature_keeps_them() {
+        let dir = keyless();
+        let d = dir.path();
+        let o = ordin(d, &["show", "keyless.ordin"]);
+        assert!(
+            stdout(&o).contains(&format!(
+                "\nsigned by sigstore identity {IDENTITY} (issuer {ISSUER}), not yet verified; ordin verify checks it\n"
+            )),
+            "{}",
+            stdout(&o)
+        );
+        assert!(!stdout(&o).contains("not signed"));
+        let v = show_json(d, "keyless.ordin");
+        assert_eq!(
+            v["signatures"],
+            serde_json::json!([{"identity": IDENTITY, "issuer": ISSUER}])
+        );
+        // Signing with a key keeps the keyless signature.
+        let alice = clear_key(d, "alice");
+        let o = ordin(d, &["sign", "keyless.ordin", "--key", "alice", "--json"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let signed: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(
+            signed["bundles"],
+            serde_json::json!([{"identity": IDENTITY, "issuer": ISSUER}])
+        );
+        assert_eq!(signed["identity"], Value::Null);
+        let o = ordin(d, &["sign", "keyless.ordin", "--key", "alice"]);
+        assert!(stdout(&o).ends_with("signatures: 2\n"), "{}", stdout(&o));
+        let v = show_json(d, "keyless.ordin");
+        assert_eq!(
+            v["signatures"],
+            serde_json::json!([{"key": alice}, {"identity": IDENTITY, "issuer": ISSUER}])
+        );
+        let o = ordin(
+            d,
+            &[
+                "verify",
+                "keyless.ordin",
+                "--trust",
+                "alice.pub",
+                "--identity",
+                IDENTITY,
+                "--issuer",
+                ISSUER,
+                "--json",
+            ],
+        );
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(v["result"], "trusted");
+        assert_eq!(
+            v["signatures"][0],
+            serde_json::json!({"key": alice, "trusted": true})
+        );
+        assert_eq!(v["signatures"][1]["trusted"], true);
     }
 }

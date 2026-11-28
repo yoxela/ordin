@@ -79,11 +79,31 @@ pub struct SignArgs {
     /// The package file.
     pub file: PathBuf,
     /// The secret key file to sign with.
-    #[arg(long, value_name = "NAME")]
-    pub key: PathBuf,
+    #[arg(
+        long,
+        value_name = "NAME",
+        required_unless_present = "sigstore",
+        conflicts_with = "sigstore"
+    )]
+    pub key: Option<PathBuf>,
     /// Read the key's passphrase from this file instead of asking for it.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "sigstore")]
     pub passphrase_file: Option<PathBuf>,
+    /// Sign keylessly with sigstore: with the CI job's OIDC identity,
+    /// recorded in the public transparency log.
+    #[arg(long)]
+    pub sigstore: bool,
+    /// Read the OIDC identity token from this file instead of the CI
+    /// environment. It must be readable by its owner only.
+    // Without --key, --sigstore is required (see `key`), so conflicting
+    // with --key is what needs --sigstore: clap's `requires` takes a flag's
+    // default for its presence.
+    #[arg(long, value_name = "FILE", conflicts_with = "key")]
+    pub identity_token_file: Option<PathBuf>,
+    /// Sign even with a token that names an email address, which the
+    /// transparency log publishes permanently.
+    #[arg(long, conflicts_with = "key")]
+    pub publish_email: bool,
     /// The file to write; the package itself if not given.
     #[arg(long, short)]
     pub out: Option<PathBuf>,
@@ -119,6 +139,19 @@ pub struct VerifyArgs {
     /// key; without it, no signature is trusted.
     #[arg(long, value_name = "KEY.pub")]
     pub trust: Vec<PathBuf>,
+    /// The identity a sigstore signature you trust comes from, matched
+    /// exactly: for a GitHub Actions workflow,
+    /// https://github.com/ORG/REPO/.github/workflows/FILE@REF.
+    #[arg(long, value_name = "IDENTITY", requires = "issuer")]
+    pub identity: Option<String>,
+    /// The OIDC issuer that identity comes from, matched exactly: for
+    /// GitHub Actions, https://token.actions.githubusercontent.com.
+    #[arg(long, value_name = "URL", requires = "identity")]
+    pub issuer: Option<String>,
+    /// Check sigstore signatures against this trusted root
+    /// (trusted_root.json) instead of Sigstore's public-good instance.
+    #[arg(long, value_name = "FILE")]
+    pub trusted_root: Option<PathBuf>,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

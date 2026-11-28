@@ -148,6 +148,7 @@ fn base() -> &'static (Vec<u8>, Everything) {
             licenses: &licenses,
             chunking: ChunkParams::new(64, 256, 1024, 256, 1).expect("chunk settings"),
             signatures: &signatures,
+            bundles: &[],
         };
         let mut out = Vec::new();
         write(

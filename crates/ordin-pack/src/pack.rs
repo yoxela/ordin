@@ -574,6 +574,7 @@ pub fn pack(options: &PackOptions, out: &Output) -> Result<Packed, PackError> {
         licenses: &options.license_texts,
         chunking: options.chunking,
         signatures: &signatures,
+        bundles: &[],
     };
     let written = ordin_archive::write(&package, &mut source, &options.write, &dir, &mut writer)?;
     writer.flush().map_err(output)?;

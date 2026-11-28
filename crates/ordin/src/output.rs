@@ -26,9 +26,9 @@ use ordin_pack::Finding;
 use crate::keys::Generated;
 use crate::lint::Linted;
 use crate::pack::Report;
-use crate::sign::Signed;
+use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
-use crate::verify::{Report as Verification, Verdict};
+use crate::verify::{Report as Verification, Signer, Verdict};
 
 fn text(s: impl ToString) -> Value {
     Value::Str(s.to_string())
@@ -125,12 +125,32 @@ pub fn pack_text(report: &Report) -> String {
     out
 }
 
+/// A sigstore identity and issuer as JSON.
+fn identity_json(identity: &str, issuer: &str) -> Value {
+    object([("identity", text(identity)), ("issuer", text(issuer))])
+}
+
 /// `ordin sign`'s result as JSON.
 pub fn sign_json(signed: &Signed) -> String {
+    let (key, identity) = match &signed.by {
+        By::Key(key) => (text(key), Value::Null),
+        By::Identity { identity, issuer } => (Value::Null, identity_json(identity, issuer)),
+    };
     json::canonical(&object([
+        (
+            "bundles",
+            Value::Array(
+                signed
+                    .bundles
+                    .iter()
+                    .map(|(identity, issuer)| identity_json(identity, issuer))
+                    .collect(),
+            ),
+        ),
         ("file", text(signed.file.display())),
+        ("identity", identity),
         ("image", text(signed.image)),
-        ("key", text(signed.key)),
+        ("key", key),
         ("package", text(signed.package)),
         ("replaced", Value::Bool(signed.replaced)),
         (
@@ -147,12 +167,21 @@ pub fn sign_text(signed: &Signed) -> String {
     } else {
         ""
     };
+    let by = match &signed.by {
+        By::Key(key) => key.to_string(),
+        By::Identity { identity, issuer } => {
+            format!(
+                "sigstore identity {} (issuer {})",
+                show::safe(identity),
+                show::safe(issuer)
+            )
+        }
+    };
     format!(
-        "signed {} with {}{again}\npackage {}\nsignatures: {}\n",
+        "signed {} with {by}{again}\npackage {}\nsignatures: {}\n",
         signed.file.display(),
-        signed.key,
         signed.package,
-        signed.signatures.len()
+        signed.signatures.len() + signed.bundles.len()
     )
 }
 
@@ -350,9 +379,28 @@ pub fn verify_text(report: &Verification) -> String {
     if report.signers.is_empty() {
         out.push_str("not signed\n");
     }
-    for (key, trusted) in &report.signers {
-        let trusted = if *trusted { "trusted" } else { "not trusted" };
-        out.push_str(&format!("signed by {key}, {trusted}\n"));
+    for signer in &report.signers {
+        let trusted = if signer.trusted() {
+            "trusted".to_owned()
+        } else {
+            "not trusted".to_owned()
+        };
+        let line = match signer {
+            Signer::Key { key, .. } => format!("signed by {key}, {trusted}"),
+            Signer::Keyless {
+                identity,
+                issuer,
+                failed,
+                ..
+            } => {
+                let state = failed.as_ref().map_or(trusted, |why| {
+                    format!("not trusted: it doesn't verify: {why}")
+                });
+                format!("signed by sigstore identity {identity} (issuer {issuer}), {state}")
+            }
+        };
+        out.push_str(&show::safe(&line));
+        out.push('\n');
     }
     out
 }
@@ -364,10 +412,11 @@ pub fn verify_failure(report: &Verification) -> Option<String> {
         Verdict::Trusted => None,
         Verdict::Unsigned => Some(format!("{file} is intact but not signed")),
         Verdict::Untrusted if report.trust_given => Some(format!(
-            "{file} is intact, but no key given with --trust signed it"
+            "{file} is intact, but no key given with --trust or identity given with --identity signed it"
         )),
         Verdict::Untrusted => Some(format!(
-            "{file} is intact, but no key is trusted; give the keys you trust with --trust"
+            "{file} is intact, but no signer is trusted; give the keys you trust with --trust, \
+             or the sigstore identity with --identity and --issuer"
         )),
     }
 }
@@ -390,7 +439,22 @@ pub fn verify_json(report: &Verification) -> String {
     let signatures = report
         .signers
         .iter()
-        .map(|(key, trusted)| object([("key", text(key)), ("trusted", Value::Bool(*trusted))]))
+        .map(|signer| match signer {
+            Signer::Key { key, trusted } => {
+                object([("key", text(key)), ("trusted", Value::Bool(*trusted))])
+            }
+            Signer::Keyless {
+                identity,
+                issuer,
+                failed,
+                trusted,
+            } => object([
+                ("error", failed.as_ref().map_or(Value::Null, text)),
+                ("identity", text(identity)),
+                ("issuer", text(issuer)),
+                ("trusted", Value::Bool(*trusted)),
+            ]),
+        })
         .collect();
     json::canonical(&object([
         ("facets", Value::Array(facets)),

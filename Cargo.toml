@@ -64,6 +64,16 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "ze
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = "0.4.3"
 zeroize = "1.9.2"
+# Keyless signatures (ORD-141), behind ordin-sign: sigstore bundles read
+# and verified offline against a trusted root, with aws-lc-rs for the
+# cryptography. No TUF, no HTTP client: nothing here uses the network.
+sigstore-verify = { version = "=0.17.0", default-features = false, features = ["aws-lc-rs"] }
+# Keyless signing (ORD-141), behind ordin-keyless: Fulcio and Rekor over
+# HTTPS (rustls), and OIDC tokens from CI. No browser login: a personal
+# login would publish its email address in the transparency log.
+sigstore-sign = { version = "=0.17.0", default-features = false, features = ["rustls", "aws-lc-rs"] }
+sigstore-oidc = { version = "=0.17.0", default-features = false, features = ["rustls", "aws-lc-rs"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "time"] }
 # Tests only: reading tar archives as a second opinion on Ordin's own writer.
 tar = { version = "0.4.46", default-features = false }
 

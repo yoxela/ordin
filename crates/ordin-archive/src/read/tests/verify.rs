@@ -50,6 +50,7 @@ fn written_with(sample: &Sample, chunking: ChunkParams) -> Vec<u8> {
         licenses: &sample.licenses,
         chunking,
         signatures: &[],
+        bundles: &[],
     };
     let spool = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
