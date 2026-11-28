@@ -362,6 +362,13 @@ impl Apart {
                 let (media_type, notes) = match part {
                     Part::Manifest => (media::MANIFEST, vec![]),
                     Part::Signature(key) => (media::SIGNATURE, vec![(annotations::KEY, key)]),
+                    Part::Bundle { identity, issuer } => (
+                        media::BUNDLE,
+                        vec![
+                            (annotations::IDENTITY, identity),
+                            (annotations::ISSUER, issuer),
+                        ],
+                    ),
                     Part::License(id) => (media::LICENSE, vec![(annotations::LICENSE, id)]),
                     Part::Tree(f) => (media::TREE, vec![(annotations::FACET, f.to_string())]),
                     Part::ChunkIndex => (media::CHUNK_INDEX, vec![]),
@@ -1879,3 +1886,163 @@ fn signing_again_says_when_reading_the_package_fails() {
 
 // Verifying (ORD-133).
 mod verify;
+
+/// A package this repository's CI `sigstore` job packed and signed
+/// keylessly: one bundle by its workflow's identity.
+const KEYLESS: &[u8] = include_bytes!("../../tests/data/keyless.ordin");
+const IDENTITY: &str =
+    "https://github.com/yoxela/ordin/.github/workflows/ci.yml@refs/pull/45/merge";
+const ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+#[test]
+fn a_keyless_package_reads_with_its_bundle() {
+    let mut r = open(KEYLESS.to_vec()).unwrap();
+    assert!(r.signatures().is_empty());
+    assert_eq!(r.bundles().len(), 1);
+    let b = &r.bundles()[0];
+    assert_eq!((b.identity(), b.issuer()), (IDENTITY, ISSUER));
+    assert_eq!(b.package(), r.package());
+    r.verify().unwrap();
+    // Rewriting with the same signatures gives the same file; with none,
+    // an unsigned package; with a key too, both, the key's first.
+    let bundles = r.bundles().to_vec();
+    let mut same = Vec::new();
+    rewrite(&mut r, &[], &bundles, &mut same).unwrap();
+    assert_eq!(same, KEYLESS);
+    let mut unsigned = Vec::new();
+    rewrite(&mut r, &[], &[], &mut unsigned).unwrap();
+    assert!(open(unsigned).unwrap().bundles().is_empty());
+    let key = SecretKey::generate().unwrap().sign(&r.package()).unwrap();
+    let mut both = Vec::new();
+    rewrite(&mut r, std::slice::from_ref(&key), &bundles, &mut both).unwrap();
+    let both = open(both).unwrap();
+    assert_eq!(both.signatures(), [key]);
+    assert_eq!(both.bundles(), bundles.as_slice());
+    let order: Vec<&Part> = both.parts().iter().map(|(p, _)| p).take(3).collect();
+    assert!(
+        matches!(
+            order[..],
+            [Part::Manifest, Part::Signature(_), Part::Bundle { .. }]
+        ),
+        "{order:?}"
+    );
+}
+
+#[test]
+fn bundles_are_written_once_each_for_this_package() {
+    let mut r = open(KEYLESS.to_vec()).unwrap();
+    let bundle = r.bundles()[0].clone();
+    let e = rewrite(
+        &mut r,
+        &[],
+        &[bundle.clone(), bundle.clone()],
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "two sigstore signatures are by {IDENTITY} (issuer {ISSUER}); a package carries one per identity"
+        )
+    );
+    let keys: Vec<Signature> = (0..64)
+        .map(|_| SecretKey::generate().unwrap().sign(&r.package()).unwrap())
+        .collect();
+    let e = rewrite(
+        &mut r,
+        &keys,
+        std::slice::from_ref(&bundle),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "65 signatures, more than the 64 a package may carry"
+    );
+    // A bundle over this package can't go into another.
+    let sample = Sample::new();
+    let manifest = sample.manifest();
+    let package = Package {
+        manifest: &manifest,
+        trees: &sample.trees,
+        licenses: &sample.licenses,
+        chunking: params(),
+        signatures: &[],
+        bundles: &[bundle],
+    };
+    let spool = tempfile::tempdir().unwrap();
+    let e = write(
+        &package,
+        &mut Files(sample.files.clone()),
+        &Options::default(),
+        spool.path(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, WriteError::BundleFor { .. }), "{e:?}");
+    assert!(e.to_string().starts_with(&format!(
+        "the sigstore signature by {IDENTITY} is for package "
+    )));
+}
+
+#[test]
+fn bundle_layers_are_checked_when_opened() {
+    let apart = || Apart::of(KEYLESS);
+    let at = apart().find(media::BUNDLE, IDENTITY);
+    assert_eq!(at, 1);
+    // Annotated with another identity than its certificate's.
+    let mut a = apart();
+    a.layers[at].notes[0].1 = format!("{IDENTITY}x");
+    let (part, message) = disagrees(&a);
+    assert_eq!(
+        part,
+        Part::Bundle {
+            identity: format!("{IDENTITY}x"),
+            issuer: ISSUER.to_owned()
+        }
+    );
+    assert_eq!(
+        message,
+        format!(
+            "the layer is annotated with {IDENTITY}x and {ISSUER}, but the bundle's certificate names {IDENTITY} and {ISSUER}"
+        )
+    );
+    // Without its issuer annotation.
+    let mut a = apart();
+    a.layers[at].notes.pop();
+    assert_eq!(
+        image_error(&a).to_string(),
+        format!(
+            "layer 1 ({}) must have the annotations com.ordinpm.identity, com.ordinpm.issuer and com.ordinpm.blake3, and no others",
+            media::BUNDLE
+        )
+    );
+    // Before the manifest, or twice.
+    let mut a = apart();
+    a.layers.swap(0, 1);
+    out_of_order(&a, 0, media::BUNDLE);
+    let mut a = apart();
+    let copy = a.layers[at].clone();
+    a.layers.insert(at, copy);
+    out_of_order(&a, 2, media::BUNDLE);
+    // Bytes that aren't a bundle over this package.
+    let mut a = apart();
+    let mut v: serde_json::Value = serde_json::from_slice(&a.layers[at].bytes).unwrap();
+    v["mediaType"] = serde_json::json!("application/vnd.dev.sigstore.bundle+json;version=0.2");
+    a.layers[at].bytes = serde_json::to_vec(&v).unwrap();
+    let (part, kind) = a.refused();
+    assert!(matches!(part, Part::Bundle { .. }), "{part}");
+    assert!(matches!(kind, ReadErrorKind::Signature(_)), "{kind}");
+    // 65 signature layers of both kinds.
+    let mut a = apart();
+    let bundle = a.layers.remove(at);
+    for i in 0..65 {
+        let mut b = bundle.clone();
+        b.notes[0].1 = format!("{IDENTITY}{i:03}");
+        a.layers.insert(at + i, b);
+    }
+    assert_eq!(
+        image_error(&a).to_string(),
+        "a package carries at most 64 signatures"
+    );
+}

@@ -1320,6 +1320,7 @@ dependencies = [
  "ordin-version",
  "rustix",
  "serde_json",
+ "sigstore-verify",
  "tempfile",
  "zeroize",
 ]
@@ -1497,6 +1498,7 @@ dependencies = [
  "insta",
  "ordin-core",
  "proptest",
+ "serde_json",
  "sigstore-verify",
  "thiserror",
  "zeroize",

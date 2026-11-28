@@ -176,16 +176,8 @@ impl Bundle {
         let issuer = info
             .issuer
             .ok_or_else(|| Error::malformed(WHAT, "its certificate names no OIDC issuer"))?;
-        for (what, text) in [("identity", &identity), ("issuer", &issuer)] {
-            if text.is_empty() || text.len() > MAX_IDENTITY || text.chars().any(char::is_control) {
-                return Err(Error::malformed(
-                    WHAT,
-                    format!(
-                        "its certificate's {what} is empty, longer than {MAX_IDENTITY} bytes or has a control character"
-                    ),
-                ));
-            }
-        }
+        name("identity", &identity)?;
+        name("issuer", &issuer)?;
         Ok(Self {
             bytes: bytes.to_vec(),
             bundle,
@@ -249,7 +241,11 @@ impl Bundle {
             .map_err(|e| unverified(e.to_string()))?;
         // The library checks these; a result without them is refused all
         // the same, so a change in its defaults can't weaken Ordin's.
-        if !(result.certificate_verified() && result.tlog_verified() && result.sct_verified()) {
+        if !all_checked(
+            result.certificate_verified(),
+            result.tlog_verified(),
+            result.sct_verified(),
+        ) {
             return Err(unverified(
                 "its certificate chain, timestamp or transparency log entry wasn't checked"
                     .to_owned(),
@@ -262,6 +258,27 @@ impl Bundle {
     }
 }
 
+/// Refuses a certificate's identity or issuer that is empty, longer than
+/// [`MAX_IDENTITY`] bytes or has a control character: it is shown and
+/// written in annotations.
+fn name(what: &str, text: &str) -> Result<(), Error> {
+    if text.is_empty() || text.len() > MAX_IDENTITY || text.chars().any(char::is_control) {
+        return Err(Error::malformed(
+            WHAT,
+            format!(
+                "its certificate's {what} is empty, longer than {MAX_IDENTITY} bytes or has a control character"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether verification checked the certificate chain, the transparency
+/// log and the certificate's timestamp, all three.
+fn all_checked(certificate: bool, tlog: bool, sct: bool) -> bool {
+    certificate && tlog && sct
+}
+
 /// An identity a keyless signature must come from: the certificate's
 /// subject and the OIDC issuer that vouched for it, both matched exactly.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,4 +287,268 @@ pub struct Pin {
     pub identity: String,
     /// The OIDC issuer.
     pub issuer: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// A bundle made by this repository's CI `sigstore` job: the workflow
+    /// signing a test package, recorded in Sigstore's public Rekor log.
+    const BUNDLE: &[u8] = include_bytes!("../tests/data/keyless/bundle.json");
+    const PACKAGE: &str = include_str!("../tests/data/keyless/package");
+    const IDENTITY: &str =
+        "https://github.com/yoxela/ordin/.github/workflows/ci.yml@refs/pull/45/merge";
+    const ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+    fn package() -> Digest {
+        PACKAGE.trim().parse().unwrap()
+    }
+
+    fn bundle() -> Bundle {
+        Bundle::from_bytes(BUNDLE, &package()).unwrap()
+    }
+
+    fn root() -> TrustedRoot {
+        TrustedRoot::public_good().unwrap()
+    }
+
+    fn pin(identity: &str, issuer: &str) -> Pin {
+        Pin {
+            identity: identity.to_owned(),
+            issuer: issuer.to_owned(),
+        }
+    }
+
+    /// The bundle with `edit` applied, as canonical JSON.
+    fn edited(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut v: Value = serde_json::from_slice(BUNDLE).unwrap();
+        edit(&mut v);
+        let text = serde_json::to_string(&v).unwrap();
+        json::canonical(&json::parse(&text).unwrap()).into_bytes()
+    }
+
+    fn refused(bytes: &[u8]) -> String {
+        Bundle::from_bytes(bytes, &package())
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_ci_bundle_reads_and_verifies_against_its_own_identity_only() {
+        let b = bundle();
+        assert_eq!(b.identity(), IDENTITY);
+        assert_eq!(b.issuer(), ISSUER);
+        assert_eq!(b.package(), package());
+        assert_eq!(b.to_bytes(), BUNDLE);
+        assert_eq!(b, bundle());
+        let root = root();
+        b.verify(&root, None).unwrap();
+        b.verify(&root, Some(&pin(IDENTITY, ISSUER))).unwrap();
+        for (identity, issuer) in [
+            (format!("{IDENTITY}x"), ISSUER.to_owned()),
+            (IDENTITY.replace("pull/45", "pull/46"), ISSUER.to_owned()),
+            (IDENTITY.to_owned(), format!("{ISSUER}/")),
+            (
+                "https://github.com/yoxela/ordin".to_owned(),
+                ISSUER.to_owned(),
+            ),
+        ] {
+            let e = b.verify(&root, Some(&pin(&identity, &issuer))).unwrap_err();
+            assert!(
+                matches!(&e, Error::Unverified { identity: i, .. } if i == IDENTITY),
+                "{identity} {issuer}: {e:?}"
+            );
+            assert!(e.to_string().starts_with(&format!(
+                "the sigstore signature by {IDENTITY} doesn't verify: "
+            )));
+        }
+    }
+
+    #[test]
+    fn a_bundle_is_bound_to_its_package() {
+        let other: Digest =
+            "blake3:0000000000000000000000000000000000000000000000000000000000000000"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            Bundle::from_bytes(BUNDLE, &other).unwrap_err(),
+            Error::BundleFor(other.to_string())
+        );
+        let sha: Digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            .parse()
+            .unwrap();
+        assert!(matches!(
+            Bundle::from_bytes(BUNDLE, &sha),
+            Err(Error::NotBlake3(_))
+        ));
+        // Its digest made another algorithm's: refused as another package's.
+        let sha384 =
+            edited(|v| v["messageSignature"]["messageDigest"]["algorithm"] = json!("SHA2_384"));
+        assert_eq!(
+            refused(&sha384),
+            Error::BundleFor(package().to_string()).to_string()
+        );
+        let none = edited(|v| {
+            v["messageSignature"]
+                .as_object_mut()
+                .unwrap()
+                .remove("messageDigest");
+        });
+        assert_eq!(
+            refused(&none),
+            "a sigstore bundle: it has no message digest"
+        );
+    }
+
+    #[test]
+    fn a_tampered_signature_doesnt_verify() {
+        let tampered = edited(|v| {
+            let sig = v["messageSignature"]["signature"].as_str().unwrap();
+            let mut chars: Vec<char> = sig.chars().collect();
+            chars[10] = if chars[10] == 'A' { 'B' } else { 'A' };
+            v["messageSignature"]["signature"] = json!(chars.into_iter().collect::<String>());
+        });
+        let b = Bundle::from_bytes(&tampered, &package()).unwrap();
+        // Another bundle over the same package is another bundle.
+        assert_ne!(b, bundle());
+        assert!(matches!(
+            b.verify(&root(), None),
+            Err(Error::Unverified { .. })
+        ));
+        // Nor against another trusted root.
+        let staging = TrustedRoot::from_json(
+            sigstore_verify::trust_root::SIGSTORE_STAGING_TRUSTED_ROOT.as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(
+            bundle().verify(&staging, None),
+            Err(Error::Unverified { .. })
+        ));
+    }
+
+    #[test]
+    fn only_a_strict_message_signature_bundle_is_read() {
+        assert_eq!(
+            refused(&vec![b' '; MAX_BUNDLE_SIZE + 1]),
+            format!(
+                "a sigstore bundle is at most {MAX_BUNDLE_SIZE} bytes; this one is {}",
+                MAX_BUNDLE_SIZE + 1
+            )
+        );
+        // Exactly the limit is read, and refused for what it is.
+        assert!(!refused(&vec![b' '; MAX_BUNDLE_SIZE]).contains("at most"));
+        assert_eq!(refused(&[0xff]), "a sigstore bundle: it isn't UTF-8");
+        assert!(refused(b"{").starts_with("a sigstore bundle: "));
+        let pretty =
+            serde_json::to_vec_pretty(&serde_json::from_slice::<Value>(BUNDLE).unwrap()).unwrap();
+        assert_eq!(
+            refused(&pretty),
+            "a sigstore bundle: it isn't canonical JSON"
+        );
+        assert!(refused(b"{}").starts_with("a sigstore bundle: "));
+        let v02 = edited(|v| {
+            v["mediaType"] = json!("application/vnd.dev.sigstore.bundle+json;version=0.2")
+        });
+        assert_eq!(
+            refused(&v02),
+            "a sigstore bundle: it is application/vnd.dev.sigstore.bundle+json;version=0.2, not application/vnd.dev.sigstore.bundle.v0.3+json"
+        );
+        let dsse = edited(|v| {
+            let o = v.as_object_mut().unwrap();
+            o.remove("messageSignature");
+            o.insert(
+                "dsseEnvelope".to_owned(),
+                json!({"payload": "e30=", "payloadType": "application/vnd.in-toto+json", "signatures": [{"sig": "AAAA", "keyid": ""}]}),
+            );
+        });
+        assert_eq!(
+            refused(&dsse),
+            "a sigstore bundle: it holds a DSSE envelope; a package is signed with a message signature"
+        );
+        let key = edited(|v| {
+            let m = v["verificationMaterial"].as_object_mut().unwrap();
+            m.remove("certificate");
+            m.insert("publicKey".to_owned(), json!({"hint": "a key"}));
+        });
+        assert_eq!(
+            refused(&key),
+            "a sigstore bundle: it has no single Fulcio certificate; keyless signatures have one"
+        );
+        let bad_cert =
+            edited(|v| v["verificationMaterial"]["certificate"]["rawBytes"] = json!("AAAA"));
+        assert!(
+            refused(&bad_cert).starts_with("a sigstore bundle: its certificate: "),
+            "{}",
+            refused(&bad_cert)
+        );
+    }
+
+    #[test]
+    fn identities_and_issuers_are_short_plain_text() {
+        assert!(name("identity", "https://example.org/x").is_ok());
+        assert!(name("issuer", &"x".repeat(MAX_IDENTITY)).is_ok());
+        for bad in [
+            String::new(),
+            "x".repeat(MAX_IDENTITY + 1),
+            "a\u{1b}b".to_owned(),
+        ] {
+            assert_eq!(
+                name("issuer", &bad).unwrap_err().to_string(),
+                format!(
+                    "a sigstore bundle: its certificate's issuer is empty, longer than {MAX_IDENTITY} bytes or has a control character"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn verification_needs_all_three_checks() {
+        assert!(all_checked(true, true, true));
+        for (c, t, s) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            assert!(!all_checked(c, t, s), "{c} {t} {s}");
+        }
+    }
+
+    #[test]
+    fn trusted_roots_are_read_strictly() {
+        assert_eq!(format!("{:?}", root()), "TrustedRoot");
+        assert_eq!(
+            TrustedRoot::from_json(&vec![b' '; MAX_TRUSTED_ROOT_SIZE + 1])
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "a sigstore trusted root is at most {MAX_TRUSTED_ROOT_SIZE} bytes; this one is {}",
+                MAX_TRUSTED_ROOT_SIZE + 1
+            )
+        );
+        // Exactly the limit is read, and refused for what it is.
+        assert!(
+            !TrustedRoot::from_json(&vec![b' '; MAX_TRUSTED_ROOT_SIZE])
+                .unwrap_err()
+                .to_string()
+                .contains("at most")
+        );
+        assert_eq!(
+            TrustedRoot::from_json(&[0xff]).unwrap_err().to_string(),
+            "a sigstore trusted root: it isn't UTF-8"
+        );
+        for bad in [&b"{"[..], b"{}", b"[]"] {
+            assert!(
+                TrustedRoot::from_json(bad)
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("a sigstore trusted root: "),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
 }

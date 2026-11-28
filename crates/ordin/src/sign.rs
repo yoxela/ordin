@@ -132,15 +132,22 @@ fn sign_keyless(args: &SignArgs, package: Digest, bundles: &mut Vec<Bundle>) -> 
     // Read back as any bundle in a package is read.
     let bundle =
         Bundle::from_bytes(&signed.bundle, &package).context("the bundle sigstore made")?;
-    let before = bundles.len();
-    bundles.retain(|b| (b.identity(), b.issuer()) != (bundle.identity(), bundle.issuer()));
-    let replaced = bundles.len() != before;
     let by = By::Identity {
         identity: bundle.identity().to_owned(),
         issuer: bundle.issuer().to_owned(),
     };
-    bundles.push(bundle);
+    let replaced = add_bundle(bundles, bundle);
     Ok((by, replaced))
+}
+
+/// Puts `bundle` among `bundles`, in place of one by the same identity and
+/// issuer. Returns whether it replaced one.
+fn add_bundle(bundles: &mut Vec<Bundle>, bundle: Bundle) -> bool {
+    let before = bundles.len();
+    bundles.retain(|b| (b.identity(), b.issuer()) != (bundle.identity(), bundle.issuer()));
+    let replaced = bundles.len() != before;
+    bundles.push(bundle);
+    replaced
 }
 
 /// Runs `ordin sign`.
@@ -197,6 +204,23 @@ pub fn run(args: &SignArgs) -> Result<Signed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bundle_replaces_its_identitys_own() {
+        let package: Digest = include_str!("../../ordin-sign/tests/data/keyless/package")
+            .trim()
+            .parse()
+            .unwrap();
+        let bundle = Bundle::from_bytes(
+            include_bytes!("../../ordin-sign/tests/data/keyless/bundle.json"),
+            &package,
+        )
+        .unwrap();
+        let mut bundles = Vec::new();
+        assert!(!add_bundle(&mut bundles, bundle.clone()));
+        assert!(add_bundle(&mut bundles, bundle.clone()));
+        assert_eq!(bundles, [bundle]);
+    }
 
     #[test]
     fn the_temporary_file_is_new_and_private() {

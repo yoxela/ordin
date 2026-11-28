@@ -24,7 +24,7 @@
 
 use ordin_core::json;
 use sigstore_oidc::IdentityToken;
-use sigstore_sign::{SigningContext, SigstoreInstance};
+use sigstore_sign::{SigningContext, SigningServices, SigstoreInstance};
 
 /// Where the identity token comes from.
 #[derive(Clone, PartialEq, Eq)]
@@ -133,6 +133,18 @@ pub fn canonical(bundle_json: &str) -> Result<Vec<u8>, Error> {
 /// No token was found or it was refused (see [`check_token`]), or Fulcio
 /// or Rekor failed.
 pub fn sign(message: &[u8], token: &Token, email: Email) -> Result<Signed, Error> {
+    let services = SigningServices::from_embedded(SigstoreInstance::PublicGood)
+        .map_err(|e| Error::Sigstore(e.to_string()))?;
+    sign_with(message, token, email, services)
+}
+
+/// [`sign`], with these Fulcio and Rekor addresses.
+fn sign_with(
+    message: &[u8],
+    token: &Token,
+    email: Email,
+    services: SigningServices,
+) -> Result<Signed, Error> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -150,7 +162,7 @@ pub fn sign(message: &[u8], token: &Token, email: Email) -> Result<Signed, Error
         let token = check_token(&jwt, email)?;
         let identity = token.identity().to_owned();
         let issuer = token.issuer().to_owned();
-        online(message, token).await.map(|bundle| Signed {
+        online(message, token, services).await.map(|bundle| Signed {
             bundle,
             identity,
             issuer,
@@ -159,10 +171,12 @@ pub fn sign(message: &[u8], token: &Token, email: Email) -> Result<Signed, Error
 }
 
 /// The part that talks to Fulcio and Rekor.
-async fn online(message: &[u8], token: IdentityToken) -> Result<Vec<u8>, Error> {
-    let context = SigningContext::from_embedded(SigstoreInstance::PublicGood)
-        .map_err(|e| Error::Sigstore(e.to_string()))?;
-    let bundle = context
+async fn online(
+    message: &[u8],
+    token: IdentityToken,
+    services: SigningServices,
+) -> Result<Vec<u8>, Error> {
+    let bundle = SigningContext::new(services)
         .signer(token)
         .sign(message)
         .await
@@ -260,6 +274,23 @@ mod tests {
                 .to_string()
                 .starts_with("the bundle sigstore returned: ")
         );
+    }
+
+    #[test]
+    fn a_service_that_doesnt_answer_is_an_error() {
+        // Nothing listens on port 9 here, so this sends nothing anywhere.
+        let services = SigningServices::new("https://127.0.0.1:9", "https://127.0.0.1:9");
+        let token = Token::Jwt(jwt(&claims("", LATER)));
+        let e = sign_with(b"m", &token, Email::Refuse, services).unwrap_err();
+        assert!(matches!(e, Error::Sigstore(_)), "{e:?}");
+        assert!(e.to_string().starts_with("signing with sigstore: "), "{e}");
+    }
+
+    #[test]
+    fn ambient_signing_without_a_ci_token_fails() {
+        // Tests run where there is no CI token, or one without permission:
+        // nothing is signed either way.
+        assert!(sign(b"m", &Token::Ambient, Email::Refuse).is_err());
     }
 
     #[test]
