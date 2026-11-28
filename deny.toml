@@ -23,6 +23,12 @@ allow = [
   # zstd and its bundled libzstd (ORD-130).
   "BSD-2-Clause",
   "BSD-3-Clause",
+  # Keyless signatures (ORD-141): aws-lc-rs and aws-lc-sys (sigstore's
+  # cryptography), and rustls-webpki and untrusted (its certificate chains).
+  "ISC",
+  # Keyless signing (ORD-141): webpki-root-certs, Mozilla's CA certificates,
+  # which ordin-keyless's HTTPS to Fulcio and Rekor trusts.
+  "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
 

@@ -43,6 +43,18 @@ pub enum Error {
         /// Who it claims to be by.
         key: String,
     },
+    /// A keyless signature signs another package.
+    #[error("the sigstore bundle signs another package, not {0}")]
+    BundleFor(String),
+    /// A keyless signature doesn't verify, or not from the identity asked
+    /// for.
+    #[error("the sigstore signature by {identity} doesn't verify: {reason}")]
+    Unverified {
+        /// The identity its certificate names.
+        identity: String,
+        /// What failed.
+        reason: String,
+    },
     /// Only BLAKE3 package identities are signed.
     #[error("only a BLAKE3 package identity can be signed, not {0}")]
     NotBlake3(String),

@@ -22,6 +22,9 @@ pub mod media {
     /// One signature over the package's identity, in canonical JSON
     /// (`ordin-sign`'s `FORMAT.md`).
     pub const SIGNATURE: &str = "application/vnd.ordin.signature.v1+json";
+    /// One keyless signature over the package's identity: a sigstore
+    /// bundle, format 0.3, in canonical JSON (`ordin-sign`'s `FORMAT.md`).
+    pub const BUNDLE: &str = ordin_sign::BUNDLE_MEDIA_TYPE;
     /// One license text, as the manifest records it.
     pub const LICENSE: &str = "application/vnd.ordin.license.v1";
     /// One facet's tree, in canonical JSON.
@@ -50,6 +53,10 @@ pub mod annotations {
     pub const LICENSE: &str = "com.ordinpm.license";
     /// The key a signature is by: `ed25519:` and the key's hex.
     pub const KEY: &str = "com.ordinpm.key";
+    /// The identity a keyless signature's certificate names.
+    pub const IDENTITY: &str = "com.ordinpm.identity";
+    /// The OIDC issuer a keyless signature's certificate names.
+    pub const ISSUER: &str = "com.ordinpm.issuer";
 }
 
 /// The `oci-layout` file.
@@ -133,9 +140,10 @@ pub(crate) fn index(manifest: &BlobId) -> Vec<u8> {
 }
 
 /// The layer media types, in the order the layers come.
-pub(crate) const LAYER_TYPES: [&str; 7] = [
+pub(crate) const LAYER_TYPES: [&str; 8] = [
     media::MANIFEST,
     media::SIGNATURE,
+    media::BUNDLE,
     media::LICENSE,
     media::TREE,
     media::CHUNK_INDEX,

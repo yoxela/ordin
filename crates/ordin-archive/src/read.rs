@@ -26,7 +26,7 @@ use crate::oci::{
 };
 use crate::pack::{MAX_CHUNK, MAX_FRAME, MAX_PACK_TABLE_SIZE, PackTable};
 use crate::tar::{BLOCK, padding, parse_header};
-use ordin_sign::{MAX_SIGNATURE_SIZE, Signature};
+use ordin_sign::{Bundle, MAX_BUNDLE_SIZE, MAX_SIGNATURE_SIZE, Signature};
 
 /// The most entries an archive may have. A package can't need more: the
 /// image manifest is limited to [`MAX_IMAGE_MANIFEST_SIZE`], and every
@@ -262,6 +262,7 @@ fn read_blob<R: Read + Seek>(
 struct Layers {
     manifest: Option<BlobId>,
     signatures: BTreeMap<String, BlobId>,
+    bundles: BTreeMap<(String, String), BlobId>,
     licenses: BTreeMap<String, BlobId>,
     trees: BTreeMap<Facet, BlobId>,
     chunk_index: Option<BlobId>,
@@ -271,43 +272,50 @@ struct Layers {
 }
 
 /// Sorts the layers into parts, checking their order and annotations:
-/// the manifest, signatures by key, license texts by ID, trees by facet,
-/// the chunk index, pack tables by facet, then chunk packs by facet.
+/// the manifest, signatures by key, keyless signatures by identity and
+/// issuer, license texts by ID, trees by facet, the chunk index, pack
+/// tables by facet, then chunk packs by facet.
 fn sort_layers(layers: Vec<Layer>) -> Result<Layers, ReadError> {
     let error = |kind| ReadError::new(Part::ImageManifest, kind);
     let mut sorted = Layers::default();
-    let mut last: Option<(usize, String)> = None;
+    let mut last: Option<(usize, Vec<String>)> = None;
     for (index, layer) in layers.into_iter().enumerate() {
         let stage = LAYER_TYPES
             .iter()
             .position(|t| *t == layer.media_type)
             .unwrap_or(LAYER_TYPES.len());
-        let key = match stage {
-            1 => Some(annotations::KEY),
-            2 => Some(annotations::LICENSE),
-            3 | 5 | 6 => Some(annotations::FACET),
-            _ => None,
+        let keys: &[&str] = match stage {
+            1 => &[annotations::KEY],
+            2 => &[annotations::IDENTITY, annotations::ISSUER],
+            3 => &[annotations::LICENSE],
+            4 | 6 | 7 => &[annotations::FACET],
+            _ => &[],
         };
-        let value = key.and_then(|k| layer.annotations.get(k));
-        let annotated = match key {
-            Some(_) => layer.annotations.len() == 1 && value.is_some(),
-            None => layer.annotations.is_empty(),
-        };
+        let values: Option<Vec<String>> = keys
+            .iter()
+            .map(|k| layer.annotations.get(*k).cloned())
+            .collect();
+        let annotated = layer.annotations.len() == keys.len() && values.is_some();
         if !annotated {
+            let wanted = match keys {
+                [] => "no annotations but com.ordinpm.blake3".to_owned(),
+                [k] => format!("the annotation {k} and com.ordinpm.blake3, and no others"),
+                many => format!(
+                    "the annotations {} and com.ordinpm.blake3, and no others",
+                    many.join(", ")
+                ),
+            };
             return Err(error(ReadErrorKind::Malformed(format!(
-                "layer {index} ({}) must have {}",
-                layer.media_type,
-                key.map_or(
-                    "no annotations but com.ordinpm.blake3".to_owned(),
-                    |k| format!("the annotation {k} and com.ordinpm.blake3, and no others")
-                )
+                "layer {index} ({}) must have {wanted}",
+                layer.media_type
             ))));
         }
-        let value = value.cloned().unwrap_or_default();
+        let values = values.unwrap_or_default();
+        let value = values.first().cloned().unwrap_or_default();
         let in_order = match &last {
             None => stage == 0,
             Some((s, _)) if *s < stage => true,
-            Some((s, v)) => *s == stage && key.is_some() && *v < value,
+            Some((s, v)) => *s == stage && !keys.is_empty() && *v < values,
         };
         if !in_order {
             return Err(error(ReadErrorKind::LayerOrder {
@@ -328,29 +336,38 @@ fn sort_layers(layers: Vec<Layer>) -> Result<Layers, ReadError> {
                 sorted.manifest = Some(id);
                 Part::Manifest
             }
-            1 => {
-                if sorted.signatures.len() == MAX_SIGNATURES {
+            1 | 2 => {
+                if sorted.signatures.len() + sorted.bundles.len() == MAX_SIGNATURES {
                     return Err(error(ReadErrorKind::TooManySignatures {
                         max: MAX_SIGNATURES,
                     }));
                 }
-                sorted.signatures.insert(value.clone(), id);
-                Part::Signature(value.clone())
+                if stage == 1 {
+                    sorted.signatures.insert(value.clone(), id);
+                    Part::Signature(value.clone())
+                } else {
+                    let issuer = values.get(1).cloned().unwrap_or_default();
+                    sorted.bundles.insert((value.clone(), issuer.clone()), id);
+                    Part::Bundle {
+                        identity: value.clone(),
+                        issuer,
+                    }
+                }
             }
-            2 => {
+            3 => {
                 sorted.licenses.insert(value.clone(), id);
                 Part::License(value.clone())
             }
-            3 => {
+            4 => {
                 let f = facet()?;
                 sorted.trees.insert(f.clone(), id);
                 Part::Tree(f)
             }
-            4 => {
+            5 => {
                 sorted.chunk_index = Some(id);
                 Part::ChunkIndex
             }
-            5 => {
+            6 => {
                 let f = facet()?;
                 sorted.tables.insert(f.clone(), id);
                 Part::PackTable(f)
@@ -362,7 +379,7 @@ fn sort_layers(layers: Vec<Layer>) -> Result<Layers, ReadError> {
             }
         };
         sorted.parts.push((part, id));
-        last = Some((stage, value));
+        last = Some((stage, values));
     }
     Ok(sorted)
 }
@@ -506,6 +523,7 @@ pub struct Reader<R> {
     input: R,
     manifest: Manifest,
     signatures: Vec<Signature>,
+    bundles: Vec<Bundle>,
     package: Digest,
     image: Digest,
     parts: Vec<(Part, BlobId)>,
@@ -563,6 +581,41 @@ fn read_signatures<R: Read + Seek>(
         signatures.push(signature);
     }
     Ok(signatures)
+}
+
+/// Reads each keyless signature layer and checks that it is a bundle in
+/// its format, signs this package, and names the identity and issuer its
+/// annotations name. Whether it verifies is for whoever reads it to check,
+/// against a trusted root ([`ordin_sign::Bundle::verify`]).
+fn read_bundles<R: Read + Seek>(
+    input: &mut R,
+    entries: &Entries,
+    layers: &Layers,
+    package: Digest,
+) -> Result<Vec<Bundle>, ReadError> {
+    let mut bundles = Vec::with_capacity(layers.bundles.len());
+    for ((identity, issuer), id) in &layers.bundles {
+        let part = Part::Bundle {
+            identity: identity.clone(),
+            issuer: issuer.clone(),
+        };
+        let blob = place_one(entries, &part, *id)?;
+        let bytes = read_blob(input, blob, MAX_BUNDLE_SIZE as u64, &part)?;
+        let bundle = Bundle::from_bytes(&bytes, &package)
+            .map_err(|e| ReadError::new(part.clone(), ReadErrorKind::Signature(e)))?;
+        if (bundle.identity(), bundle.issuer()) != (identity.as_str(), issuer.as_str()) {
+            return Err(ReadError::new(
+                part,
+                ReadErrorKind::Disagrees(format!(
+                    "the layer is annotated with {identity} and {issuer}, but the bundle's certificate names {} and {}",
+                    bundle.identity(),
+                    bundle.issuer()
+                )),
+            ));
+        }
+        bundles.push(bundle);
+    }
+    Ok(bundles)
 }
 
 impl<R: Read + Seek> Reader<R> {
@@ -638,11 +691,13 @@ impl<R: Read + Seek> Reader<R> {
             .map_err(|e| ReadError::new(Part::Manifest, ReadErrorKind::Manifest(Box::new(e))))?;
         check_against(&manifest, &layers)?;
         let signatures = read_signatures(&mut input, &entries, &layers, package)?;
+        let bundles = read_bundles(&mut input, &entries, &layers, package)?;
 
         Ok(Self {
             input,
             manifest,
             signatures,
+            bundles,
             package,
             image: image.sha256,
             parts: layers.parts,
@@ -667,6 +722,15 @@ impl<R: Read + Seek> Reader<R> {
     #[must_use]
     pub fn signatures(&self) -> &[Signature] {
         &self.signatures
+    }
+
+    /// The keyless signatures, by identity, then issuer. Each is a bundle
+    /// in its format that signs this package; whether it verifies, and
+    /// whether its identity is trusted, is the caller's question
+    /// ([`ordin_sign::Bundle::verify`]).
+    #[must_use]
+    pub fn bundles(&self) -> &[Bundle] {
+        &self.bundles
     }
 
     /// The package's identity: the BLAKE3 digest of its manifest.

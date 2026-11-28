@@ -224,6 +224,7 @@ impl Sample {
             licenses: &self.licenses,
             chunking: params(),
             signatures,
+            bundles: &[],
         };
         let spool = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
@@ -1664,7 +1665,7 @@ fn signing_again_gives_what_signing_while_writing_gives() {
     let rewritten = |bytes: Vec<u8>, with: &[Signature]| {
         let mut r = open(bytes).unwrap();
         let mut out = Vec::new();
-        let written = rewrite(&mut r, with, &mut out).unwrap();
+        let written = rewrite(&mut r, with, &[], &mut out).unwrap();
         (out, written)
     };
     let (one, written) = rewritten(unsigned.clone(), &signatures[..1]);
@@ -1871,7 +1872,7 @@ fn signing_again_says_when_reading_the_package_fails() {
         })
         .unwrap();
         fail.set((read, seek));
-        let e = rewrite(&mut r, &[], &mut Vec::new()).unwrap_err();
+        let e = rewrite(&mut r, &[], &[], &mut Vec::new()).unwrap_err();
         assert_eq!(e.to_string(), said);
     }
 }

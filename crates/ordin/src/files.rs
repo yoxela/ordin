@@ -116,10 +116,9 @@ pub fn read_beneath(dir: &Path, path: &RelativePath, max: u64, what: &str) -> Re
     read_at_most(&file, &shown, max, what)
 }
 
-/// Reads a secret key file of at most `max` bytes, refusing one that
-/// anyone but its owner can read or write, as `ssh` does.
-pub fn read_secret(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let what = "a secret key file";
+/// Reads a secret, `what`, from a file of at most `max` bytes, refusing
+/// one that anyone but its owner can read or write, as `ssh` does.
+pub fn read_secret(path: &Path, max: u64, what: &str) -> Result<Vec<u8>> {
     let file = open_regular(path, &format!("{what} must be a regular file"))?;
     let mode = file
         .metadata()
@@ -183,25 +182,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("key");
         write_new(&path, b"secret", 0o600).unwrap();
-        assert_eq!(read_secret(&path, 10).unwrap(), b"secret");
+        assert_eq!(
+            read_secret(&path, 10, "a secret key file").unwrap(),
+            b"secret"
+        );
         assert!(
-            read_secret(&path, 5)
+            read_secret(&path, 5, "a secret key file")
                 .unwrap_err()
                 .to_string()
                 .ends_with("a secret key file is at most 5 bytes")
         );
         for mode in [0o640, 0o604, 0o620, 0o602, 0o644] {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-            let e = read_secret(&path, 10).unwrap_err().to_string();
+            let e = read_secret(&path, 10, "a secret key file")
+                .unwrap_err()
+                .to_string();
             assert!(
                 e.contains(&format!("not mode {mode:04o}; run chmod 600")),
                 "{e}"
             );
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-        assert!(read_secret(&path, 10).is_ok());
+        assert!(read_secret(&path, 10, "a secret key file").is_ok());
         assert!(
-            read_secret(dir.path(), 10)
+            read_secret(dir.path(), 10, "a secret key file")
                 .unwrap_err()
                 .to_string()
                 .ends_with("a secret key file must be a regular file")

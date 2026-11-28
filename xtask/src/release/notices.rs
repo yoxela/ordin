@@ -47,6 +47,97 @@ pub const MUSL: &str = "release/notices/musl-COPYRIGHT";
 /// That release.
 pub const MUSL_VERSION: &str = "1.2.5";
 
+/// License files kept in the repository for crates published without one,
+/// each taken from the crate's own repository: `(crate, version, files)`,
+/// each file `(its name in the notice, its path in this repository)`. A
+/// crate is listed by its exact version, so a new version is refused until
+/// its license files are checked and the table updated.
+///
+/// - The `sigstore-*` crates (ORD-141): `LICENSE` from
+///   <https://github.com/sigstore/sigstore-rust> at the tag
+///   `sigstore-verify-v0.17.0`, which has no `NOTICE`.
+///   `sigstore-tuf` is listed because `cargo metadata` counts a weak
+///   dependency feature (`sigstore-tuf?/rustls`) as linking it; the build
+///   doesn't.
+/// - `cms` 0.2.3 (ORD-141): its tag in <https://github.com/RustCrypto/formats>
+///   has no license files, so these are the ones the project added for
+///   it afterwards, in commit `f76fafc9415b27f9756cfb7c4b7d43c9907b1380`.
+pub const SUPPLIED: &[Kept] = &[
+    Kept::new(
+        "cms",
+        "0.2.3",
+        &[
+            ("LICENSE-APACHE", "release/notices/cms/LICENSE-APACHE"),
+            ("LICENSE-MIT", "release/notices/cms/LICENSE-MIT"),
+        ],
+    ),
+    Kept::new("sigstore-bundle", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-crypto", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-fulcio", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-merkle", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-oidc", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-rekor", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-sign", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-trust-root", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-tsa", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-tuf", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-types", "0.17.0", SIGSTORE),
+    Kept::new("sigstore-verify", "0.17.0", SIGSTORE),
+];
+
+/// One crate's kept license files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The crate.
+    pub name: &'static str,
+    /// Its exact version.
+    pub version: &'static str,
+    /// Each file: its name in the notice, and its path in this repository.
+    pub files: &'static [(&'static str, &'static str)],
+}
+
+impl Kept {
+    const fn new(
+        name: &'static str,
+        version: &'static str,
+        files: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            name,
+            version,
+            files,
+        }
+    }
+}
+
+/// The license file of the sigstore-rust workspace.
+const SIGSTORE: &[(&str, &str)] = &[("LICENSE", "release/notices/sigstore-rust/LICENSE")];
+
+/// The license files [`SUPPLIED`] keeps for `name` at `version`, read from
+/// the repository at `root`; none if it keeps none.
+///
+/// # Errors
+///
+/// Returns an error if a kept file can't be read.
+pub fn supplied(root: &Path, name: &str, version: &str) -> Result<Vec<(String, String)>, Error> {
+    let Some(Kept { files, .. }) = SUPPLIED
+        .iter()
+        .find(|k| k.name == name && k.version == version)
+    else {
+        return Ok(Vec::new());
+    };
+    files
+        .iter()
+        .map(|(file, path)| {
+            let text = read_text(
+                &root.join(path),
+                &format!("{name}'s {file}, kept at {path}"),
+            )?;
+            Ok(((*file).to_owned(), text))
+        })
+        .collect()
+}
+
 /// File names that hold a license or notice, compared without case.
 const PREFIXES: &[&str] = &[
     "license",
@@ -231,11 +322,18 @@ pub fn collect(meta: &Metadata) -> Result<Vec<Notice>, Error> {
             .manifest_path
             .parent()
             .ok_or_else(|| Error::check(format!("{label} has no crate directory")))?;
-        let files = license_files(
+        let mut files = license_files(
             &label,
             dir.as_std_path(),
             package.license_file.as_ref().map(|f| f.as_std_path()),
         )?;
+        if files.is_empty() {
+            files = supplied(
+                meta.workspace_root.as_std_path(),
+                &package.name,
+                &package.version.to_string(),
+            )?;
+        }
         match (&package.license, files.is_empty()) {
             (Some(license), false) => notices.push(Notice {
                 name: package.name.to_string(),
@@ -445,5 +543,46 @@ mod tests {
         assert!(!gnu.contains("musl"));
         assert!(is_musl("x86_64-unknown-linux-musl"));
         assert!(!is_musl("x86_64-unknown-linux-gnu"));
+    }
+
+    #[test]
+    fn kept_license_files_are_read_for_their_exact_version_only() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        // Every file the table keeps is there and reads.
+        for kept in SUPPLIED {
+            let read = supplied(&root, kept.name, kept.version).unwrap();
+            assert_eq!(read.len(), kept.files.len(), "{}", kept.name);
+            assert!(
+                read.iter()
+                    .all(|(_, text)| text.contains("License") || text.contains("Permission"))
+            );
+        }
+        let cms = supplied(&root, "cms", "0.2.3").unwrap();
+        assert_eq!(
+            cms.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["LICENSE-APACHE", "LICENSE-MIT"]
+        );
+        assert!(
+            cms[1]
+                .1
+                .starts_with("Copyright (c) 2020-2025 The RustCrypto Project Developers")
+        );
+        // Another version, or a crate not listed, gets nothing.
+        assert!(supplied(&root, "cms", "0.2.4").unwrap().is_empty());
+        assert!(supplied(&root, "serde", "1.0.0").unwrap().is_empty());
+        // A kept file that is missing is an error naming it.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            supplied(empty.path(), "sigstore-sign", "0.17.0")
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "{}: No such file or directory (os error 2)",
+                empty
+                    .path()
+                    .join("release/notices/sigstore-rust/LICENSE")
+                    .display()
+            )
+        );
     }
 }

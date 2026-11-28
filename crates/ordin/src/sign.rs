@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `ordin sign`: adds a signature to a package, or replaces the key's
-//! own, without changing anything else.
+//! own, without changing anything else. With `--sigstore`, the signature
+//! is keyless: a sigstore bundle made with the CI job's OIDC identity,
+//! which replaces that identity's own.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, BufWriter, Write};
@@ -12,11 +14,31 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use ordin_archive::Reader;
 use ordin_core::Digest;
-use ordin_sign::{PublicKey, Signature};
+use ordin_keyless::{Email, Token};
+use ordin_sign::{Bundle, PublicKey, Signature, message};
 use tempfile::NamedTempFile;
+use zeroize::Zeroizing;
 
 use crate::cli::SignArgs;
 use crate::{files, keys};
+
+/// The largest identity token file read, in bytes. A GitHub Actions token
+/// is about 1 KiB.
+pub const MAX_TOKEN_FILE_SIZE: u64 = 16 * 1024;
+
+/// Who signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum By {
+    /// A plain key.
+    Key(PublicKey),
+    /// A sigstore identity.
+    Identity {
+        /// The identity its certificate names.
+        identity: String,
+        /// The OIDC issuer.
+        issuer: String,
+    },
+}
 
 /// What `ordin sign` did.
 #[derive(Debug)]
@@ -27,12 +49,14 @@ pub struct Signed {
     pub package: Digest,
     /// The new image manifest's digest.
     pub image: Digest,
-    /// The key that signed.
-    pub key: PublicKey,
-    /// Whether it replaced the key's own signature.
+    /// Who signed.
+    pub by: By,
+    /// Whether it replaced that key's or identity's own signature.
     pub replaced: bool,
     /// Every key the package is now signed by.
     pub signatures: Vec<PublicKey>,
+    /// Every sigstore identity and issuer the package is now signed by.
+    pub bundles: Vec<(String, String)>,
 }
 
 /// Makes the temporary file a signed package is written to, in `dir`, as
@@ -79,31 +103,79 @@ fn replace(out: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Resu
     Ok(())
 }
 
+/// The identity token `--identity-token-file` names, or the CI
+/// environment's.
+fn token(args: &SignArgs) -> Result<Token> {
+    let Some(path) = &args.identity_token_file else {
+        return Ok(Token::Ambient);
+    };
+    let bytes = Zeroizing::new(files::read_secret(
+        path,
+        MAX_TOKEN_FILE_SIZE,
+        "an identity token file",
+    )?);
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| anyhow::anyhow!("{}: an identity token is text", path.display()))?;
+    Ok(Token::Jwt(text.trim().to_owned()))
+}
+
+/// Signs `package` keylessly and puts the bundle among `bundles`,
+/// replacing the identity's own. Returns who signed and whether it
+/// replaced one.
+fn sign_keyless(args: &SignArgs, package: Digest, bundles: &mut Vec<Bundle>) -> Result<(By, bool)> {
+    let email = if args.publish_email {
+        Email::Publish
+    } else {
+        Email::Refuse
+    };
+    let signed = ordin_keyless::sign(message(&package).as_bytes(), &token(args)?, email)?;
+    // Read back as any bundle in a package is read.
+    let bundle =
+        Bundle::from_bytes(&signed.bundle, &package).context("the bundle sigstore made")?;
+    let before = bundles.len();
+    bundles.retain(|b| (b.identity(), b.issuer()) != (bundle.identity(), bundle.issuer()));
+    let replaced = bundles.len() != before;
+    let by = By::Identity {
+        identity: bundle.identity().to_owned(),
+        issuer: bundle.issuer().to_owned(),
+    };
+    bundles.push(bundle);
+    Ok((by, replaced))
+}
+
 /// Runs `ordin sign`.
 ///
 /// # Errors
 ///
-/// The key can't be loaded, the file isn't a package, or writing failed.
+/// The key can't be loaded, or no identity token is found or it is
+/// refused, the file isn't a package, sigstore fails, or writing failed.
 pub fn run(args: &SignArgs) -> Result<Signed> {
-    let key = keys::load(&args.key, args.passphrase_file.as_deref())?;
-    let public = key.public_key();
+    let key = match &args.key {
+        Some(path) => Some(keys::load(path, args.passphrase_file.as_deref())?),
+        None => None,
+    };
     let shown = || args.file.display().to_string();
     let file = files::open_regular(&args.file, "not a regular file")?;
     let mut reader = Reader::open(BufReader::new(file)).with_context(shown)?;
     let package = reader.package();
-    let mut signatures: Vec<Signature> = reader
-        .signatures()
-        .iter()
-        .filter(|s| s.key() != public)
-        .cloned()
-        .collect();
-    let replaced = signatures.len() != reader.signatures().len();
-    signatures.push(key.sign(&package)?);
+    let mut signatures: Vec<Signature> = reader.signatures().to_vec();
+    let mut bundles: Vec<Bundle> = reader.bundles().to_vec();
+    let (by, replaced) = match &key {
+        Some(key) => {
+            let public = key.public_key();
+            signatures.retain(|s| s.key() != public);
+            let replaced = signatures.len() != reader.signatures().len();
+            signatures.push(key.sign(&package)?);
+            (By::Key(public), replaced)
+        }
+        None => sign_keyless(args, package, &mut bundles)?,
+    };
     signatures.sort_by_key(Signature::key);
+    bundles.sort_by(|a, b| (a.identity(), a.issuer()).cmp(&(b.identity(), b.issuer())));
     let out = args.out.clone().unwrap_or_else(|| args.file.clone());
     let mut image = package;
     replace(&out, |w| {
-        image = ordin_archive::rewrite(&mut reader, &signatures, &mut &mut *w)
+        image = ordin_archive::rewrite(&mut reader, &signatures, &bundles, &mut &mut *w)
             .with_context(|| out.display().to_string())?
             .image;
         Ok(())
@@ -112,9 +184,13 @@ pub fn run(args: &SignArgs) -> Result<Signed> {
         file: out,
         package,
         image,
-        key: public,
+        by,
         replaced,
         signatures: signatures.iter().map(Signature::key).collect(),
+        bundles: bundles
+            .iter()
+            .map(|b| (b.identity().to_owned(), b.issuer().to_owned()))
+            .collect(),
     })
 }
 

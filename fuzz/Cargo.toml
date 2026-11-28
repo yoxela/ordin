@@ -102,6 +102,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bundle_parse"
+path = "fuzz_targets/bundle_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "public_key_parse"
 path = "fuzz_targets/public_key_parse.rs"
 test = false

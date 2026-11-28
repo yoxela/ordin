@@ -941,9 +941,21 @@ mod cli {
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
-            ["file", "image", "key", "package", "replaced", "signatures"]
+            [
+                "bundles",
+                "file",
+                "identity",
+                "image",
+                "key",
+                "package",
+                "replaced",
+                "signatures"
+            ]
         );
         assert_eq!(v["replaced"], true);
+        // Signed with a key: no sigstore identity.
+        assert_eq!(v["identity"], Value::Null);
+        assert_eq!(v["bundles"], serde_json::json!([]));
         assert_eq!(v["image"], after["image"]);
         assert_eq!(fs::read(dir.path().join("hello.ordin")).unwrap(), once);
         let o = ordin(dir.path(), &["sign", "hello.ordin", "--key", "alice"]);
@@ -1204,8 +1216,8 @@ mod cli {
             (
                 Some(5),
                 untrusted.clone(),
-                "ordin: error: hello.ordin is intact, but no key is trusted; \
-                 give the keys you trust with --trust\n"
+                "ordin: error: hello.ordin is intact, but no signer is trusted; \
+                 give the keys you trust with --trust, or the sigstore identity with --identity and --issuer\n"
                     .to_owned()
             )
         );
@@ -1214,7 +1226,8 @@ mod cli {
             (
                 Some(5),
                 untrusted,
-                "ordin: error: hello.ordin is intact, but no key given with --trust signed it\n"
+                "ordin: error: hello.ordin is intact, but no key given with --trust or identity \
+                 given with --identity signed it\n"
                     .to_owned()
             )
         );
@@ -2346,5 +2359,169 @@ extra = ["/usr/bin/hello"]
         );
         assert_eq!(o.status.code(), Some(2));
         assert!(stderr(&o).starts_with("error: "), "{}", stderr(&o));
+    }
+
+    /// The CI environment variables `ambient-id` looks for, so a test
+    /// finds no token wherever it runs.
+    const CI_VARS: &[&str] = &[
+        "GITHUB_ACTIONS",
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "GITLAB_CI",
+        "SIGSTORE_ID_TOKEN",
+        "BUILDKITE",
+        "CIRCLECI",
+    ];
+
+    fn ordin_outside_ci(dir: &Path, args: &[&str]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ordin"));
+        cmd.current_dir(dir).args(args);
+        for var in CI_VARS {
+            cmd.env_remove(var);
+        }
+        cmd.output().unwrap()
+    }
+
+    /// A JWT whose payload is `claims`; its signature is nothing, since
+    /// Ordin never checks one (Fulcio does).
+    fn jwt(claims: &str) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut payload = String::new();
+        for chunk in claims.as_bytes().chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..=chunk.len() {
+                payload.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
+            }
+        }
+        format!("eyJhbGciOiJSUzI1NiJ9.{payload}.c2ln")
+    }
+
+    fn token_file(dir: &Path, name: &str, claims: &str, mode: u32) {
+        let path = dir.join(name);
+        fs::write(&path, format!("{}\n", jwt(claims))).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn keyless_signing_refuses_what_would_publish_a_person_or_leak_a_token() {
+        let dir = packed();
+        let d = dir.path();
+        let before = fs::read(d.join("hello.ordin")).unwrap();
+        let ci = r#"{"iss":"https://token.actions.githubusercontent.com","sub":"repo:o/r:ref:refs/heads/main","aud":"sigstore","exp":4102444800,"iat":0"#;
+        token_file(d, "open", &format!("{ci}}}"), 0o644);
+        token_file(
+            d,
+            "person",
+            &format!(r#"{ci},"email":"someone@example.org"}}"#),
+            0o600,
+        );
+        token_file(
+            d,
+            "expired",
+            &format!("{}}}", ci.replace("4102444800", "1")),
+            0o600,
+        );
+        fs::write(d.join("junk"), "not a token\n").unwrap();
+        fs::set_permissions(d.join("junk"), Permissions::from_mode(0o600)).unwrap();
+        let sign = |args: &[&str]| {
+            let mut all = vec!["sign", "hello.ordin"];
+            all.extend_from_slice(args);
+            ordin_outside_ci(d, &all)
+        };
+        let cases: [(&[&str], &str); 5] = [
+            (
+                &["--sigstore", "--identity-token-file", "open"],
+                "ordin: error: open: an identity token file must be readable by its owner only, not mode 0644; run chmod 600 open\n",
+            ),
+            (
+                &["--sigstore", "--identity-token-file", "person"],
+                "ordin: error: the identity token names the email address someone@example.org, which Rekor would publish permanently; sign from CI, or allow it explicitly\n",
+            ),
+            (
+                &[
+                    "--sigstore",
+                    "--identity-token-file",
+                    "expired",
+                    "--publish-email",
+                ],
+                "ordin: error: the identity token for repo:o/r:ref:refs/heads/main has expired\n",
+            ),
+            (
+                &["--sigstore", "--identity-token-file", "junk"],
+                "ordin: error: the identity token: Token error: invalid JWT format\n",
+            ),
+            (
+                &["--sigstore"],
+                "ordin: error: no CI identity token was found; in GitHub Actions, give the job `permissions: id-token: write`, or pass a token\n",
+            ),
+        ];
+        for (args, expected) in cases {
+            let o = sign(args);
+            assert_eq!(
+                (o.status.code(), stderr(&o).as_str()),
+                (Some(1), expected),
+                "{args:?}"
+            );
+            assert!(stdout(&o).is_empty());
+        }
+        // As JSON, the error alone.
+        let o = sign(&["--sigstore", "--identity-token-file", "person", "--json"]);
+        assert_eq!(o.status.code(), Some(1));
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("someone@example.org"));
+        // A key and --sigstore are one or the other; the sigstore options
+        // need --sigstore; signing needs one of them.
+        let alice = clear_key(d, "alice");
+        assert!(!alice.is_empty());
+        for args in [
+            &["--key", "alice", "--sigstore"][..],
+            &["--identity-token-file", "person", "--key", "alice"],
+            &["--publish-email", "--key", "alice"],
+            &["--sigstore", "--passphrase-file", "person"],
+            &[],
+        ] {
+            let o = sign(args);
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        }
+        // Nothing was written.
+        assert_eq!(fs::read(d.join("hello.ordin")).unwrap(), before);
+    }
+
+    #[test]
+    fn verify_takes_an_identity_with_its_issuer_and_a_trusted_root() {
+        let dir = packed();
+        let d = dir.path();
+        for args in [&["--identity", "i"][..], &["--issuer", "https://u"]] {
+            let mut all = vec!["verify", "hello.ordin"];
+            all.extend_from_slice(args);
+            let o = ordin(d, &all);
+            assert_eq!(o.status.code(), Some(2), "{args:?}");
+        }
+        fs::write(d.join("root.json"), "{}").unwrap();
+        let o = ordin(d, &["verify", "hello.ordin", "--trusted-root", "root.json"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(
+            stderr(&o).starts_with("ordin: error: root.json: a sigstore trusted root: "),
+            "{}",
+            stderr(&o)
+        );
+        // An unsigned package with an identity asked for is still unsigned.
+        let o = ordin(
+            d,
+            &[
+                "verify",
+                "hello.ordin",
+                "--identity",
+                "https://github.com/o/r/.github/workflows/ci.yml@refs/heads/main",
+                "--issuer",
+                "https://token.actions.githubusercontent.com",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
     }
 }

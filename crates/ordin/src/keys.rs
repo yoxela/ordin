@@ -25,7 +25,11 @@ pub fn public_path(secret: &Path) -> PathBuf {
 /// terminal if it is encrypted and no passphrase file is given.
 pub fn load(path: &Path, passphrase_file: Option<&Path>) -> Result<SecretKey> {
     let shown = || path.display().to_string();
-    let bytes = Zeroizing::new(files::read_secret(path, MAX_KEY_FILE_SIZE as u64)?);
+    let bytes = Zeroizing::new(files::read_secret(
+        path,
+        MAX_KEY_FILE_SIZE as u64,
+        "a secret key file",
+    )?);
     let file = SecretKeyFile::from_bytes(&bytes).with_context(shown)?;
     let passphrase: Option<Passphrase> = match (file.is_encrypted(), passphrase_file) {
         (true, Some(f)) => Some(passphrase::from_file(f)?),

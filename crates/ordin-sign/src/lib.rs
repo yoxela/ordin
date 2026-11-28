@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Package signatures with plain Ed25519 keys (ORD-140).
+//! Package signatures with plain Ed25519 keys (ORD-140), and keyless
+//! signatures: sigstore bundles, read and verified offline (ORD-141).
 //!
 //! `FORMAT.md` beside this crate is the reference for every format here.
 //! In short:
@@ -28,6 +29,7 @@ mod error;
 mod file;
 mod hex;
 mod key;
+mod keyless;
 mod signature;
 
 pub use error::Error;
@@ -35,4 +37,8 @@ pub use file::{
     KdfParams, MAX_COMMENT, MAX_KEY_FILE_SIZE, PUBLIC_KEY_FILE_PREFIX, PublicKeyFile, SecretKeyFile,
 };
 pub use key::{KEY_PREFIX, PublicKey, SecretKey};
+pub use keyless::{
+    BUNDLE_MEDIA_TYPE, Bundle, MAX_BUNDLE_SIZE, MAX_IDENTITY, MAX_TRUSTED_ROOT_SIZE, Pin,
+    TrustedRoot,
+};
 pub use signature::{MAX_SIGNATURE_SIZE, Signature, message};

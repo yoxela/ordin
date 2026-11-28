@@ -3,9 +3,9 @@
 
 # Ordin package signatures and key files, format 1
 
-A package is signed with plain Ed25519 keys, so air-gapped and hobby use works without any service. Keyless signing with sigstore is a separate story (ORD-141).
+A package is signed with plain Ed25519 keys, so air-gapped and hobby use works without any service, or keylessly with sigstore, so that no long-lived key exists (ORD-141).
 
-This document is the reference for the signature, the message a key signs, the public key file and the secret key file. `ordin-sign` implements all four, and anything that doesn't follow it is refused.
+This document is the reference for the signature, the message a key signs, the public key file, the secret key file and the keyless signature. `ordin-sign` implements all five, and anything that doesn't follow it is refused.
 
 ## Encoding rules
 
@@ -94,3 +94,25 @@ The secret is the 32-byte Ed25519 seed. It is written in the clear only when ask
 - **Costs are limited.** A reader refuses costs beyond the limits above before deriving anything, so a hostile key file can't exhaust memory or time.
 - **Files.** A secret key file is at most 4 KiB. `ordin` writes it with mode 0600 and never replaces an existing one, and refuses to use one that anyone but its owner can read or write.
 - **Memory.** The seed, the derived key and the passphrase are cleared from memory when they are dropped.
+
+## Keyless signatures
+
+A keyless signature is a **sigstore bundle**, format 0.3 (`application/vnd.dev.sigstore.bundle.v0.3+json`), over the same message a key signs: `ordin-signature 1 package blake3:<64 hex digits>`. A CI job's OIDC identity gets a certificate from Fulcio for a key that lives only in memory, signs the message, and records the signature in Rekor, Sigstore's public transparency log. `ordin-keyless` makes bundles; `ordin-sign` reads and verifies them, offline.
+
+**Reading a bundle** checks only what needs no trust root, and refuses anything else:
+- At most 64 KiB of canonical JSON (RFC 8785): the bundle's JSON with keys sorted and no whitespace, so one bundle has one encoding.
+- A bundle of format 0.3, holding a message signature (never a DSSE envelope).
+- Its message digest is SHA-256, of exactly this package's message. So a bundle is always read for one package, and can't be moved to another.
+- One Fulcio certificate (not a public key hint), naming an **identity** and an **OIDC issuer**: for GitHub Actions, the workflow that ran (`https://github.com/ORG/REPO/.github/workflows/FILE@REF`) and `https://token.actions.githubusercontent.com`. Each is 1 to 1,024 bytes, without control characters.
+
+**Verifying a bundle** (`Bundle::verify`) checks it against a **trusted root**: Sigstore's public-good instance, as `sigstore-verify` embeds it, or a `trusted_root.json` of at most 1 MiB. It checks:
+- the certificate chain, at the time the transparency log recorded
+- the certificate's signed timestamp
+- the transparency log entry's proof, and that the entry describes this bundle
+- the signature over this package's message
+
+Every one must hold; a bundle can't be accepted without its log entry.
+
+**Trust is pinned, never inferred.** A bundle that verifies says only that its certificate's identity signed the package. It is trusted only when the identity and issuer the caller pins match the certificate exactly: no patterns, no prefixes. Whoever reads it decides which identity to trust (`ordin verify --identity … --issuer …`).
+
+**Privacy.** A Rekor entry is public and permanent, and records the identity. A CI identity names a workflow. A person's login names an email address, so `ordin-keyless` refuses a token with an email claim unless told to publish it, and has no interactive login at all.

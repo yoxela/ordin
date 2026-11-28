@@ -1,0 +1,22 @@
+[package]
+name = "ordin-keyless"
+description = "Keyless signing: a sigstore bundle over a package, from a CI job's OIDC identity, through Fulcio and Rekor"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.ordin]
+layer = 1
+
+[dependencies]
+ordin-core = { path = "../ordin-core" }
+sigstore-oidc.workspace = true
+sigstore-sign.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

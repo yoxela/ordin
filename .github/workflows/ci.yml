@@ -152,6 +152,68 @@ jobs:
           dpkg-deb --version | head -n 1
           cargo xtask corpus
 
+  # Keyless signing (ORD-141), against Sigstore's public-good instance:
+  # this job's OIDC identity signs a small package, which must then verify
+  # against exactly this workflow's identity, and against no other. Every
+  # run adds a public, permanent entry to the Rekor transparency log naming
+  # this workflow and ref; nothing else about the run is published. Pull
+  # requests from forks get no token, so they skip it. The signed package is
+  # kept as an artifact for a week: one is the offline test fixture.
+  sigstore:
+    name: sigstore signing
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-sigstore-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build ordin
+        run: cargo build --locked -p ordin
+      - name: Pack, sign keylessly and verify
+        env:
+          # The identity Fulcio gives this job: the workflow file at its ref.
+          IDENTITY: https://github.com/${{ github.workflow_ref }}
+          ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          set -euo pipefail
+          ordin="$GITHUB_WORKSPACE/target/debug/ordin"
+          work="$RUNNER_TEMP/sigstore"
+          mkdir -p "$work/root/usr/share/hello"
+          printf 'hello\n' > "$work/root/usr/share/hello/greeting"
+          cd "$work"
+          "$ordin" pack root --no-manifest --name hello --version 1.0 --license NONE \
+            --summary "A keyless signing test" -o hello.ordin
+          "$ordin" sign hello.ordin --sigstore --json
+          "$ordin" show hello.ordin
+          "$ordin" verify hello.ordin --identity "$IDENTITY" --issuer "$ISSUER" --json
+          # Another identity or issuer isn't trusted: exit 5.
+          untrusted() {
+            local code=0
+            "$ordin" verify hello.ordin --identity "$1" --issuer "$2" > /dev/null 2>&1 || code=$?
+            test "$code" -eq 5
+          }
+          untrusted "${IDENTITY}x" "$ISSUER"
+          untrusted "$IDENTITY" "${ISSUER}x"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sigstore-signed
+          path: ${{ runner.temp }}/sigstore/hello.ordin
+          retention-days: 7
+
   deny:
     name: cargo deny
     runs-on: ubuntu-24.04

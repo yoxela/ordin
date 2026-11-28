@@ -112,6 +112,28 @@ pub enum WriteError {
     /// Two signatures are by one key.
     #[error("two signatures are by {0}; a package carries one per key")]
     DuplicateSignature(String),
+    /// A keyless signature is for another package.
+    #[error(
+        "the sigstore signature by {identity} is for package {signed}, not this package, {package}"
+    )]
+    BundleFor {
+        /// The identity its certificate names.
+        identity: String,
+        /// What it signs.
+        signed: Digest,
+        /// This package.
+        package: Digest,
+    },
+    /// Two keyless signatures are by one identity and issuer.
+    #[error(
+        "two sigstore signatures are by {identity} (issuer {issuer}); a package carries one per identity"
+    )]
+    DuplicateBundle {
+        /// The identity.
+        identity: String,
+        /// The issuer.
+        issuer: String,
+    },
     /// More signatures than a reader accepts.
     #[error("{count} signatures, more than the {max} a package may carry")]
     TooManySignatures {
@@ -210,6 +232,14 @@ pub enum Part {
     Manifest,
     /// One signature, by its key: `ed25519:` and the key's hex.
     Signature(String),
+    /// One keyless signature, by the identity and issuer its certificate
+    /// names.
+    Bundle {
+        /// The identity.
+        identity: String,
+        /// The OIDC issuer.
+        issuer: String,
+    },
     /// The text of one license, by SPDX ID.
     License(String),
     /// One facet's tree.
@@ -246,6 +276,9 @@ impl std::fmt::Display for Part {
             Self::Config => f.write_str("the config"),
             Self::Manifest => f.write_str("the manifest"),
             Self::Signature(key) => write!(f, "the signature by {key}"),
+            Self::Bundle { identity, issuer } => {
+                write!(f, "the sigstore signature by {identity} (issuer {issuer})")
+            }
             Self::License(id) => write!(f, "the license text for {id}"),
             Self::Tree(facet) => write!(f, "the tree for facet {facet}"),
             Self::ChunkIndex => f.write_str("the chunk index"),

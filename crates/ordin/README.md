@@ -59,7 +59,7 @@ ordin show FILE [--facets] [--json]
 
 Shows what a package holds, without installing or unpacking it. It needs no root.
 
-- **What it prints.** The name, version, architecture and kind; the summary and description; the license and the texts it carries; the package and image digests; and who signed it ("signed by" each key), or "not signed". Every signature has been checked to verify and to sign this package; whether its key is trusted is `ordin verify`'s question (ORD-133).
+- **What it prints.** The name, version, architecture and kind; the summary and description; the license and the texts it carries; the package and image digests; and who signed it ("signed by" each key, then each sigstore identity and issuer), or "not signed". Every signature has been checked to verify and to sign this package; whether its key is trusted is `ordin verify`'s question (ORD-133). A keyless signature has been checked to be a bundle over this package, but `show` uses no trust root, so it says "not yet verified": `ordin verify` checks it.
 - **Then each section that has anything in it.** The facets with their sizes, the relations to other packages (requires, provides, conflicts, recommends, supplements, obsoletes, replaces, removes), the declarations (users, groups, units, config, alternatives, triggers, setuid files, boot files), state, settings, the programs it runs, tests, security policy, a delegated payload, fixes and notices, and the paths inference didn't read ("not inferred from"), each with its reason.
 - **`--facets`** also reads each facet's tree and lists its entries as `ls -l` would: type and mode, owner, size and path, with a symlink's target (`->`), a hard link's file (`=>`), and any capabilities or extended attributes.
 - **Every string is made safe for a terminal.** Control characters and the bidirectional formatting characters are printed as `\u{…}`, so a package can't send escape sequences or reorder what you read.
@@ -75,7 +75,7 @@ Shows what a package holds, without installing or unpacking it. It needs no root
 | `image` | The OCI image manifest's digest |
 | `manifest` | The manifest, exactly as signed (`ordin-manifest`'s `SCHEMA.md`) |
 | `package` | The package's identity: the BLAKE3 digest of the manifest |
-| `signatures` | Each signature's `key`, sorted by key; empty if the package isn't signed |
+| `signatures` | Each signature's `key`, sorted by key, then each keyless signature's `identity` and `issuer`, sorted; empty if the package isn't signed |
 
 An error is printed as `{"error": "..."}`, and nothing goes to standard error.
 
@@ -97,25 +97,32 @@ Makes a new Ed25519 key pair for signing packages: `NAME`, the secret key, and `
 
 ```
 ordin sign FILE --key NAME [--passphrase-file FILE] [-o OUT] [--json]
+ordin sign FILE --sigstore [--identity-token-file FILE] [--publish-email] [-o OUT] [--json]
 ```
 
 Signs a package with the secret key `NAME`, adding its signature, or replacing that key's own. Nothing else changes: the manifest, and so the package's identity, stays the same, and every other part is copied byte for byte. Signing a package afterwards gives exactly the file that `ordin pack --sign-key` would have given.
 
+**Keyless, with `--sigstore`.** No long-lived key exists. The CI job's OIDC identity gets a certificate from Fulcio, Sigstore's public-good certificate authority, for a key that lives only in memory. That key signs the package, and Rekor, Sigstore's public transparency log, records the signature. The resulting bundle is added to the package, replacing that identity's own (`ordin-sign`'s `FORMAT.md`).
+- **The identity token** comes from the CI environment: GitHub Actions with `permissions: id-token: write`, GitLab CI, Buildkite and others. Or it is read from `--identity-token-file`, which must be readable by its owner only. There is no interactive login.
+- **What is published.** Every keyless signature adds a public, permanent entry to Rekor that names the identity. For a CI job that is the workflow and its ref; for a person, it would be their email address. So a token naming an email address is refused unless `--publish-email` is given.
+- It needs the network, unlike every other `ordin` command so far.
+
 - **Where it writes.** The package is replaced in place, through a temporary file and a rename, unless `-o` names another file.
 - **The key** must be readable and writable by its owner only, as `ssh` requires; otherwise it is refused, with the `chmod` to run. Its passphrase is asked for on the terminal, or read from `--passphrase-file`.
-- **It prints** the file, the key, the package and how many signatures it now carries. With `--json`: `file`, `image`, `key`, `package`, `replaced` (whether it replaced the key's earlier signature) and `signatures` (every key, sorted).
+- **It prints** the file, who signed (the key, or the sigstore identity and issuer), the package and how many signatures it now carries. With `--json`: `bundles` (every sigstore `identity` and `issuer`, sorted), `file`, `identity` (the `identity` and `issuer` that signed, or `null` for a key), `image`, `key` (the key that signed, or `null` for `--sigstore`), `package`, `replaced` (whether it replaced that signer's earlier signature) and `signatures` (every key, sorted).
 
 ## `ordin verify`
 
 ```
-ordin verify FILE [--trust KEY.pub]... [--json]
+ordin verify FILE [--trust KEY.pub]... [--identity IDENTITY --issuer URL] [--trusted-root FILE] [--json]
 ```
 
-Checks that a package is intact, every byte of it, and that a key you trust signed it.
+Checks that a package is intact, every byte of it, and that a key or sigstore identity you trust signed it.
 
 - **Every byte.** Each blob is checked against both digests its descriptor records, each part against its format, and each file is put together from its chunks and checked against the size, BLAKE3 and fs-verity digests its tree records. Each file is also cut again with the chunking the chunk index records, which must give exactly the chunks the index lists, so a package can't claim one chunking and carry another. Anything else the writer wouldn't write is refused too: a chunk no file uses, chunks out of order, an index entry nothing needs. A single changed byte anywhere fails, and the error names the part it is in.
 - **Trust.** `--trust` names the public key file (`ordin key generate`'s `NAME.pub`) of a signer you trust; give it once for each key. Only a signature by one of those keys makes the package trusted. Without `--trust`, no key is: an intact, signed package then exits 5, so 0 always means "signed by a key you chose".
-- **It prints** that the file is intact, the package and image digests, each facet's files, chunks and size, and each signature's key, trusted or not. When the package isn't trusted, standard error says why. With `--json`: `facets` (each with `chunks`, `facet`, `files` and `size`), `file`, `image`, `licenses`, `package`, `result` (`trusted`, `unsigned` or `untrusted`) and `signatures` (each with `key` and `trusted`, sorted by key). A corrupt package prints `{"error": "...", "result": "corrupt"}`.
+- **Keyless signatures.** `--identity` and `--issuer`, given together, pin the sigstore identity you trust, matched exactly. For a GitHub Actions workflow that is `https://github.com/ORG/REPO/.github/workflows/FILE@REF` and `https://token.actions.githubusercontent.com`. Each keyless signature is checked against Sigstore's public-good trusted root, or the `trusted_root.json` that `--trusted-root` names, offline. The check covers its certificate chain at the logged time, its timestamp, the transparency log's proof and the signature. A bundle is trusted only if it verifies and names exactly the pinned identity and issuer. One that doesn't verify is listed with the reason, and is never trusted.
+- **It prints** that the file is intact, the package and image digests, each facet's files, chunks and size, and each signer, trusted or not. When the package isn't trusted, standard error says why. With `--json`: `facets` (each with `chunks`, `facet`, `files` and `size`), `file`, `image`, `licenses`, `package`, `result` (`trusted`, `unsigned` or `untrusted`) and `signatures`. The signatures are each key's `key` and `trusted`, sorted by key, then each keyless one's `error` (why it doesn't verify, or `null`), `identity`, `issuer` and `trusted`. A corrupt package prints `{"error": "...", "result": "corrupt"}`.
 - **Exit codes**, worst first: 3 if the package is corrupt, 4 if it is intact but not signed, 5 if it is signed only by keys not given with `--trust`, and 0 if a trusted key signed it. 1 means it couldn't be checked: the file can't be read, or a `--trust` file isn't a public key file.
 
 ## `ordin lint`

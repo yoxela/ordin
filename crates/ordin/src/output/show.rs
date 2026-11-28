@@ -16,7 +16,7 @@ use ordin_core::{Digest, Facet};
 use ordin_manifest::{
     Condition, Flush, Manifest, MigrationAction, Presentation, Setting, SettingValue, Step,
 };
-use ordin_sign::Signature;
+use ordin_sign::{Bundle, Signature};
 use ordin_tree::{Capabilities, Entry, Kind, Tree, Xattrs};
 
 /// What is shown about a package besides its manifest.
@@ -32,6 +32,9 @@ pub struct Package<'a> {
     pub image: Digest,
     /// Its signatures, each checked to verify, by key.
     pub signatures: &'a [Signature],
+    /// Its keyless signatures, each a bundle that signs this package, by
+    /// identity, then issuer. Not checked against a trusted root here.
+    pub bundles: &'a [Bundle],
 }
 
 /// Whether `c` reorders text: the bidirectional formatting characters,
@@ -263,11 +266,18 @@ fn header(out: &mut Text, p: &Package<'_>, files: Option<&[(Facet, usize)]>) {
     }
     out.line(&format!("package: {}", p.package));
     out.line(&format!("image: {}", p.image));
-    if p.signatures.is_empty() {
+    if p.signatures.is_empty() && p.bundles.is_empty() {
         out.line("signature: not signed");
     }
     for signature in p.signatures {
         out.line(&format!("signed by {}", signature.key()));
+    }
+    for bundle in p.bundles {
+        out.line(&format!(
+            "signed by sigstore identity {} (issuer {}), not yet verified; ordin verify checks it",
+            t(bundle.identity()),
+            t(bundle.issuer())
+        ));
     }
     let names = m
         .facets
@@ -697,7 +707,8 @@ fn string(s: impl Display) -> String {
 /// The package as one canonical JSON object: `file`, `files` (each
 /// facet's tree entries, as the tree records them, when they were read),
 /// `image`, `manifest` (exactly as signed), `package` and `signatures`
-/// (each with its `key`).
+/// (each with its `key`, then each keyless one with its `identity` and
+/// `issuer`).
 ///
 /// `manifest` must be the manifest's canonical bytes, and each entries
 /// text a tree's canonical entries array, so the whole is canonical.
@@ -720,12 +731,18 @@ pub fn json(p: &Package<'_>, manifest: &str, files: Option<&[(Facet, String)]>) 
         string(p.image),
         string(p.package)
     );
-    for (i, signature) in p.signatures.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "{{\"key\":{}}}", string(signature.key()));
-    }
+    let keys = p
+        .signatures
+        .iter()
+        .map(|s| format!("{{\"key\":{}}}", string(s.key())));
+    let keyless = p.bundles.iter().map(|b| {
+        format!(
+            "{{\"identity\":{},\"issuer\":{}}}",
+            string(b.identity()),
+            string(b.issuer())
+        )
+    });
+    out.push_str(&keys.chain(keyless).collect::<Vec<_>>().join(","));
     out.push_str("]}");
     out
 }
@@ -752,6 +769,7 @@ mod tests {
             package: digest(1),
             image: Digest::new(Algorithm::Sha256, [2; 32]),
             signatures: &[],
+            bundles: &[],
         }
     }
 
@@ -1064,6 +1082,7 @@ mod tests {
         signatures.sort_by_key(Signature::key);
         let p = Package {
             signatures: &signatures,
+            bundles: &[],
             ..package(&m)
         };
         let shown = text(&p, None);

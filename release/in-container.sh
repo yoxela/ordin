@@ -25,10 +25,14 @@ case "${1:-}" in
     export SOURCE_DATE_EPOCH
     export CARGO_NET_OFFLINE=true
     export CARGO_TARGET_DIR=/out/target
-    # The container's cross compiler links both aarch64 targets; the musl
-    # targets link Rust's own self-contained musl.
+    # The container's cross compiler links aarch64 glibc; the x86_64 musl
+    # target links Rust's own self-contained musl. aarch64 musl is built
+    # with cargo-zigbuild, which sets its own compiler and linker.
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc
+    # Zig's and cargo-zigbuild's caches, in the writable output.
+    export ZIG_GLOBAL_CACHE_DIR=/out/target/zig-cache
+    export ZIG_LOCAL_CACHE_DIR=/out/target/zig-cache
+    export XDG_CACHE_HOME=/out/target/cache
     # No build path ends up in a binary.
     export RUSTFLAGS="--remap-path-prefix=/src/ordin=/ordin"
     exec cargo xtask dist --tag "$2" --out /out/dist
