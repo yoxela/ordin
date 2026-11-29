@@ -3,4 +3,17 @@
 
 //! Plan data structures, lock diffs and plan digests.
 //!
-//! This crate is a stub created by ORD-001. Its stories fill it in.
+//! The [`Lock`] records what a resolution chose: every package by its
+//! manifest digest and facets, every requirement that had alternatives
+//! with the one taken and the policy rule that took it, the request and
+//! the policy. It is canonical JSON (RFC 8785), checked as strictly as a
+//! manifest, and its identity is the BLAKE3 digest of its bytes.
+//! `LOCK.md` is the reference for the format.
+//!
+//! Nothing here does I/O, and no input makes it panic.
+
+mod error;
+mod lock;
+
+pub use error::{Error, ErrorKind};
+pub use lock::{Choice, Chosen, FORMAT, Lock, MAX_SIZE, Package, Policy, Reason};

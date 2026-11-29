@@ -1,0 +1,129 @@
+---
+source: crates/ordin-solve/tests/solve/sample.rs
+assertion_line: 38
+expression: summary
+---
+apache2: 66 packages
+  apache2-bin: libaprutil1-dbd-sqlite3 or libaprutil1-dbd-mysql or libaprutil1-dbd-odbc or libaprutil1-dbd-pgsql or cap:libaprutil1-dbd-freetds -> libaprutil1-dbd-sqlite3 (order)
+bind9: 65 packages
+  bind9: debconf or cap:debconf-2.0 -> debconf (order)
+  iproute2: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+chrony: 70 packages
+  iproute2: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  tzdata: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  ucf: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+cron: 46 packages
+  cron-daemon-common: systemd or systemd-standalone-sysusers or cap:systemd-sysusers -> systemd (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 1.5.19 or cdebconf -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+curl: 34 packages
+default-mta: 79 packages
+  cron-daemon-common: systemd or systemd-standalone-sysusers or cap:systemd-sysusers -> systemd (order)
+  exim4-base: cron or cap:cron-daemon or anacron or systemd-sysv -> cron (order)
+  exim4-base: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  exim4-base: exim4-config >= 4.94 or cap:exim4-config-2 -> exim4-config (only)
+  exim4-config: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  exim4-daemon-light: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 1.5.19 or cdebconf -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+dovecot-imapd: 72 packages
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 1.5.19 or cdebconf -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  ssl-cert: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  ucf: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+exim4-daemon-light: 79 packages
+  cron-daemon-common: systemd or systemd-standalone-sysusers or cap:systemd-sysusers -> systemd (order)
+  exim4-base: cron or cap:cron-daemon or anacron or systemd-sysv -> cron (order)
+  exim4-base: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  exim4-base: exim4-config >= 4.94 or cap:exim4-config-2 -> exim4-config (only)
+  exim4-config: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  exim4-daemon-light: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 1.5.19 or cdebconf -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+git: 48 packages
+haproxy: 42 packages
+  haproxy: lsb-base >= 3.0-6 -> lsb-base (lexical)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+logrotate: 48 packages
+  cron-daemon-common: systemd or systemd-standalone-sysusers or cap:systemd-sysusers -> systemd (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 1.5.19 or cdebconf -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  logrotate: cron or anacron or cap:cron-daemon or systemd-sysv -> cron (order)
+mail-transport-agent: 65 packages
+  the request: cap:mail-transport-agent -> courier-mta (lexical)
+  courier-base: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  courier-mta: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+mariadb-server: 91 packages
+  iproute2: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  mariadb-server: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+nftables: 14 packages
+nginx: 29 packages
+  iproute2: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  nginx-common: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+openssh-server: 71 packages
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam-runtime: debconf >= 1.5.19 or cdebconf -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  openssh-server: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  openssh-server: lsb-base -> lsb-base (lexical)
+  openssh-server: systemd or systemd-standalone-sysusers or cap:systemd-sysusers -> systemd (order)
+  ucf: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+podman: 78 packages
+  gnupg: gpg < 2.4.7-21+deb13u1.1~ -> gpg (lexical)
+  gnupg: gpg >= 2.4.7-21+deb13u1 -> gpg (only)
+  golang-github-containers-common: cap:container-network-stack -> netavark (present)
+  gpg-agent: pinentry-curses or cap:pinentry -> pinentry-curses (order)
+  libgpgme11t64: gnupg >= 2.1.21-4 or gpg -> gnupg (order)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  podman: crun or runc -> crun (order)
+postfix: 50 packages
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  postfix: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+postgresql-17: 90 packages
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  locales: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  postgresql-17: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  postgresql-17: locales or locales-all -> locales (order)
+  postgresql-common: debconf >= 0.5.00 or cap:debconf-2.0 -> debconf (order)
+  postgresql-common: sysvinit-utils >= 3.05-4~ or lsb-base -> sysvinit-utils (order)
+  ssl-cert: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  tzdata: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  ucf: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+redis-server: 40 packages
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+rsyslog: 12 packages
+sudo: 23 packages
+  the request: sudo -> sudo (lexical)
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+systemd: 26 packages
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+unbound: 54 packages
+  libpam-modules: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpam0g: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)
+  libpython3.13-stdlib: media-types or cap:mime-support -> media-types (only)
+  tzdata: debconf >= 0.5 or cap:debconf-2.0 -> debconf (order)

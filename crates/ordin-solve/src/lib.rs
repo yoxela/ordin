@@ -3,4 +3,143 @@
 
 //! Dependency resolution, the preference policy and conflict explanations.
 //!
-//! This crate is a stub created by ORD-001. Its stories fill it in.
+//! [`solve`] takes the packages that may be installed ([`Candidate`]s) and
+//! a [`Request`], and returns a [`Lock`]: every package installed, with its
+//! facets, and every requirement that had alternatives, with the one taken
+//! and the policy rule that took it. The same candidates and request always
+//! give the same lock, in whatever order the candidates come.
+//!
+//! The solver is resolvo, a CDCL SAT solver, behind this interface so that
+//! another can replace it. Ordin's whole dependency language maps onto it:
+//! see the `model` module for how. A request that can't be met returns
+//! resolvo's explanation; ORD-211 makes it read as a short chain of causes.
+//!
+//! The preference policy ranks alternatives: the policy's `prefer`, then
+//! installed packages, then those the level names, then the repository's
+//! priority, then those the solution needs anyway, then by name. Within a
+//! package, the installed version is tried first, then the highest.
+//!
+//! A hostile repository can send a problem built to be hard, so the solver
+//! stops after the request's budget, and a panic inside resolvo is caught
+//! and returned as an error.
+//!
+//! Recommends and supplements are not resolved yet (ORD-213), and
+//! `obsoletes` waits for upgrades.
+
+mod choose;
+mod input;
+mod model;
+mod provider;
+
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
+
+use ordin_core::Arch;
+pub use ordin_plan::Lock;
+use resolvo::{Problem, Solver, UnsolvableOrCancelled};
+
+pub use input::{Candidate, DEFAULT_BUDGET, Error, Request};
+
+/// Resolves `request` against `candidates`.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsolvable`] with the solver's explanation if the
+/// request can't be met, [`Error::TimedOut`] if the solver ran out of its
+/// budget, [`Error::Noarch`] for a request for `noarch`, and
+/// [`Error::Internal`] if the solver failed. If only the explanation
+/// fails, the error is still [`Error::Unsolvable`], saying so.
+pub fn solve(candidates: &[Candidate], request: &Request) -> Result<Lock, Error> {
+    if request.arch == Arch::Noarch {
+        return Err(Error::Noarch);
+    }
+    let mut sorted = candidates.to_vec();
+    // One solvable per identity, the highest priority kept, in an order
+    // that doesn't depend on the input's.
+    sorted.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.version.cmp(&b.version))
+            .then_with(|| a.manifest.to_string().cmp(&b.manifest.to_string()))
+            .then_with(|| b.priority.cmp(&a.priority))
+    });
+    sorted.dedup_by(|later, kept| later.manifest == kept.manifest);
+    // A budget too large to add to the clock is no deadline.
+    let deadline = Instant::now().checked_add(request.budget);
+    let mut universe = model::Universe::new(&sorted, request);
+    let root = std::mem::take(&mut universe.root);
+    if let Some(why) = root.unknown {
+        return Err(Error::Unsolvable(format!("the request: {why}")));
+    }
+    let mut solver = Solver::new(provider::Provider { universe, deadline });
+    let problem = Problem::new()
+        .requirements(root.requirements)
+        .constraints(root.constrains);
+    // Solving and explaining are caught apart: when only the explanation
+    // fails, the request still can't be met.
+    let solution = match catch_unwind(AssertUnwindSafe(|| solver.solve(problem))) {
+        Err(panic) => return Err(Error::Internal(message(panic.as_ref()))),
+        Ok(Err(UnsolvableOrCancelled::Cancelled(_))) => {
+            return Err(Error::TimedOut(request.budget));
+        }
+        Ok(Err(UnsolvableOrCancelled::Unsolvable(conflict))) => {
+            let explained = catch_unwind(AssertUnwindSafe(|| {
+                conflict.display_user_friendly(&solver).to_string()
+            }));
+            return Err(Error::Unsolvable(explanation(
+                explained.map_err(|p| message(p.as_ref())),
+            )));
+        }
+        Ok(Ok(solution)) => solution,
+    };
+    let chosen: BTreeSet<_> = solution.into_iter().collect();
+    Ok(choose::lock(&solver.provider().universe, request, &chosen))
+}
+
+/// The text for a request that can't be met: resolvo's explanation, or
+/// why there is none.
+fn explanation(explained: Result<String, String>) -> String {
+    match explained {
+        Ok(text) if !text.trim().is_empty() => text,
+        Ok(_) => "the solver gave no explanation".to_owned(),
+        Err(panic) => format!("the solver couldn't explain it: {panic}"),
+    }
+}
+
+/// A panic's message.
+fn message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic without a message".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_explanation_is_said_so() {
+        assert_eq!(explanation(Ok("because".to_owned())), "because");
+        assert_eq!(
+            explanation(Ok(" \n".to_owned())),
+            "the solver gave no explanation"
+        );
+        assert_eq!(
+            explanation(Err("boom".to_owned())),
+            "the solver couldn't explain it: boom"
+        );
+    }
+
+    #[test]
+    fn panic_messages_are_read() {
+        let text: Box<dyn std::any::Any + Send> = Box::new("static");
+        assert_eq!(message(text.as_ref()), "static");
+        let owned: Box<dyn std::any::Any + Send> = Box::new("owned".to_owned());
+        assert_eq!(message(owned.as_ref()), "owned");
+        let other: Box<dyn std::any::Any + Send> = Box::new(7u8);
+        assert_eq!(message(other.as_ref()), "a panic without a message");
+    }
+}

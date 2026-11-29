@@ -18,6 +18,7 @@ pub mod files;
 pub mod model;
 pub mod release;
 pub mod rules;
+pub mod solve_sample;
 pub mod version_corpus;
 
 /// Which rule a violation breaks.

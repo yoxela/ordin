@@ -8,6 +8,17 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 - curve25519-dalek 5.1.0, for RUSTSEC-2026-0620: its AVX-512 backend could compute a scalar multiplication on an attacker-chosen point wrongly. Ordin never builds that backend (no `curve25519_dalek_backend` setting, AVX-512 target features or `target-cpu=native`), so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
 
+### Added
+
+- ORD-210: dependency resolution, in `ordin-solve` (`solve`), on resolvo 0.12.2.
+  - The whole dependency language maps onto resolvo: atoms are met by the package of that name or any package providing them (a versioned requirement only by a versioned provide); `and`, `or` (unions), `not` and conflicts (constraints on every provider), and `if` (conditions, through condition proxies, since resolvo alone treats a condition as holding when nothing is installed). A facet requirement (`nginx[doc]`) selects the facet. A package never conflicts with itself. Facets under `not` can't be expressed, so a package with them is excluded, saying why. `requires-at` requirements hold for an install.
+  - Conditions that would expand to more than 64 `and` groups, counting the conditions around them, are written as `a or not b` instead, so no manifest can make the solver's input grow exponentially. The solver stops after a time budget (60 seconds by default), and a panic inside resolvo is caught: as an internal error while solving, or, if only the explanation fails, as an unsolvable request that says so.
+  - The preference policy ranks alternatives: `prefer` for an atom, installed, named in the level, repository priority, already needed by the solution, written first in the `or` group, then by name. Written order is new to the policy: on real Debian data, packagers put the alternative they intend first. Within a package, the installed version is tried first, then the newest.
+  - The result is a lock: every package with its manifest digest and facets, and every requirement that had alternatives with the one taken and the rule that took it. The same candidates and request give the same lock in whatever order the candidates come.
+  - Tests: every construct and rule; the real dependency data of 24 Debian server packages (517 packages), each lock checked independently of the solver and the choices snapshot-tested; and a property test that compares the solver with a search through every possible installation on small random universes. A `solve` fuzz target checks that every lock is valid.
+- ORD-210: the lock, in `ordin-plan`: canonical JSON with a strict reader and its identity, documented in `crates/ordin-plan/LOCK.md`, with a `lock_parse` fuzz target.
+- ORD-210: `cargo xtask solve-sample [--update]` converts a pinned Debian trixie index (checked by SHA-256, decompressed with `xz`) into the solver's real test data, `crates/ordin-solve/tests/data/trixie-server.jsonl`. CI checks the committed file on every pull request.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added

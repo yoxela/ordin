@@ -167,6 +167,24 @@ fn pre_release_runs_its_checks() {
     }
 }
 
+/// `solve-sample` starts with `cargo metadata` too.
+#[test]
+fn solve_sample_runs_and_reports_a_failure_with_exit_1() {
+    for args in [&["solve-sample"][..], &["solve-sample", "--update"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(args)
+            .env("CARGO", "/nonexistent/cargo")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "solve-sample: cargo metadata failed: failed to start `cargo metadata`: No such file or directory (os error 2)\n"
+        );
+    }
+}
+
 /// `corpus` starts with `cargo metadata`, run as `$CARGO`. A program that
 /// doesn't exist stops it there, before anything is built or downloaded.
 #[test]
