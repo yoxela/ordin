@@ -4,6 +4,10 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Security
+
+- curve25519-dalek 5.1.0, for RUSTSEC-2026-0620: its AVX-512 backend could compute a scalar multiplication on an attacker-chosen point wrongly. Ordin never builds that backend (no `curve25519_dalek_backend` setting, AVX-512 target features or `target-cpu=native`), so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added
