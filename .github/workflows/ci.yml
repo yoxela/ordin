@@ -137,6 +137,7 @@ jobs:
             ~/.cargo/git/db
             target
             !target/corpus
+            !target/solve-sample
           key: cargo-${{ runner.os }}-${{ matrix.arch }}-corpus-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       # Downloads are named by their SHA-256 and checked on every run, so an
       # older cache is safe to start from; the run removes what the list no
@@ -151,6 +152,21 @@ jobs:
           curl --version | head -n 1
           dpkg-deb --version | head -n 1
           cargo xtask corpus
+      # The solver's real dependency data (ORD-210): the committed sample
+      # must be what the pinned Debian index converts to. It is the same on
+      # both architectures, so it is checked once. xz comes with the runner
+      # image.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.arch == 'x86_64'
+        with:
+          path: target/solve-sample/downloads
+          key: solve-sample-downloads-${{ hashFiles('xtask/src/solve_sample.rs') }}
+          restore-keys: solve-sample-downloads-
+      - name: Check the solver sample
+        if: matrix.arch == 'x86_64'
+        run: |
+          xz --version | head -n 1
+          cargo xtask solve-sample
 
   # Keyless signing (ORD-141), against Sigstore's public-good instance:
   # this job's OIDC identity signs a small package, which must then verify

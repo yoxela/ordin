@@ -1,0 +1,524 @@
+# The real dependency data for ordin-solve's tests (ORD-210): the
+# closure of a list of server packages in Debian trixie main (amd64),
+# converted to Ordin's dependency language by `cargo xtask
+# solve-sample --update`. Don't edit it; CI checks it against the index.
+# index: https://snapshot.debian.org/archive/debian/20261002T203108Z/dists/trixie/main/binary-amd64/Packages.xz
+# sha256: 7778d3e3f303b7ddb8ce0fe7c8d57473a076c6bf2e8f241f75421d2396352498
+# targets: apache2 bind9 chrony cron curl default-mta dovecot-imapd exim4-daemon-light git haproxy logrotate mail-transport-agent mariadb-server nftables nginx openssh-server podman postfix postgresql-17 redis-server rsyslog sudo systemd unbound
+{"arch":"x86_64","name":"acl","requires":["libacl1 = 2.3.2-2+b1","libc6 >= 2.38"],"version":"2.3.2-2+b1"}
+{"arch":"noarch","name":"adduser","requires":["passwd >= 1:4.17.2-5"],"version":"3.152"}
+{"arch":"noarch","conflicts":["cap:adwaita-icon-theme-full < 45.1"],"name":"adwaita-icon-theme","requires":["gtk-update-icon-cache","hicolor-icon-theme"],"version":"48.1-1"}
+{"arch":"x86_64","name":"anacron","requires":["libc6 >= 2.34"],"version":"2.3-43"}
+{"arch":"x86_64","name":"apache2","requires":["apache2-bin = 2.4.68-1~deb13u1","apache2-data = 2.4.68-1~deb13u1","apache2-utils = 2.4.68-1~deb13u1","init-system-helpers >= 1.54~","media-types","perl","procps"],"version":"2.4.68-1~deb13u1"}
+{"arch":"x86_64","name":"apache2-bin","requires":["libapr1t64 >= 1.7.0","libaprutil1-dbd-sqlite3 or libaprutil1-dbd-mysql or libaprutil1-dbd-odbc or libaprutil1-dbd-pgsql or cap:libaprutil1-dbd-freetds","libaprutil1-ldap","libaprutil1t64 >= 1.6.0","libbrotli1 >= 0.6.0","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libcurl4t64 >= 7.28.0","libjansson4 >= 2.14","libldap2 >= 2.6.2","liblua5.4-0 >= 5.4.6","libnghttp2-14 >= 1.50.0","libpcre2-8-0 >= 10.22","libssl3t64 >= 3.0.0","libxml2 >= 2.7.4","perl","zlib1g >= 1:1.1.4"],"version":"2.4.68-1~deb13u1"}
+{"arch":"noarch","name":"apache2-data","version":"2.4.68-1~deb13u1"}
+{"arch":"x86_64","name":"apache2-utils","requires":["libapr1t64 >= 1.4.8-2~","libaprutil1t64 >= 1.5.0","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libssl3t64 >= 3.0.0"],"version":"2.4.68-1~deb13u1"}
+{"arch":"noarch","name":"at-spi2-common","version":"2.56.2-1+deb13u2"}
+{"arch":"x86_64","name":"base-files","requires":["cap:awk"],"version":"13.8+deb13u7"}
+{"arch":"x86_64","name":"base-passwd","requires":["libc6 >= 2.34","libdebconfclient0 >= 0.145","libselinux1 >= 3.1~"],"version":"3.6.7"}
+{"arch":"x86_64","conflicts":["bcron < 0.11-10","cap:bcron-run < 0.11-3~","cron","cronie","systemd-cron"],"name":"bcron","provides":["cap:cron-daemon"],"requires":["acl","cron-daemon-common","daemon","init-system-helpers >= 1.54~","libbg2 >= 2.04+dfsg-6.1","libc6 >= 2.38","runit-helper >= 2.14.0~","systemd or systemd-standalone-sysusers or cap:systemd-sysusers","ucspi-unix"],"version":"0.11-23"}
+{"arch":"x86_64","name":"bind9","requires":["adduser","bind9-libs = 1:9.20.26-1~deb13u1","bind9-utils = 1:9.20.26-1~deb13u1","debconf or cap:debconf-2.0","dns-root-data","init-system-helpers >= 1.54~","iproute2","libc6 >= 2.38","libcap2 >= 1:2.10","libfstrm0 >= 0.2.0","libjemalloc2 >= 3.5.0","libjson-c5 >= 0.15","liblmdb0 >= 0.9.7","libmaxminddb0 >= 1.3.0","libnghttp2-14 >= 1.3.0","libprotobuf-c1 >= 1.0.0","libssl3t64 >= 3.0.0","liburcu8t64 >= 0.13.0","libuv1t64 >= 1.18.0","libxml2 >= 2.7.4","netbase","zlib1g >= 1:1.1.4"],"version":"1:9.20.26-1~deb13u1"}
+{"arch":"x86_64","name":"bind9-libs","requires":["libc6 >= 2.38","libfstrm0 >= 0.2.0","libgssapi-krb5-2 >= 1.17","libjemalloc2 >= 4.0.0","libjson-c5 >= 0.15","libkrb5-3 >= 1.6.dfsg.2","liblmdb0 >= 0.9.7","libmaxminddb0 >= 1.3.0","libnghttp2-14 >= 1.12.0","libprotobuf-c1 >= 1.0.1","libssl3t64 >= 3.4.0","liburcu8t64 >= 0.13.0","libuv1t64 >= 1.38.0","libxml2 >= 2.7.4","zlib1g >= 1:1.1.4"],"version":"1:9.20.26-1~deb13u1"}
+{"arch":"x86_64","name":"bind9-utils","requires":["bind9-libs = 1:9.20.26-1~deb13u1","libc6 >= 2.38","libjemalloc2 >= 3.5.0","libssl3t64 >= 3.0.0","liburcu8t64 >= 0.13.0"],"version":"1:9.20.26-1~deb13u1"}
+{"arch":"x86_64","name":"cdebconf","provides":["cap:debconf-2.0"],"requires":["debconf","libc6 >= 2.38","libdebian-installer4 >= 0.125","libnewt0.52 >= 0.52.25","libreadline8t64 >= 6.0","libselinux1 >= 3.1~","libslang2 >= 2.2.4","libtextwrap1 >= 0.1"],"version":"0.280"}
+{"arch":"x86_64","conflicts":["cap:time-daemon"],"name":"chrony","requires":["adduser >= 3.130","init-system-helpers >= 1.54~","iproute2","libc6 >= 2.38","libcap2 >= 1:2.10","libedit2 >= 2.11-20080614-0","libgnutls30t64 >= 3.8.1","libnettle8t64 >= 3.9~","libseccomp2 >= 2.5.5-2~","tzdata","ucf"],"version":"4.6.1-3+deb13u2"}
+{"arch":"x86_64","name":"conmon","requires":["libc6 >= 2.38","libglib2.0-0t64 >= 2.78.0","libsystemd0"],"version":"2.1.12-4"}
+{"arch":"x86_64","name":"containernetworking-plugins","provides":["cap:container-network-stack = 1"],"requires":["iptables","libc6 >= 2.34"],"version":"1.1.1+ds1-3+b17"}
+{"arch":"x86_64","conflicts":["courier-authlib < 0.71.1-2~"],"name":"courier-authdaemon","requires":["courier-authlib >= 0.72.4-1","init-system-helpers >= 1.54~","libc6 >= 2.34"],"version":"0.72.4-1"}
+{"arch":"x86_64","name":"courier-authlib","requires":["adduser","libc6 >= 2.34","libcrypt1 >= 1:4.1.0","libgcc-s1 >= 3.0","libgdbm6t64 >= 1.16","libltdl7 >= 2.5.4","libpam0g >= 0.99.7.1","libstdc++6 >= 13.1"],"version":"0.72.4-1"}
+{"arch":"x86_64","name":"courier-authlib-userdb","requires":["courier-authlib >= 0.72.4-1","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libgdbm6t64 >= 1.16"],"version":"0.72.4-1"}
+{"arch":"x86_64","name":"courier-base","requires":["adduser","courier-authdaemon","courier-authlib","courier-authlib-userdb","debconf","debconf >= 0.5 or cap:debconf-2.0","gnutls-bin","libc6 >= 2.38","libcourier-unicode8 >= 2.3.1","libgcc-s1 >= 3.0","libgdbm6t64 >= 1.16","libgnutls30t64 >= 3.8.6","libidn2-0 >= 2.0.0","libpcre2-8-0 >= 10.22","libstdc++6 >= 5.2","perl"],"version":"1.4.1-3+deb13u2"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent","dma","esmtp-run","exim4-daemon-heavy","exim4-daemon-light","msmtp-mta","nullmailer","opensmtpd","postfix","ssmtp"],"name":"courier-mta","provides":["cap:mail-transport-agent"],"requires":["courier-authlib >= 0.71","courier-base = 1.4.1-3+deb13u2","debconf","debconf >= 0.5 or cap:debconf-2.0","init-system-helpers >= 1.54~","libc6 >= 2.38","libcourier-unicode8 >= 2.3.1","libgcc-s1 >= 3.0","libgdbm6t64 >= 1.16","libidn2-0 >= 2.0.0","libnet-cidr-perl","libperl5.40 >= 5.40.0","libstdc++6 >= 13.1","perl","wget"],"version":"1.4.1-3+deb13u2"}
+{"arch":"x86_64","conflicts":["bcron","cronie","systemd-cron"],"name":"cron","provides":["cap:cron-daemon"],"requires":["cron-daemon-common","init-system-helpers >= 1.54~","libc6 >= 2.34","libpam-runtime","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","sensible-utils"],"version":"3.0pl1-197"}
+{"arch":"noarch","conflicts":["bcron < 0.11-9.1","cron < 3.0pl1-140","cronie < 1.6.1-5","systemd-cron < 1.15.18-1.1","systemd-cron < 1.15.19-5~"],"name":"cron-daemon-common","requires":["adduser","systemd or systemd-standalone-sysusers or cap:systemd-sysusers"],"version":"3.0pl1-197"}
+{"arch":"x86_64","conflicts":["bcron","cron","systemd-cron"],"name":"cronie","provides":["cap:cron-daemon"],"requires":["cron-daemon-common","init-system-helpers >= 1.54~","libc6 >= 2.38","libpam-runtime","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","sensible-utils","sysvinit-utils >= 3.07-1~"],"version":"1.7.2-4"}
+{"arch":"x86_64","name":"crun","requires":["libc6 >= 2.38","libcap2 >= 1:2.10","libseccomp2 >= 2.3.0","libsystemd0 >= 246","libyajl2 >= 2.0.4"],"version":"1.21-1"}
+{"arch":"x86_64","name":"curl","requires":["libc6 >= 2.34","libcurl4t64 = 8.14.1-2+deb13u5","zlib1g >= 1:1.1.4"],"version":"8.14.1-2+deb13u5"}
+{"arch":"x86_64","name":"daemon","requires":["libc6 >= 2.34","libsystemd0"],"version":"0.8.4-1"}
+{"arch":"x86_64","name":"dbus","provides":["cap:dbus-system-bus = 1.16.2-2","cap:default-dbus-system-bus"],"requires":["base-files >= 13.4~","dbus-bin = 1.16.2-2","dbus-daemon = 1.16.2-2","dbus-system-bus-common >= 1.16.2-2","init-system-helpers >= 1.54~","libc6 >= 2.34","libdbus-1-3 = 1.16.2-2","libexpat1 >= 2.1~beta3","libsystemd0"],"version":"1.16.2-2"}
+{"arch":"x86_64","conflicts":["dbus < 1.13.18-2~"],"name":"dbus-bin","requires":["libc6 >= 2.38","libdbus-1-3 = 1.16.2-2"],"version":"1.16.2-2"}
+{"arch":"x86_64","name":"dbus-broker","provides":["cap:dbus-system-bus"],"requires":["dbus-system-bus-common","init-system-helpers >= 1.52","libapparmor1 >= 3.0","libaudit1 >= 1:2.2.1","libc6 >= 2.38","libcap-ng0 >= 0.7.9","libexpat1 >= 2.1~beta3","libselinux1 >= 3.2","libsystemd0 >= 243","systemd-sysv"],"version":"37-2"}
+{"arch":"x86_64","conflicts":["dbus < 1.13.18-2~"],"name":"dbus-daemon","requires":["dbus-bin = 1.16.2-2","dbus-session-bus-common >= 1.16.2-2","libapparmor1 >= 2.8.94","libaudit1 >= 1:2.2.1","libc6 >= 2.34","libcap-ng0 >= 0.7.9","libdbus-1-3 = 1.16.2-2","libexpat1 >= 2.1~beta3","libselinux1 >= 3.1~","libsystemd0"],"version":"1.16.2-2"}
+{"arch":"noarch","conflicts":["dbus < 1.13.18-2~"],"name":"dbus-session-bus-common","version":"1.16.2-2"}
+{"arch":"noarch","conflicts":["dbus < 1.13.18-2~"],"name":"dbus-system-bus-common","requires":["adduser >= 3.130 or cap:systemd-sysusers"],"version":"1.16.2-2"}
+{"arch":"x86_64","name":"dbus-user-session","provides":["cap:dbus-session-bus","cap:default-dbus-session-bus"],"requires":["dbus-daemon = 1.16.2-2 or dbus-broker","dbus-session-bus-common >= 1.16.2-2","libpam-systemd","systemd"],"version":"1.16.2-2"}
+{"arch":"x86_64","name":"dbus-x11","provides":["cap:dbus-session-bus"],"requires":["dbus-bin = 1.16.2-2","dbus-daemon = 1.16.2-2","dbus-session-bus-common >= 1.16.2-2","libc6 >= 2.38","libdbus-1-3 = 1.16.2-2","libx11-6"],"version":"1.16.2-2"}
+{"arch":"x86_64","name":"dconf-gsettings-backend","provides":["cap:gsettings-backend"],"requires":["dconf-service < 0.40.0-5.1~","dconf-service >= 0.40.0-5","libc6 >= 2.14","libdconf1 = 0.40.0-5","libglib2.0-0t64 >= 2.80.0"],"version":"0.40.0-5"}
+{"arch":"x86_64","name":"dconf-service","requires":["cap:default-dbus-session-bus or cap:dbus-session-bus","libc6 >= 2.34","libdconf1 = 0.40.0-5","libglib2.0-0t64 >= 2.80.0","procps"],"version":"0.40.0-5"}
+{"arch":"noarch","name":"debconf","provides":["cap:debconf-2.0"],"version":"1.5.91"}
+{"arch":"x86_64","conflicts":["x11-common < 1:7.7+23~"],"name":"debianutils","requires":["libc6 >= 2.38"],"version":"5.23.2"}
+{"arch":"x86_64","name":"dirmngr","requires":["adduser","gpgconf = 2.4.7-21+deb13u1+b5","init-system-helpers >= 1.52","libassuan9 >= 2.5.0","libc6 >= 2.38","libgcrypt20 >= 1.11.0","libgnutls30t64 >= 3.8.1","libgpg-error0 >= 1.49","libksba8 >= 1.6.3","libldap2 >= 2.6.2","libnpth0t64 >= 1.8"],"version":"2.4.7-21+deb13u1+b5"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"dma","provides":["cap:mail-transport-agent"],"requires":["debconf >= 0.5 or cap:debconf-2.0","libc6 >= 2.34","libssl3t64 >= 3.0.0","ucf >= 0.28"],"version":"0.13-1+b2"}
+{"arch":"noarch","name":"dns-root-data","version":"2025080400~deb13u1"}
+{"arch":"x86_64","conflicts":["cap:dovecot-common < 1:2.0.14-2~"],"name":"dovecot-core","requires":["adduser","dovecot-sieve >= 1:2.4.1+dfsg1","init-system-helpers >= 1.54~","libapparmor1 >= 2.7.0~beta1+bzr1772","libbz2-1.0","libc6 >= 2.36","libcap2 >= 1:2.10","libcrypt1 >= 1:4.1.0","libexttextcat-2.0-0 >= 3.3.0","libicu76 >= 76.1-1~","liblua5.4-0 >= 5.4.6","liblz4-1 >= 0.0~r130","libpam-runtime","libpam0g >= 0.99.7.1","libsodium23 >= 1.0.13","libssl3t64 >= 3.0.0","libstemmer0d >= 0+svn527","libsystemd0","libtirpc3t64 >= 1.0.2","libunwind8","libzstd1 >= 1.5.5","openssl","ssl-cert","ucf","zlib1g >= 1:1.1.4"],"version":"1:2.4.1+dfsg1-6+deb13u6"}
+{"arch":"x86_64","name":"dovecot-imapd","requires":["dovecot-core = 1:2.4.1+dfsg1-6+deb13u6","libbz2-1.0","libc6 >= 2.34","liblz4-1 >= 0.0~r130","libzstd1 >= 1.5.5","ucf","zlib1g >= 1:1.1.4"],"version":"1:2.4.1+dfsg1-6+deb13u6"}
+{"arch":"x86_64","conflicts":["dovecot-core <= 1:2.2.13-6","dovecot-imapd < 1:2.2.26.0-1~"],"name":"dovecot-sieve","requires":["dovecot-core = 1:2.4.1+dfsg1-6+deb13u6","libc6 >= 2.34","libldap2 >= 2.6.2","ucf"],"version":"1:2.4.1+dfsg1-6+deb13u6"}
+{"arch":"x86_64","name":"ed","requires":["libc6 >= 2.34"],"version":"1.21.1-1"}
+{"arch":"x86_64","name":"esmtp","requires":["debconf >= 0.5 or cap:debconf-2.0","libc6 >= 2.34","libesmtp6 >= 1.1.0"],"version":"1.2-19"}
+{"arch":"noarch","conflicts":["cap:mail-transport-agent"],"name":"esmtp-run","provides":["cap:mail-transport-agent"],"requires":["esmtp"],"version":"1.2-19"}
+{"arch":"x86_64","conflicts":["exim4-daemon-heavy < 4.98.2","exim4-daemon-light < 4.98.2"],"name":"exim4-base","requires":["adduser","cron or cap:cron-daemon or anacron or systemd-sysv","debconf >= 0.5 or cap:debconf-2.0","exim4-config >= 4.94 or cap:exim4-config-2","libc6 >= 2.38","libdb5.3t64","libfile-fcntllock-perl","netbase","perl"],"version":"4.98.2-1+deb13u4"}
+{"arch":"noarch","conflicts":["cap:exim4-config-2","courier-mta","dma","esmtp-run","exim4-config","exim4-daemon-heavy < 4.94","exim4-daemon-light < 4.94","msmtp-mta","nullmailer","opensmtpd","postfix","sendmail-bin","ssmtp"],"name":"exim4-config","provides":["cap:exim4-config-2"],"requires":["adduser","debconf >= 0.5 or cap:debconf-2.0"],"version":"4.98.2-1+deb13u4"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"exim4-daemon-heavy","provides":["cap:mail-transport-agent"],"requires":["debconf >= 0.5 or cap:debconf-2.0","exim4-base >= 4.98.2","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libdb5.3t64","libgnutls-dane0t64 >= 3.7.0","libgnutls30t64 >= 3.8.6","libidn12 >= 1.13","libidn2-0 >= 0.6","libldap2 >= 2.6.2","libmariadb3 >= 3.0.0","libnsl2 >= 1.0","libpam0g >= 0.99.7.1","libpcre2-8-0 >= 10.22","libperl5.40 >= 5.40.0","libpq5","libsasl2-2 >= 2.1.28+dfsg1","libspf2-2t64 >= 1.2.8~","libsqlite3-0 >= 3.5.9"],"version":"4.98.2-1+deb13u4"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"exim4-daemon-light","provides":["cap:default-mta","cap:mail-transport-agent"],"requires":["debconf >= 0.5 or cap:debconf-2.0","exim4-base >= 4.98.2","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libdb5.3t64","libgnutls-dane0t64 >= 3.7.0","libgnutls30t64 >= 3.8.6","libidn12 >= 1.13","libidn2-0 >= 0.6","libnsl2 >= 1.0","libpcre2-8-0 >= 10.22"],"version":"4.98.2-1+deb13u4"}
+{"arch":"x86_64","name":"fontconfig","requires":["fontconfig-config","libc6 >= 2.38","libfontconfig1 >= 2.13.0","libfreetype6 >= 2.2.1"],"version":"2.15.0-2.3"}
+{"arch":"x86_64","conflicts":["libfontconfig1 < 2.13.0"],"name":"fontconfig-config","requires":["debconf >= 0.5 or cap:debconf-2.0","fonts-dejavu-core or fonts-liberation or fonts-croscore or fonts-freefont-otf or fonts-freefont-ttf or fonts-urw-base35 or fonts-texgyre or fonts-noto-core"],"version":"2.15.0-2.3"}
+{"arch":"noarch","name":"fonts-croscore","version":"20201225-2"}
+{"arch":"noarch","name":"fonts-dejavu-core","requires":["fonts-dejavu-mono"],"version":"2.37-8"}
+{"arch":"noarch","conflicts":["fonts-dejavu-core < 2.37-7~"],"name":"fonts-dejavu-mono","version":"2.37-8"}
+{"arch":"noarch","name":"fonts-freefont-otf","version":"20211204+svn4273-2"}
+{"arch":"noarch","name":"fonts-freefont-ttf","version":"20211204+svn4273-2"}
+{"arch":"noarch","name":"fonts-liberation","version":"1:2.1.5-3"}
+{"arch":"noarch","name":"fonts-noto-core","requires":["fonts-noto-mono"],"version":"20201225-2"}
+{"arch":"noarch","conflicts":["fonts-noto-core < 20201027-2~"],"name":"fonts-noto-mono","version":"20201225-2"}
+{"arch":"noarch","name":"fonts-texgyre","version":"20180621-6"}
+{"arch":"noarch","name":"fonts-urw-base35","requires":["xfonts-utils"],"version":"20200910-8"}
+{"arch":"x86_64","name":"galera-4","requires":["adduser","libc6 >= 2.38","libgcc-s1 >= 3.0","libssl3t64 >= 3.0.0","libstdc++6 >= 14"],"version":"26.4.23-0+deb13u1"}
+{"arch":"x86_64","name":"gawk","provides":["cap:awk"],"requires":["libc6 >= 2.34","libgmp10 >= 2:6.3.0+dfsg","libmpfr6 >= 3.1.3","libreadline8t64 >= 6.0","libsigsegv2 >= 2.9"],"version":"1:5.2.1-2+b1"}
+{"arch":"x86_64","name":"gcc-14-base","version":"14.2.0-19"}
+{"arch":"x86_64","name":"gcr","requires":["cap:default-dbus-session-bus or cap:dbus-session-bus","dconf-gsettings-backend or cap:gsettings-backend","gcr4","libc6 >= 2.34","libgcr-base-3-1 = 3.41.2-3","libgcr-ui-3-1 = 3.41.2-3","libglib2.0-0t64 >= 2.80.0","libgtk-3-0t64 >= 3.22.0"],"version":"3.41.2-3"}
+{"arch":"x86_64","conflicts":["gcr < 3.41.1-5~"],"name":"gcr4","requires":["cap:default-dbus-session-bus or cap:dbus-session-bus","gcr","init-system-helpers >= 1.52","libc6 >= 2.34","libgck-2-2 >= 3.3.90","libgcr-4-4 = 4.4.0.1-3","libglib2.0-0t64 >= 2.80.0","libgtk-4-1 >= 4.0.0","libpango-1.0-0 >= 1.14.0","libsecret-1-0 >= 0.20","libsystemd0"],"version":"4.4.0.1-3"}
+{"arch":"x86_64","conflicts":["openssh-client < 1:6.8"],"name":"git","requires":["git-man < 1:2.47.3-.","git-man > 1:2.47.3","libc6 >= 2.38","libcurl3t64-gnutls >= 7.56.1","liberror-perl","libexpat1 >= 2.0.1","libpcre2-8-0 >= 10.34","perl","zlib1g >= 1:1.2.2"],"version":"1:2.47.3-0+deb13u1"}
+{"arch":"noarch","name":"git-man","version":"1:2.47.3-0+deb13u1"}
+{"arch":"noarch","name":"gnome-icon-theme","requires":["gtk-update-icon-cache","hicolor-icon-theme","librsvg2-common"],"version":"3.12.0-6"}
+{"arch":"noarch","conflicts":["dirmngr < 2.4.7-21+deb13u1"],"name":"gnupg","requires":["dirmngr < 2.4.7-21+deb13u1.1~","dirmngr >= 2.4.7-21+deb13u1","gnupg-l10n = 2.4.7-21+deb13u1","gpg < 2.4.7-21+deb13u1.1~","gpg >= 2.4.7-21+deb13u1","gpg-agent < 2.4.7-21+deb13u1.1~","gpg-agent >= 2.4.7-21+deb13u1","gpgsm < 2.4.7-21+deb13u1.1~","gpgsm >= 2.4.7-21+deb13u1"],"version":"2.4.7-21+deb13u1"}
+{"arch":"noarch","name":"gnupg-l10n","version":"2.4.7-21+deb13u1"}
+{"arch":"x86_64","name":"gnutls-bin","requires":["libc6 >= 2.38","libgnutls-dane0t64 >= 3.7.0","libgnutls30t64 >= 3.8.6-0+private+1","libtasn1-6 >= 4.14"],"version":"3.8.9-3+deb13u4"}
+{"arch":"noarch","name":"golang-github-containers-common","requires":["cap:container-network-stack","golang-github-containers-image"],"version":"0.62.2+ds1-2"}
+{"arch":"noarch","name":"golang-github-containers-image","version":"5.34.2-1"}
+{"arch":"x86_64","conflicts":["cap:keyboxd < 2.4.7-4","gnupg < 2.1.21-4"],"name":"gpg","requires":["gpgconf = 2.4.7-21+deb13u1+b5","init-system-helpers >= 1.52","libassuan9 >= 2.5.1","libbz2-1.0","libc6 >= 2.38","libgcrypt20 >= 1.11.0","libgpg-error0 >= 1.49","libksba8 >= 1.6.3","libnpth0t64 >= 1.2","libreadline8t64 >= 6.0","libsqlite3-0 >= 3.14.0","zlib1g >= 1:1.1.4"],"version":"2.4.7-21+deb13u1+b5"}
+{"arch":"x86_64","conflicts":["gnupg-agent < 2.1.21-4"],"name":"gpg-agent","requires":["gpgconf = 2.4.7-21+deb13u1+b5","init-system-helpers >= 1.52","libassuan9 >= 2.5.1","libc6 >= 2.38","libgcrypt20 >= 1.11.0","libgpg-error0 >= 1.49","libnpth0t64 >= 1.2","pinentry-curses or cap:pinentry"],"version":"2.4.7-21+deb13u1+b5"}
+{"arch":"noarch","name":"gpg-from-sq","provides":["gpg = 2.2.46"],"requires":["gpg-sq"],"version":"0.13.1-3"}
+{"arch":"x86_64","name":"gpg-sq","requires":["libbz2-1.0","libc6 >= 2.39","libgcc-s1 >= 4.2","libgmp10 >= 2:6.3.0+dfsg","libhogweed6t64","libnettle8t64 >= 3.9~","libsqlite3-0 >= 3.6.0","libssl3t64 >= 3.0.0"],"version":"0.13.1-3+b2"}
+{"arch":"x86_64","conflicts":["gnupg < 2.1.21-4","gnupg-agent < 2.1.21-4"],"name":"gpgconf","requires":["libassuan9 >= 2.5.0","libc6 >= 2.38","libgcrypt20 >= 1.11.0","libgpg-error0 >= 1.48","libreadline8t64 >= 6.0"],"version":"2.4.7-21+deb13u1+b5"}
+{"arch":"x86_64","name":"gpgsm","requires":["gpgconf = 2.4.7-21+deb13u1+b5","libassuan9 >= 2.5.0","libc6 >= 2.38","libgcrypt20 >= 1.11.0","libgpg-error0 >= 1.49","libksba8 >= 1.6.3","libnpth0t64 >= 1.2","libreadline8t64 >= 6.0"],"version":"2.4.7-21+deb13u1+b5"}
+{"arch":"x86_64","name":"gtk-update-icon-cache","requires":["libc6 >= 2.38","libgdk-pixbuf-2.0-0 >= 2.22.0","libglib2.0-0t64 >= 2.80.0"],"version":"4.18.6+ds-2"}
+{"arch":"x86_64","name":"guile-3.0-libs","requires":["libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libffi8 >= 3.4","libgc1 >= 1:7.4.2","libgmp10 >= 2:6.3.0+dfsg","libreadline8t64 >= 6.0","libunistring5 >= 1.1"],"version":"3.0.10+really3.0.10-4"}
+{"arch":"x86_64","name":"haproxy","requires":["adduser","init-system-helpers >= 1.54~","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libjemalloc2 >= 2.1.1","liblua5.4-0 >= 5.4.6","libopentracing-c-wrapper0t64 >= 1.1.0","libpcre2-8-0 >= 10.22","libssl3t64 >= 3.2.0","lsb-base >= 3.0-6"],"version":"3.0.11-1+deb13u3"}
+{"arch":"noarch","name":"hicolor-icon-theme","version":"0.18-2"}
+{"arch":"noarch","name":"init-system-helpers","version":"1.69~deb13u1"}
+{"arch":"x86_64","conflicts":["cap:arpd"],"name":"iproute2","requires":["debconf >= 0.5 or cap:debconf-2.0","libbpf1 >= 1:0.6.0","libc6 >= 2.38","libcap2 >= 1:2.10","libcap2-bin","libdb5.3t64","libelf1t64 >= 0.131","libmnl0 >= 1.0.3-4~","libselinux1 >= 3.1~","libtirpc3t64 >= 1.0.2","libxtables12 >= 1.6.0+snapshot20161117"],"version":"6.15.0-1"}
+{"arch":"x86_64","name":"iptables","requires":["libc6 >= 2.38","libip4tc2 = 1.8.11-2","libip6tc2 = 1.8.11-2","libmnl0 >= 1.0.3-4~","libnetfilter-conntrack3 >= 1.0.6","libnfnetlink0 >= 1.0.2","libnftnl11 >= 1.1.6","libxtables12 = 1.8.11-2","netbase >= 6.0"],"version":"1.8.11-2"}
+{"arch":"x86_64","name":"libacl1","requires":["libc6 >= 2.38"],"version":"2.3.2-2+b1"}
+{"arch":"x86_64","name":"libaio1t64","requires":["libc6 >= 2.4"],"version":"0.3.113-8+b1"}
+{"arch":"x86_64","name":"libapparmor1","requires":["libc6 >= 2.38"],"version":"4.1.0-1"}
+{"arch":"x86_64","conflicts":["cap:libapr1 < 1.7.5-1"],"name":"libapr1t64","requires":["libc6 >= 2.38","libuuid1 >= 2.16"],"version":"1.7.5-1"}
+{"arch":"x86_64","name":"libaprutil1-dbd-mysql","requires":["libaprutil1t64 = 1.6.3-3+deb13u1","libc6 >= 2.38","libmariadb3 >= 3.0.0"],"version":"1.6.3-3+deb13u1"}
+{"arch":"x86_64","name":"libaprutil1-dbd-odbc","requires":["libaprutil1t64 = 1.6.3-3+deb13u1","libc6 >= 2.38","libodbc2 >= 2.3.1"],"version":"1.6.3-3+deb13u1"}
+{"arch":"x86_64","name":"libaprutil1-dbd-pgsql","requires":["libaprutil1t64 = 1.6.3-3+deb13u1","libc6 >= 2.38","libpq5"],"version":"1.6.3-3+deb13u1"}
+{"arch":"x86_64","name":"libaprutil1-dbd-sqlite3","requires":["libaprutil1t64 = 1.6.3-3+deb13u1","libc6 >= 2.38","libsqlite3-0 >= 3.5.9"],"version":"1.6.3-3+deb13u1"}
+{"arch":"x86_64","name":"libaprutil1-ldap","requires":["libaprutil1t64 = 1.6.3-3+deb13u1","libc6 >= 2.4","libldap2 >= 2.6.2"],"version":"1.6.3-3+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:libaprutil1 < 1.6.3-3+deb13u1"],"name":"libaprutil1t64","requires":["libapr1t64 >= 1.6.2","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libdb5.3t64","libexpat1 >= 2.0.1","libgdbm6t64 >= 1.16","libssl3t64 >= 3.0.0"],"version":"1.6.3-3+deb13u1"}
+{"arch":"x86_64","name":"libassuan9","requires":["libc6 >= 2.38","libgpg-error0 >= 1.33"],"version":"3.0.2-2"}
+{"arch":"x86_64","conflicts":["cap:libatk-bridge2.0-0 < 2.56.2-1+deb13u2"],"name":"libatk-bridge2.0-0t64","requires":["libatk1.0-0t64 = 2.56.2-1+deb13u2","libatspi2.0-0t64 = 2.56.2-1+deb13u2","libc6 >= 2.38","libdbus-1-3 >= 1.10","libglib2.0-0t64 >= 2.80.0"],"version":"2.56.2-1+deb13u2"}
+{"arch":"x86_64","conflicts":["cap:libatk1.0-0 < 2.56.2-1+deb13u2"],"name":"libatk1.0-0t64","requires":["at-spi2-common","libc6 >= 2.4","libglib2.0-0t64 >= 2.80.0"],"version":"2.56.2-1+deb13u2"}
+{"arch":"x86_64","name":"libatomic1","requires":["gcc-14-base = 14.2.0-19","libc6 >= 2.14"],"version":"14.2.0-19"}
+{"arch":"x86_64","conflicts":["cap:libatspi2.0-0 < 2.56.2-1+deb13u2"],"name":"libatspi2.0-0t64","requires":["libc6 >= 2.7","libdbus-1-3 >= 1.10","libglib2.0-0t64 >= 2.80.0","libx11-6 >= 2:1.2.99.901","libxi6 >= 2:1.2.99.4"],"version":"2.56.2-1+deb13u2"}
+{"arch":"x86_64","name":"libattr1","requires":["libc6 >= 2.4"],"version":"1:2.5.2-3"}
+{"arch":"noarch","name":"libaudit-common","version":"1:4.0.2-2+deb13u1"}
+{"arch":"x86_64","name":"libaudit1","requires":["libaudit-common >= 1:4.0.2-2+deb13u1","libc6 >= 2.38","libcap-ng0 >= 0.7.9"],"version":"1:4.0.2-2+deb13u1"}
+{"arch":"x86_64","name":"libavahi-client3","requires":["libavahi-common3 = 0.8-16","libc6 >= 2.34","libdbus-1-3 >= 1.10"],"version":"0.8-16"}
+{"arch":"x86_64","name":"libavahi-common-data","version":"0.8-16"}
+{"arch":"x86_64","name":"libavahi-common3","requires":["libavahi-common-data = 0.8-16","libc6 >= 2.38"],"version":"0.8-16"}
+{"arch":"x86_64","name":"libb2-1","requires":["libc6 >= 2.25","libgomp1 >= 4.9"],"version":"0.98.1-1.1+b2"}
+{"arch":"x86_64","name":"libbg2","requires":["libc6 >= 2.33"],"version":"2.04+dfsg-8+b9"}
+{"arch":"x86_64","name":"libblkid1","requires":["libc6 >= 2.38"],"version":"2.41.5-0+deb13u1"}
+{"arch":"x86_64","name":"libbpf1","requires":["libc6 >= 2.38","libelf1t64 >= 0.144","zlib1g >= 1:1.2.3.3"],"version":"1:1.5.0-3"}
+{"arch":"x86_64","name":"libbrotli1","requires":["libc6 >= 2.29"],"version":"1.1.0-2+b7"}
+{"arch":"x86_64","name":"libbsd0","requires":["libc6 >= 2.38","libmd0 >= 1.0.3-2"],"version":"0.12.2-2"}
+{"arch":"x86_64","name":"libbz2-1.0","requires":["libc6 >= 2.4"],"version":"1.0.8-6"}
+{"arch":"x86_64","name":"libc-bin","requires":["libc6 < 2.42","libc6 > 2.41"],"version":"2.41-12+deb13u4"}
+{"arch":"noarch","name":"libc-l10n","version":"2.41-12+deb13u4"}
+{"arch":"x86_64","conflicts":["base-files < 13.3~","chrony < 4.2-3~","locales < 2.41","locales-all < 2.41"],"name":"libc6","requires":["libgcc-s1"],"version":"2.41-12+deb13u4"}
+{"arch":"x86_64","name":"libcairo-gobject2","requires":["libcairo2 = 1.18.4-1+b1","libglib2.0-0t64 >= 2.68.0"],"version":"1.18.4-1+b1"}
+{"arch":"x86_64","name":"libcairo-script-interpreter2","requires":["libc6 >= 2.29","libcairo2 = 1.18.4-1+b1","libfontconfig1 >= 2.12.6","libfreetype6 >= 2.2.1","liblzo2-2 >= 2.02","zlib1g >= 1:1.1.4"],"version":"1.18.4-1+b1"}
+{"arch":"x86_64","name":"libcairo2","requires":["libc6 >= 2.38","libfontconfig1 >= 2.12.6","libfreetype6 >= 2.11.1","libpixman-1-0 >= 0.40.0","libpng16-16t64 >= 1.6.46","libx11-6","libxcb-render0","libxcb-shm0","libxcb1 >= 1.6","libxext6","libxrender1","zlib1g >= 1:1.1.4"],"version":"1.18.4-1+b1"}
+{"arch":"x86_64","name":"libcap-ng0","requires":["libc6 >= 2.38"],"version":"0.8.5-4+b1"}
+{"arch":"x86_64","name":"libcap2","requires":["libc6 >= 2.38"],"version":"1:2.75-10+deb13u1+b3"}
+{"arch":"x86_64","name":"libcap2-bin","requires":["libc6 >= 2.38","libcap2 >= 1:2.63"],"version":"1:2.75-10+deb13u1+b3"}
+{"arch":"x86_64","name":"libcbor0.10","requires":["libc6 >= 2.14"],"version":"0.10.2-2"}
+{"arch":"x86_64","name":"libcloudproviders0","requires":["libc6 >= 2.4","libglib2.0-0t64 >= 2.56.0"],"version":"0.3.6-2"}
+{"arch":"x86_64","name":"libcolord2","requires":["libc6 >= 2.29","libglib2.0-0t64 >= 2.80.0","liblcms2-2 >= 2.6","libudev1 >= 196"],"version":"1.4.7-3"}
+{"arch":"x86_64","conflicts":["cap:libcom-err2t64 < 1.47.0-2.4~exp1~","cap:libcomerr2 < 1.43.9-1~"],"name":"libcom-err2","requires":["libc6 >= 2.38"],"version":"1.47.2-3+b12"}
+{"arch":"noarch","name":"libconfig-inifiles-perl","version":"3.000003-3+deb13u1"}
+{"arch":"x86_64","name":"libcourier-unicode8","requires":["libc6 >= 2.14","libgcc-s1 >= 3.0","libstdc++6 >= 11"],"version":"2.3.2-1"}
+{"arch":"x86_64","conflicts":["libpam0g < 1.4.0-10"],"name":"libcrypt1","requires":["libc6 >= 2.38"],"version":"1:4.4.38-1"}
+{"arch":"x86_64","conflicts":["cap:libcups2 < 2.4.10-3+deb13u2"],"name":"libcups2t64","requires":["libavahi-client3 >= 0.6.16","libavahi-common3 >= 0.6.16","libc6 >= 2.38","libgnutls30t64 >= 3.8.1","libgssapi-krb5-2 >= 1.17","zlib1g >= 1:1.2.0"],"version":"2.4.10-3+deb13u2"}
+{"arch":"x86_64","conflicts":["cap:libcurl3-gnutls < 8.14.1-2+deb13u5"],"name":"libcurl3t64-gnutls","requires":["libbrotli1 >= 0.6.0","libc6 >= 2.38","libgnutls30t64 >= 3.8.6","libgssapi-krb5-2 >= 1.17","libidn2-0 >= 2.0.0","libldap2 >= 2.6.2","libnettle8t64","libnghttp2-14 >= 1.50.0","libnghttp3-9 >= 0.15.0","libngtcp2-16 >= 1.1.0","libngtcp2-crypto-gnutls8 >= 1.1.0","libpsl5t64 >= 0.16.0","librtmp1 >= 2.3","libssh2-1t64 >= 1.11.1","libzstd1 >= 1.5.5","zlib1g >= 1:1.2.3.4"],"version":"8.14.1-2+deb13u5"}
+{"arch":"x86_64","conflicts":["cap:libcurl4 < 8.14.1-2+deb13u5"],"name":"libcurl4t64","requires":["libbrotli1 >= 0.6.0","libc6 >= 2.38","libgssapi-krb5-2 >= 1.17","libidn2-0 >= 2.0.0","libldap2 >= 2.6.2","libnghttp2-14 >= 1.50.0","libnghttp3-9 >= 0.15.0","libpsl5t64 >= 0.16.0","librtmp1 >= 2.3","libssh2-1t64 >= 1.11.1","libssl3t64 >= 3.3.0","libzstd1 >= 1.5.5","zlib1g >= 1:1.2.3.4"],"version":"8.14.1-2+deb13u5"}
+{"arch":"x86_64","name":"libdatrie1","requires":["libc6 >= 2.14"],"version":"0.2.13-3+b1"}
+{"arch":"x86_64","name":"libdav1d7","requires":["libc6 >= 2.34"],"version":"1.5.1-1"}
+{"arch":"x86_64","conflicts":["cap:libdb5.3 < 5.3.28+dfsg2-9"],"name":"libdb5.3t64","requires":["libc6 >= 2.38"],"version":"5.3.28+dfsg2-9"}
+{"arch":"x86_64","name":"libdbi-perl","requires":["cap:perlapi-5.40.1","libc6 >= 2.38","perl >= 5.40.1-6"],"version":"1.652-2~deb13u1"}
+{"arch":"x86_64","name":"libdbus-1-3","requires":["libc6 >= 2.38","libsystemd0"],"version":"1.16.2-2"}
+{"arch":"x86_64","name":"libdconf1","requires":["libc6 >= 2.14","libglib2.0-0t64 >= 2.80.0"],"version":"0.40.0-5"}
+{"arch":"x86_64","name":"libdebconfclient0","requires":["libc6 >= 2.38"],"version":"0.280"}
+{"arch":"x86_64","name":"libdebian-installer4","requires":["libc6 >= 2.34"],"version":"0.125"}
+{"arch":"x86_64","name":"libdeflate0","requires":["libc6 >= 2.14"],"version":"1.23-2"}
+{"arch":"x86_64","name":"libdouble-conversion3","requires":["libc6 >= 2.4","libgcc-s1 >= 3.0","libstdc++6 >= 4.1.1"],"version":"3.3.1-1"}
+{"arch":"x86_64","name":"libdrm-amdgpu1","requires":["libc6 >= 2.38","libdrm2 >= 2.4.108"],"version":"2.4.124-2"}
+{"arch":"noarch","name":"libdrm-common","version":"2.4.124-2"}
+{"arch":"x86_64","name":"libdrm-intel1","requires":["libc6 >= 2.34","libdrm2 >= 2.4.108","libpciaccess0"],"version":"2.4.124-2"}
+{"arch":"x86_64","name":"libdrm2","requires":["libc6 >= 2.38","libdrm-common >= 2.4.124-2"],"version":"2.4.124-2"}
+{"arch":"x86_64","name":"libedit2","requires":["libbsd0 >= 0.1.3","libc6 >= 2.38","libtinfo6 >= 6"],"version":"3.1-20250104-1"}
+{"arch":"x86_64","name":"libegl-mesa0","requires":["libc6 >= 2.38","libdrm2 >= 2.4.121","libexpat1 >= 2.0.1","libgbm1 = 25.0.7-2+deb13u1","libgcc-s1 >= 3.4","libwayland-client0 >= 1.23.0","libwayland-server0 >= 1.15.0","libx11-xcb1","libxcb-dri3-0 >= 1.13","libxcb-present0","libxcb-randr0 >= 1.3","libxcb-shm0","libxcb-xfixes0","libxcb1 >= 1.6","mesa-libgallium = 25.0.7-2+deb13u1"],"version":"25.0.7-2+deb13u1"}
+{"arch":"x86_64","name":"libegl1","requires":["libc6 >= 2.38","libegl-mesa0","libglvnd0 = 1.7.0-1+b2"],"version":"1.7.0-1+b2"}
+{"arch":"x86_64","conflicts":["cap:libelf1 < 0.192-4"],"name":"libelf1t64","requires":["libc6 >= 2.38","libzstd1 >= 1.5.5","zlib1g >= 1:1.1.4"],"version":"0.192-4"}
+{"arch":"x86_64","name":"libepoxy0","requires":["libc6 >= 2.34"],"version":"1.5.10-2"}
+{"arch":"noarch","name":"liberror-perl","requires":["perl"],"version":"0.17030-1"}
+{"arch":"x86_64","name":"libesmtp6","requires":["libc6 >= 2.38","libssl3t64 >= 3.0.0"],"version":"1.1.0-3.2"}
+{"arch":"x86_64","name":"libestr0","requires":["libc6 >= 2.14"],"version":"0.1.11-2"}
+{"arch":"x86_64","name":"libevdev2","requires":["libc6 >= 2.33"],"version":"1.13.4+dfsg-1"}
+{"arch":"x86_64","conflicts":["cap:libevent-2.1-7 < 2.1.12-stable-10"],"name":"libevent-2.1-7t64","requires":["libc6 >= 2.38"],"version":"2.1.12-stable-10+b1"}
+{"arch":"x86_64","name":"libexpat1","requires":["libc6 >= 2.36"],"version":"2.8.3-1~deb13u1"}
+{"arch":"x86_64","name":"libexttextcat-2.0-0","requires":["libc6 >= 2.14","libexttextcat-data = 3.4.7-1"],"version":"3.4.7-1+b1"}
+{"arch":"noarch","name":"libexttextcat-data","version":"3.4.7-1"}
+{"arch":"x86_64","name":"libfastjson4","requires":["libc6 >= 2.38"],"version":"1.2304.0-2"}
+{"arch":"x86_64","conflicts":["cap:libffi8ubuntu1 < 3.4.2-1"],"name":"libffi8","requires":["libc6 >= 2.34"],"version":"3.4.8-2"}
+{"arch":"x86_64","name":"libfido2-1","requires":["libc6 >= 2.38","libcbor0.10 >= 0.10.2","libssl3t64 >= 3.0.0","libudev1 >= 183","zlib1g >= 1:1.1.4"],"version":"1.15.0-1+b1"}
+{"arch":"x86_64","name":"libfile-fcntllock-perl","requires":["cap:perlapi-5.40.0","libc6 >= 2.28","perl >= 5.40.0-6"],"version":"0.22-4+b4"}
+{"arch":"x86_64","conflicts":["cap:libfltk1.3 < 1.3.11-2"],"name":"libfltk1.3t64","requires":["libc6 >= 2.38","libfontconfig1 >= 2.12.6","libgcc-s1 >= 3.0","libstdc++6 >= 5","libx11-6","libxcursor1 > 1.1.2","libxext6","libxfixes3","libxft2 > 2.1.1","libxinerama1 >= 2:1.1.4","libxrender1 >= 1:0.9.12"],"version":"1.3.11-2"}
+{"arch":"x86_64","name":"libfontconfig1","requires":["fontconfig-config >= 2.15.0-2.3","libc6 >= 2.38","libexpat1 >= 2.0.1","libfreetype6 >= 2.9.1"],"version":"2.15.0-2.3"}
+{"arch":"x86_64","name":"libfontenc1","requires":["libc6 >= 2.38","zlib1g >= 1:1.1.4"],"version":"1:1.1.8-1+b2"}
+{"arch":"x86_64","name":"libfreetype6","requires":["libbrotli1 >= 0.6.0","libbz2-1.0","libc6 >= 2.33","libpng16-16t64 >= 1.6.46","zlib1g >= 1:1.1.4"],"version":"2.13.3+dfsg-1+deb13u1"}
+{"arch":"x86_64","name":"libfribidi0","requires":["libc6 >= 2.4"],"version":"1.0.16-1"}
+{"arch":"x86_64","name":"libfstrm0","requires":["libc6 >= 2.38"],"version":"0.6.1-1+b3"}
+{"arch":"x86_64","name":"libgbm1","requires":["libc6 >= 2.38","libdrm2 >= 2.4.121","libexpat1 >= 2.0.1","libwayland-server0 >= 1.15.0","mesa-libgallium = 25.0.7-2+deb13u1"],"version":"25.0.7-2+deb13u1"}
+{"arch":"x86_64","name":"libgc1","requires":["libc6 >= 2.38","libstdc++6 >= 4.1.1"],"version":"1:8.2.8-1"}
+{"arch":"x86_64","name":"libgcc-s1","requires":["gcc-14-base = 14.2.0-19","libc6 >= 2.35"],"version":"14.2.0-19"}
+{"arch":"x86_64","name":"libgck-1-0","requires":["libc6 >= 2.14","libglib2.0-0t64 >= 2.80.0","libp11-kit0 >= 0.25.0"],"version":"3.41.2-3"}
+{"arch":"x86_64","name":"libgck-2-2","requires":["libc6 >= 2.14","libglib2.0-0t64 >= 2.74.0","libp11-kit0 >= 0.25.0"],"version":"4.4.0.1-3"}
+{"arch":"x86_64","name":"libgcr-4-4","requires":["libc6 >= 2.28","libgck-2-2 = 4.4.0.1-3","libgcrypt20 >= 1.11.0","libglib2.0-0t64 >= 2.74.0","libp11-kit0 >= 0.25.0"],"version":"4.4.0.1-3"}
+{"arch":"x86_64","name":"libgcr-base-3-1","requires":["libc6 >= 2.28","libgck-1-0 = 3.41.2-3","libgcrypt20 >= 1.11.0","libglib2.0-0t64 >= 2.83.0","libp11-kit0 >= 0.25.0"],"version":"3.41.2-3"}
+{"arch":"x86_64","name":"libgcr-ui-3-1","requires":["libc6 >= 2.14","libcairo2 >= 1.2.4","libgck-1-0 = 3.41.2-3","libgcr-base-3-1 = 3.41.2-3","libgdk-pixbuf-2.0-0 >= 2.22.0","libglib2.0-0t64 >= 2.80.0","libgtk-3-0t64 >= 3.22.0","libpango-1.0-0 >= 1.18.0"],"version":"3.41.2-3"}
+{"arch":"x86_64","name":"libgcrypt20","requires":["libc6 >= 2.38","libgpg-error0 >= 1.50"],"version":"1.11.0-7+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:libgdbm-compat4 < 1.24-2"],"name":"libgdbm-compat4t64","requires":["libc6 >= 2.33","libgdbm6t64 >= 1.16"],"version":"1.24-2"}
+{"arch":"x86_64","conflicts":["cap:libgdbm6 < 1.24-2"],"name":"libgdbm6t64","requires":["libc6 >= 2.34"],"version":"1.24-2"}
+{"arch":"x86_64","name":"libgdk-pixbuf-2.0-0","requires":["libc6 >= 2.34","libgdk-pixbuf2.0-common >= 2.42.12+dfsg-4+deb13u1","libglib2.0-0t64 >= 2.80.0","libjpeg62-turbo >= 1.3.1","libpng16-16t64 >= 1.6.46","libtiff6 >= 4.0.3","shared-mime-info"],"version":"2.42.12+dfsg-4+deb13u1"}
+{"arch":"noarch","name":"libgdk-pixbuf2.0-common","version":"2.42.12+dfsg-4+deb13u1"}
+{"arch":"x86_64","name":"libgl1-mesa-dri","requires":["libc6 >= 2.34","libgbm1 = 25.0.7-2+deb13u1","libvulkan1"],"version":"25.0.7-2+deb13u1"}
+{"arch":"x86_64","name":"libgles2","requires":["libc6 >= 2.34","libglvnd0 = 1.7.0-1+b2"],"version":"1.7.0-1+b2"}
+{"arch":"x86_64","conflicts":["cap:libglib2.0-0 < 2.80.0-7~"],"name":"libglib2.0-0t64","requires":["libatomic1 >= 4.8","libc6 >= 2.38","libffi8 >= 3.4","libmount1 >= 2.40~rc2","libpcre2-8-0 >= 10.22","libselinux1 >= 3.1~","zlib1g >= 1:1.2.2"],"version":"2.84.4-3~deb13u5"}
+{"arch":"x86_64","name":"libglvnd0","requires":["libc6 >= 2.38"],"version":"1.7.0-1+b2"}
+{"arch":"x86_64","name":"libglx-mesa0","requires":["libc6 >= 2.38","libdrm2 >= 2.4.121","libexpat1 >= 2.0.1","libgl1-mesa-dri","libx11-6 >= 2:1.4.99.1","libx11-xcb1","libxcb-dri3-0","libxcb-glx0 >= 1.8","libxcb-present0","libxcb-shm0","libxcb-xfixes0","libxcb1","libxext6","libxxf86vm1","mesa-libgallium = 25.0.7-2+deb13u1"],"version":"25.0.7-2+deb13u1"}
+{"arch":"x86_64","name":"libglx0","requires":["libc6 >= 2.38","libglvnd0 = 1.7.0-1+b2","libglx-mesa0","libx11-6 >= 2:1.4.99.1"],"version":"1.7.0-1+b2"}
+{"arch":"x86_64","name":"libgmp10","requires":["libc6 >= 2.38"],"version":"2:6.3.0+dfsg-3"}
+{"arch":"x86_64","conflicts":["cap:libgnutls-dane0 < 3.8.9-3+deb13u4"],"name":"libgnutls-dane0t64","requires":["libc6 >= 2.34","libgnutls30t64 = 3.8.9-3+deb13u4","libunbound8 >= 1.8.0"],"version":"3.8.9-3+deb13u4"}
+{"arch":"x86_64","conflicts":["cap:libgnutls-openssl27 < 3.8.9-3+deb13u4"],"name":"libgnutls-openssl27t64","requires":["libc6 >= 2.34","libgnutls30t64 = 3.8.9-3+deb13u4"],"version":"3.8.9-3+deb13u4"}
+{"arch":"x86_64","conflicts":["cap:libgnutls30 < 3.8.9-3+deb13u4"],"name":"libgnutls30t64","requires":["libc6 >= 2.38","libgmp10 >= 2:6.3.0+dfsg","libhogweed6t64 >= 3.10","libidn2-0 >= 2.0.0","libnettle8t64 >= 3.10","libp11-kit0 >= 0.25.1","libtasn1-6 >= 4.14","libunistring5 >= 1.1"],"version":"3.8.9-3+deb13u4"}
+{"arch":"x86_64","name":"libgomp1","requires":["gcc-14-base = 14.2.0-19","libc6 >= 2.38"],"version":"14.2.0-19"}
+{"arch":"x86_64","name":"libgpg-error0","requires":["libc6 >= 2.38"],"version":"1.51-4"}
+{"arch":"x86_64","conflicts":["cap:libgpgme11 < 1.24.2-3"],"name":"libgpgme11t64","requires":["gnupg >= 2.1.21-4 or gpg","libassuan9 >= 2.4.2","libc6 >= 2.38","libgpg-error0 >= 1.50"],"version":"1.24.2-3"}
+{"arch":"x86_64","name":"libgraphene-1.0-0","requires":["libc6 >= 2.4","libglib2.0-0t64 >= 2.14.0"],"version":"1.10.8-5"}
+{"arch":"x86_64","conflicts":["cap:libgraphite2-2.0.0 < 1.2.0"],"name":"libgraphite2-3","requires":["libc6 >= 2.14"],"version":"1.3.14-2+deb13u1"}
+{"arch":"x86_64","name":"libgsasl18","requires":["libc6 >= 2.38","libgssglue1 >= 0.4","libidn12 >= 1.13","libntlm0 >= 1.2"],"version":"2.2.2-1.1+deb13u2"}
+{"arch":"x86_64","name":"libgssapi-krb5-2","requires":["libc6 >= 2.38","libcom-err2 >= 1.43.9","libk5crypto3 >= 1.20","libkrb5-3 = 1.21.3-5+deb13u1","libkrb5support0 = 1.21.3-5+deb13u1"],"version":"1.21.3-5+deb13u1"}
+{"arch":"x86_64","name":"libgssglue1","requires":["libc6 >= 2.34"],"version":"0.9-1.1"}
+{"arch":"x86_64","conflicts":["cap:libgtk-3-0 < 3.24.41-1.1"],"name":"libgtk-3-0t64","requires":["adwaita-icon-theme","hicolor-icon-theme","libatk-bridge2.0-0t64 >= 2.15.1","libatk1.0-0t64 >= 2.35.1","libc6 >= 2.38","libcairo-gobject2 >= 1.14.0","libcairo2 >= 1.14.0","libcloudproviders0 >= 0.3.2","libcolord2 >= 0.1.10","libcups2t64 >= 1.7.0","libepoxy0 >= 1.4.3","libfontconfig1 >= 2.12.6","libfribidi0 >= 0.19.7","libgdk-pixbuf-2.0-0 >= 2.40.0","libglib2.0-0t64 >= 2.78.0","libgtk-3-common >= 3.24.49-3","libharfbuzz0b >= 2.2.0","libpango-1.0-0 >= 1.45.5","libpangocairo-1.0-0 >= 1.44.0","libpangoft2-1.0-0 >= 1.44.0","libwayland-client0 >= 1.23","libwayland-cursor0 >= 1.23","libwayland-egl1 >= 1.23","libx11-6 >= 2:1.4.99.1","libxcomposite1 >= 1:0.4.6","libxcursor1 > 1.1.2","libxdamage1 >= 1:1.1","libxext6","libxfixes3","libxi6 >= 2:1.2.99.4","libxinerama1 >= 2:1.1.4","libxkbcommon0 >= 0.5.0","libxrandr2 >= 2:1.5.0","shared-mime-info"],"version":"3.24.49-3"}
+{"arch":"noarch","name":"libgtk-3-common","requires":["dconf-gsettings-backend or cap:gsettings-backend"],"version":"3.24.49-3"}
+{"arch":"x86_64","name":"libgtk-4-1","requires":["adwaita-icon-theme","hicolor-icon-theme","libc6 >= 2.38","libcairo-gobject2 >= 1.18.2","libcairo-script-interpreter2 >= 1.18.2","libcairo2 >= 1.18.2","libcloudproviders0 >= 0.3.1","libcolord2 >= 0.1.10","libcups2t64 >= 1.7.0","libepoxy0 >= 1.4.3","libfontconfig1 >= 2.12.6","libfribidi0 >= 0.19.2","libgdk-pixbuf-2.0-0 >= 2.30.1","libgles2","libglib2.0-0t64 >= 2.80.0","libgraphene-1.0-0 >= 1.10.0","libgtk-4-common >= 4.18.6+ds-2","libharfbuzz-subset0 >= 8.4.0","libharfbuzz0b >= 8.4.0","libjpeg62-turbo >= 1.3.1","libpango-1.0-0 >= 1.56.0","libpangocairo-1.0-0 >= 1.56.0","libpangoft2-1.0-0 >= 1.56.0","libpng16-16t64 >= 1.6.46-2~","libtiff6 >= 4.0.3","libvulkan1 >= 1.2.131.2","libwayland-client0 >= 1.23.0","libwayland-egl1 >= 1.23.0","libx11-6 >= 2:1.4.99.1","libxcursor1 > 1.1.2","libxdamage1 >= 1:1.1","libxext6","libxfixes3","libxi6 >= 2:1.2.99.4","libxinerama1 >= 2:1.1.4","libxkbcommon0 >= 0.5.0","libxrandr2 >= 2:1.5.0","shared-mime-info"],"version":"4.18.6+ds-2"}
+{"arch":"noarch","name":"libgtk-4-common","requires":["dconf-gsettings-backend or cap:gsettings-backend"],"version":"4.18.6+ds-2"}
+{"arch":"x86_64","conflicts":["cap:libgtk2.0-0 < 2.24.33-7"],"name":"libgtk2.0-0t64","requires":["adwaita-icon-theme or gnome-icon-theme","hicolor-icon-theme","libatk1.0-0t64 >= 1.12.4","libc6 >= 2.38","libcairo2 >= 1.6.0","libcups2t64 >= 1.6.0","libfontconfig1 >= 2.12.6","libgdk-pixbuf-2.0-0 >= 2.22.0","libglib2.0-0t64 >= 2.80.0","libgtk2.0-common","libpango-1.0-0 >= 1.22.0","libpangocairo-1.0-0 >= 1.22.0","libpangoft2-1.0-0 >= 1.14.0","libx11-6 >= 2:1.4.99.1","libxcomposite1 >= 1:0.4.6","libxcursor1 > 1.1.2","libxdamage1 >= 1:1.1","libxext6","libxfixes3","libxi6","libxinerama1 >= 2:1.1.4","libxrandr2 >= 2:1.5.0","libxrender1","shared-mime-info"],"version":"2.24.33-7"}
+{"arch":"noarch","name":"libgtk2.0-common","version":"2.24.33-7"}
+{"arch":"x86_64","name":"libgudev-1.0-0","requires":["libc6 >= 2.33","libglib2.0-0t64 >= 2.80.0","libudev1 >= 251"],"version":"238-6"}
+{"arch":"x86_64","name":"libharfbuzz-subset0","requires":["libc6 >= 2.38","libharfbuzz0b >= 2.2.0"],"version":"10.2.0-1+deb13u1"}
+{"arch":"x86_64","name":"libharfbuzz0b","requires":["libc6 >= 2.38","libfreetype6 >= 2.11.1","libglib2.0-0t64 >= 2.32.0","libgraphite2-3 >= 1.2.2"],"version":"10.2.0-1+deb13u1"}
+{"arch":"x86_64","name":"libhiredis1.1.0","requires":["libc6 >= 2.14","libssl3t64 >= 3.0.0"],"version":"1.2.0-6+b3"}
+{"arch":"x86_64","conflicts":["cap:libhogweed6 < 3.10.1-1"],"name":"libhogweed6t64","requires":["libc6 >= 2.14","libgmp10 >= 2:6.3.0+dfsg","libnettle8t64"],"version":"3.10.1-1"}
+{"arch":"x86_64","name":"libice6","requires":["libc6 >= 2.38","x11-common"],"version":"2:1.1.1-1"}
+{"arch":"x86_64","name":"libicu76","requires":["libc6 >= 2.38","libgcc-s1 >= 3.0","libstdc++6 >= 14"],"version":"76.1-4"}
+{"arch":"x86_64","name":"libidn12","requires":["libc6 >= 2.14"],"version":"1.43-1"}
+{"arch":"x86_64","name":"libidn2-0","requires":["libc6 >= 2.14","libunistring5 >= 1.1"],"version":"2.3.8-2"}
+{"arch":"x86_64","name":"libinput-bin","requires":["libc6 >= 2.38","libevdev2 >= 1.10.0","libudev1 >= 183","libwacom9 >= 2.0.0"],"version":"1.28.1-1+deb13u1"}
+{"arch":"x86_64","name":"libinput10","requires":["libc6 >= 2.38","libevdev2 >= 1.10.0","libinput-bin >= 1.28.1-1+deb13u1","libmtdev1t64 >= 1.1.0","libudev1 >= 183","libwacom9 >= 2.13.0"],"version":"1.28.1-1+deb13u1"}
+{"arch":"x86_64","name":"libio-pty-perl","requires":["cap:perlapi-5.40.0","libc6 >= 2.38","perl >= 5.40.0-8"],"version":"1:1.20-1+b3"}
+{"arch":"x86_64","name":"libip4tc2","requires":["libc6 >= 2.14"],"version":"1.8.11-2"}
+{"arch":"x86_64","name":"libip6tc2","requires":["libc6 >= 2.14"],"version":"1.8.11-2"}
+{"arch":"noarch","name":"libipc-run-perl","requires":["libio-pty-perl","perl"],"version":"20231003.0-2"}
+{"arch":"x86_64","name":"libjansson4","requires":["libc6 >= 2.38"],"version":"2.14-2+b3"}
+{"arch":"x86_64","name":"libjbig0","requires":["libc6 >= 2.4"],"version":"2.1-6.1+b2"}
+{"arch":"x86_64","name":"libjemalloc2","requires":["libc6 >= 2.34","libgcc-s1 >= 3.3","libstdc++6 >= 4.4"],"version":"5.3.0-3"}
+{"arch":"x86_64","conflicts":["cap:libjpeg62"],"name":"libjpeg62-turbo","requires":["libc6 >= 2.14"],"version":"1:2.1.5-4"}
+{"arch":"x86_64","name":"libjson-c5","requires":["libc6 >= 2.38"],"version":"0.18+ds-1"}
+{"arch":"noarch","name":"libjson-perl","requires":["perl"],"version":"4.10000-1"}
+{"arch":"x86_64","conflicts":["libgssapi-krb5-2 <= 1.18~","libkrb5-3 <= 1.18~"],"name":"libk5crypto3","requires":["libc6 >= 2.38","libkrb5support0 = 1.21.3-5+deb13u1"],"version":"1.21.3-5+deb13u1"}
+{"arch":"x86_64","name":"libkeyutils1","requires":["libc6 >= 2.14"],"version":"1.6.3-6"}
+{"arch":"noarch","name":"libkf6guiaddons-data","version":"6.13.0-1"}
+{"arch":"x86_64","name":"libkf6guiaddons6","requires":["libc6 >= 2.38","libkf6guiaddons-data = 6.13.0-1","libqt6core6t64 >= 6.8.2","libqt6dbus6 >= 6.6.0~","libqt6gui6 >= 6.8.2","libqt6waylandclient6 >= 6.6.0","libstdc++6 >= 5","libwayland-client0 >= 1.20.0","libx11-6"],"version":"6.13.0-1"}
+{"arch":"noarch","name":"libkf6windowsystem-data","version":"6.13.0-2"}
+{"arch":"x86_64","name":"libkf6windowsystem6","requires":["cap:qt6-base-private-abi = 6.8.2","libc6 >= 2.27","libkf6windowsystem-data = 6.13.0-2","libqt6core6t64 >= 6.8.2","libqt6gui6 >= 6.6.0~","libqt6waylandclient6 >= 6.6.0","libstdc++6 >= 11","libwayland-client0 >= 1.20.0","libx11-6","libxcb-keysyms1 >= 0.4.1","libxcb-res0 >= 1.10","libxcb1 >= 1.6","libxfixes3"],"version":"6.13.0-2"}
+{"arch":"x86_64","name":"libkrb5-3","requires":["libc6 >= 2.38","libcom-err2 >= 1.43.9","libk5crypto3 >= 1.20","libkeyutils1 >= 1.5.9","libkrb5support0 = 1.21.3-5+deb13u1","libssl3t64 >= 3.0.0"],"version":"1.21.3-5+deb13u1"}
+{"arch":"x86_64","conflicts":["libgssapi-krb5-2 < 1.20","libk5crypto3 < 1.20.1-4~","libkrb5-3 < 1.20.1-4~"],"name":"libkrb5support0","requires":["libc6 >= 2.38"],"version":"1.21.3-5+deb13u1"}
+{"arch":"x86_64","name":"libksba8","requires":["libc6 >= 2.38","libgpg-error0 >= 1.46"],"version":"1.6.7-2+b1"}
+{"arch":"x86_64","name":"liblcms2-2","requires":["libc6 >= 2.29"],"version":"2.16-2+deb13u2"}
+{"arch":"x86_64","name":"libldap2","requires":["libc6 >= 2.38","libsasl2-2 >= 2.1.28+dfsg1","libssl3t64 >= 3.0.0"],"version":"2.6.10+dfsg-1"}
+{"arch":"x86_64","name":"liblerc4","requires":["libc6 >= 2.29","libgcc-s1 >= 3.3.1","libstdc++6 >= 11"],"version":"4.0.0+ds-5"}
+{"arch":"x86_64","name":"libllvm19","requires":["libc6 >= 2.38","libedit2 >= 2.11-20080614-0","libffi8 >= 3.4","libgcc-s1 >= 4.3","libstdc++6 >= 12","libxml2 >= 2.7.4","libz3-4 >= 4.13.3","libzstd1 >= 1.5.5","zlib1g >= 1:1.2.0"],"version":"1:19.1.7-3+b1"}
+{"arch":"x86_64","name":"liblmdb0","requires":["libc6 >= 2.38"],"version":"0.9.31-1+b2"}
+{"arch":"x86_64","conflicts":["liblockfile1 < 1.09-1"],"name":"liblockfile-bin","requires":["libc6 >= 2.38"],"version":"1.17-2"}
+{"arch":"x86_64","name":"liblockfile1","requires":["libc6 >= 2.38","liblockfile-bin >= 1.17-2"],"version":"1.17-2"}
+{"arch":"x86_64","name":"liblognorm5","requires":["libc6 >= 2.38","libestr0 >= 0.1.0","libfastjson4 >= 0.99.3"],"version":"2.0.6-5"}
+{"arch":"x86_64","name":"liblsof0","requires":["libc6 >= 2.34","libselinux1 >= 3.1~"],"version":"4.99.4+dfsg-2"}
+{"arch":"x86_64","name":"libltdl7","requires":["libc6 >= 2.38"],"version":"2.5.4-4"}
+{"arch":"x86_64","name":"liblua5.4-0","requires":["libc6 >= 2.38","libstdc++6 >= 4.1.1"],"version":"5.4.7-1+b2"}
+{"arch":"x86_64","name":"liblz4-1","requires":["libc6 >= 2.14","libxxhash0 >= 0.6.5"],"version":"1.10.0-4"}
+{"arch":"x86_64","name":"liblzf1","requires":["libc6 >= 2.4"],"version":"3.6-4+b3"}
+{"arch":"x86_64","name":"liblzma5","requires":["libc6 >= 2.34"],"version":"5.8.1-1+deb13u1"}
+{"arch":"x86_64","name":"liblzo2-2","requires":["libc6 >= 2.14"],"version":"2.10-3+b1"}
+{"arch":"x86_64","name":"libmariadb3","requires":["libc6 >= 2.34","libssl3t64 >= 3.0.0","mariadb-common","zlib1g >= 1:1.1.4"],"version":"1:11.8.6-0+deb13u1"}
+{"arch":"x86_64","name":"libmaxminddb0","requires":["libc6 >= 2.33"],"version":"1.12.2-1"}
+{"arch":"x86_64","name":"libmd0","requires":["libc6 >= 2.33"],"version":"1.1.0-2+b1"}
+{"arch":"x86_64","name":"libmd4c0","requires":["libc6 >= 2.14"],"version":"0.5.2-2+b1"}
+{"arch":"x86_64","name":"libmnl0","requires":["libc6 >= 2.14"],"version":"1.0.5-3"}
+{"arch":"x86_64","name":"libmount1","requires":["libblkid1 = 2.41.5-0+deb13u1","libc6 >= 2.38","libselinux1 >= 3.1~"],"version":"2.41.5-0+deb13u1"}
+{"arch":"x86_64","name":"libmpfr6","requires":["libc6 >= 2.14","libgmp10 >= 2:6.3.0+dfsg"],"version":"4.2.2-1"}
+{"arch":"x86_64","conflicts":["cap:libmtdev1 < 1.1.7-1"],"name":"libmtdev1t64","requires":["libc6 >= 2.4"],"version":"1.1.7-1"}
+{"arch":"x86_64","name":"libncurses6","requires":["libc6 >= 2.34","libtinfo6 = 6.5+20250216-2"],"version":"6.5+20250216-2"}
+{"arch":"x86_64","name":"libncursesw6","requires":["libc6 >= 2.34","libtinfo6 = 6.5+20250216-2"],"version":"6.5+20250216-2"}
+{"arch":"noarch","name":"libnet-cidr-perl","requires":["perl"],"version":"0.25-1"}
+{"arch":"x86_64","name":"libnetfilter-conntrack3","requires":["libc6 >= 2.14","libmnl0 >= 1.0.3-4~","libnfnetlink0 >= 1.0.2"],"version":"1.1.0-1"}
+{"arch":"x86_64","conflicts":["cap:libnettle8 < 3.10.1-1"],"name":"libnettle8t64","requires":["libc6 >= 2.17"],"version":"3.10.1-1"}
+{"arch":"x86_64","name":"libnewt0.52","requires":["libc6 >= 2.38","libslang2 >= 2.2.4"],"version":"0.52.25-1"}
+{"arch":"x86_64","name":"libnfnetlink0","requires":["libc6 >= 2.14"],"version":"1.0.2-3"}
+{"arch":"x86_64","name":"libnftables1","requires":["libc6 >= 2.38","libgmp10 >= 2:6.3.0+dfsg","libjansson4 >= 2.14","libmnl0 >= 1.0.3-4~","libnftnl11 >= 1.2.9","libxtables12 >= 1.6.0+snapshot20161117"],"version":"1.1.3-1"}
+{"arch":"x86_64","name":"libnftnl11","requires":["libc6 >= 2.34","libmnl0 >= 1.0.3-4~"],"version":"1.2.9-1"}
+{"arch":"x86_64","name":"libnghttp2-14","requires":["libc6 >= 2.17"],"version":"1.64.0-1.1+deb13u1"}
+{"arch":"x86_64","name":"libnghttp3-9","requires":["libc6 >= 2.14"],"version":"1.8.0-1"}
+{"arch":"x86_64","name":"libngtcp2-16","requires":["libc6 >= 2.25"],"version":"1.11.0-1+deb13u1"}
+{"arch":"x86_64","name":"libngtcp2-crypto-gnutls8","requires":["libc6 >= 2.14","libgnutls30t64 >= 3.8.2","libngtcp2-16 >= 1.1.0"],"version":"1.11.0-1+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:libnpth0 < 1.8-3"],"name":"libnpth0t64","requires":["libc6 >= 2.34"],"version":"1.8-3"}
+{"arch":"x86_64","name":"libnsl2","requires":["libc6 >= 2.38","libtirpc3t64 >= 1.0.2"],"version":"1.3.0-3+b3"}
+{"arch":"noarch","name":"libnss-sudo","version":"1.9.16p2-3+deb13u2"}
+{"arch":"x86_64","name":"libntlm0","requires":["libc6 >= 2.14"],"version":"1.8-4"}
+{"arch":"x86_64","name":"libnuma1","requires":["libc6 >= 2.38"],"version":"2.0.19-1"}
+{"arch":"x86_64","name":"libodbc2","requires":["libc6 >= 2.17","libltdl7 >= 2.5.4"],"version":"2.3.12-2+deb13u1"}
+{"arch":"x86_64","name":"libopengl0","requires":["libc6 >= 2.34","libglvnd0 = 1.7.0-1+b2"],"version":"1.7.0-1+b2"}
+{"arch":"x86_64","conflicts":["cap:libopentracing-c-wrapper0 < 1.1.3-3.1"],"name":"libopentracing-c-wrapper0t64","requires":["libc6 >= 2.34","libgcc-s1 >= 3.0","libopentracing1 >= 1.6.0","libstdc++6 >= 11"],"version":"1.1.3-3.1+b1"}
+{"arch":"x86_64","name":"libopentracing1","requires":["libc6 >= 2.34","libgcc-s1 >= 3.0","libstdc++6 >= 14"],"version":"1.6.0-4+b2"}
+{"arch":"x86_64","name":"libp11-kit0","requires":["libc6 >= 2.38","libffi8 >= 3.4"],"version":"0.25.5-3"}
+{"arch":"x86_64","conflicts":["cap:libpam-mkhomedir","cap:libpam-motd","cap:libpam-umask"],"name":"libpam-modules","requires":["debconf >= 0.5 or cap:debconf-2.0","libaudit1 >= 1:2.2.1","libc6 >= 2.38","libcrypt1 >= 1:4.3.0","libdb5.3t64","libpam-modules-bin = 1.7.0-5","libpam0g >= 1.4.1","libselinux1 >= 3.1~","libsystemd0 >= 254"],"version":"1.7.0-5"}
+{"arch":"x86_64","name":"libpam-modules-bin","requires":["libaudit1 >= 1:2.2.1","libc6 >= 2.38","libcrypt1 >= 1:4.3.0","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","libsystemd0 >= 254"],"version":"1.7.0-5"}
+{"arch":"noarch","conflicts":["libpam-modules < 1.7.0","libpam-modules-bin < 1.7.0"],"name":"libpam-runtime","requires":["debconf >= 0.5 or cap:debconf-2.0","debconf >= 1.5.19 or cdebconf","libpam-modules >= 1.0.1-6"],"version":"1.7.0-5"}
+{"arch":"x86_64","name":"libpam-systemd","requires":["cap:default-dbus-system-bus or cap:dbus-system-bus","libc6 >= 2.39","libcap2 >= 1:2.10","libpam-runtime","libpam0g >= 0.99.7.1","systemd = 257.13-1~deb13u1","systemd-sysv"],"version":"257.13-1~deb13u1"}
+{"arch":"x86_64","name":"libpam0g","requires":["debconf >= 0.5 or cap:debconf-2.0","libaudit1 >= 1:2.2.1","libc6 >= 2.34"],"version":"1.7.0-5"}
+{"arch":"x86_64","name":"libpango-1.0-0","requires":["fontconfig >= 2.15.0","libc6 >= 2.38","libfribidi0 >= 1.0.0","libglib2.0-0t64 >= 2.80.0","libharfbuzz0b >= 8.4.0","libthai0 >= 0.1.25"],"version":"1.56.3-1"}
+{"arch":"x86_64","name":"libpangocairo-1.0-0","requires":["libc6 >= 2.4","libcairo2 >= 1.18.0","libfontconfig1 >= 2.15.0","libglib2.0-0t64 >= 2.80.0","libharfbuzz0b >= 8.4.0","libpango-1.0-0 = 1.56.3-1","libpangoft2-1.0-0 = 1.56.3-1"],"version":"1.56.3-1"}
+{"arch":"x86_64","name":"libpangoft2-1.0-0","requires":["libc6 >= 2.38","libfontconfig1 >= 2.15.0","libfreetype6 >= 2.2.1","libglib2.0-0t64 >= 2.80.0","libharfbuzz0b >= 8.4.0","libpango-1.0-0 = 1.56.3-1"],"version":"1.56.3-1"}
+{"arch":"x86_64","name":"libpciaccess0","requires":["libc6 >= 2.38","zlib1g >= 1:1.1.4"],"version":"0.17-3+b3"}
+{"arch":"x86_64","name":"libpcre2-16-0","requires":["libc6 >= 2.34"],"version":"10.46-1~deb13u2"}
+{"arch":"x86_64","name":"libpcre2-8-0","requires":["libc6 >= 2.34"],"version":"10.46-1~deb13u2"}
+{"arch":"x86_64","name":"libpcre2-posix3","requires":["libc6 >= 2.4","libpcre2-8-0 >= 10.22"],"version":"10.46-1~deb13u2"}
+{"arch":"x86_64","conflicts":["cap:libcompress-zlib-perl < 2.212","cap:libdigest-md5-perl < 2.58.01","cap:libio-compress-base-perl < 2.212","cap:libio-compress-bzip2-perl < 2.212","cap:libio-compress-zlib-perl < 2.212","cap:libmime-base64-perl < 3.16.01","cap:libstorable-perl < 3.32","cap:libsys-syslog-perl < 0.36","cap:libthreads-perl < 2.40","cap:libthreads-shared-perl < 1.69","cap:libtime-hires-perl < 1.9777","cap:libtime-piece-perl < 1.3401.01","libcompress-raw-bzip2-perl < 2.212","libcompress-raw-zlib-perl < 2.212","libdigest-sha-perl < 6.04","libencode-perl < 3.21","libio-compress-perl < 2.212"],"name":"libperl5.40","requires":["libbz2-1.0","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libdb5.3t64","libgdbm-compat4t64 >= 1.18-3","libgdbm6t64 >= 1.21","perl-modules-5.40 >= 5.40.1-6+deb13u1","zlib1g >= 1:1.2.3.4"],"version":"5.40.1-6+deb13u1"}
+{"arch":"x86_64","name":"libpixman-1-0","requires":["libc6 >= 2.29"],"version":"0.44.0-3"}
+{"arch":"x86_64","conflicts":["cap:libpng16-16 < 1.6.48-1+deb13u5"],"name":"libpng16-16t64","requires":["libc6 >= 2.29","zlib1g >= 1:1.2.3.4"],"version":"1.6.48-1+deb13u5"}
+{"arch":"x86_64","name":"libpopt0","requires":["libc6 >= 2.38"],"version":"1.19+dfsg-2"}
+{"arch":"x86_64","name":"libpq5","requires":["libc6 >= 2.38","libgssapi-krb5-2 >= 1.17","libldap2 >= 2.6.2","libssl3t64 >= 3.0.0"],"version":"17.11-0+deb13u1"}
+{"arch":"x86_64","name":"libproc2-0","requires":["libc6 >= 2.38","libsystemd0"],"version":"2:4.0.4-9"}
+{"arch":"x86_64","name":"libprotobuf-c1","requires":["libc6 >= 2.14"],"version":"1.5.1-1"}
+{"arch":"x86_64","conflicts":["cap:libpsl5 < 0.21.2-1.1"],"name":"libpsl5t64","requires":["libc6 >= 2.33","libidn2-0 >= 0.16","libunistring5 >= 1.1"],"version":"0.21.2-1.1+b1"}
+{"arch":"x86_64","name":"libpython3.13","requires":["libc6 >= 2.38","libexpat1 >= 2.6.0","libpython3.13-stdlib = 3.13.5-2+deb13u5","zlib1g >= 1:1.2.0"],"version":"3.13.5-2+deb13u5"}
+{"arch":"x86_64","conflicts":["libpython3.13-stdlib < 3.13.1-3~"],"name":"libpython3.13-minimal","requires":["libc6 >= 2.14","libssl3t64 >= 3.4.0"],"version":"3.13.5-2+deb13u5"}
+{"arch":"x86_64","name":"libpython3.13-stdlib","requires":["libbz2-1.0","libc6 >= 2.38","libdb5.3t64","libffi8 >= 3.4","liblzma5 >= 5.1.1alpha+20120614","libncursesw6 >= 6.1","libpython3.13-minimal = 3.13.5-2+deb13u5","libreadline8t64 >= 7.0~beta","libsqlite3-0 >= 3.36.0","libtinfo6 >= 6","libuuid1 >= 2.20.1","media-types or cap:mime-support","netbase","tzdata"],"version":"3.13.5-2+deb13u5"}
+{"arch":"x86_64","conflicts":["cap:libqt6core6 < 6.8.2+dfsg-9+deb13u2"],"name":"libqt6core6t64","provides":["cap:qt6-base-private-abi = 6.8.2"],"requires":["libb2-1 >= 0.98.1","libc6 >= 2.35","libdouble-conversion3 >= 2.0.0","libgcc-s1 >= 3.3.1","libglib2.0-0t64 >= 2.26.0","libicu76 >= 76.1-1~","libpcre2-16-0 >= 10.22","libstdc++6 >= 14","libzstd1 >= 1.5.5","shared-mime-info","zlib1g >= 1:1.2.0"],"version":"6.8.2+dfsg-9+deb13u2"}
+{"arch":"x86_64","name":"libqt6dbus6","requires":["cap:qt6-base-private-abi = 6.8.2","libc6 >= 2.14","libdbus-1-3 >= 1.10","libqt6core6t64 >= 6.8.2","libstdc++6 >= 5"],"version":"6.8.2+dfsg-9+deb13u2"}
+{"arch":"x86_64","name":"libqt6gui6","requires":["cap:qt6-base-private-abi = 6.8.2","fontconfig","libc6 >= 2.38","libdrm2 >= 2.4.62","libegl1","libfontconfig1 >= 2.12.6","libfreetype6 >= 2.11.1","libgcc-s1 >= 3.0","libglib2.0-0t64 >= 2.26.0","libglx0","libharfbuzz0b >= 2.1.1","libice6 >= 1:1.0.0","libinput10 >= 1.19.1","libjpeg62-turbo >= 1.3.1","libmd4c0 >= 0.2.7","libmtdev1t64 >= 1.0.8","libopengl0","libpng16-16t64 >= 1.6.46","libqt6core6t64 >= 6.8.2","libqt6dbus6 >= 6.8.2","libsm6 >= 2:1.2.6","libstdc++6 >= 12","libts0t64 >= 1.15","libudev1 >= 183","libx11-6","libx11-xcb1","libxcb-cursor0 >= 0.0.99","libxcb-glx0","libxcb-icccm4 >= 0.4.2","libxcb-image0 >= 0.2.1","libxcb-keysyms1 >= 0.4.1","libxcb-randr0 >= 1.12","libxcb-render-util0","libxcb-render0","libxcb-shape0","libxcb-shm0 >= 1.10","libxcb-sync1","libxcb-xfixes0","libxcb-xinput0 >= 1.17.0","libxcb-xkb1","libxcb1 >= 1.8","libxkbcommon-x11-0 >= 0.5.0","libxkbcommon0 >= 0.5.0","zlib1g >= 1:1.1.4"],"version":"6.8.2+dfsg-9+deb13u2"}
+{"arch":"x86_64","name":"libqt6waylandclient6","requires":["cap:qt6-base-private-abi = 6.8.2","libc6 >= 2.14","libqt6core6t64 >= 6.8.2+dfsg~","libqt6gui6 >= 6.8.2+dfsg~","libstdc++6 >= 12","libwayland-client0 >= 1.20.0","libwayland-cursor0 >= 1.8.1","libxkbcommon0 >= 0.5.0"],"version":"6.8.2-4"}
+{"arch":"x86_64","name":"libqt6widgets6","requires":["cap:qt6-base-private-abi = 6.8.2","libc6 >= 2.35","libqt6core6t64 >= 6.8.2","libqt6gui6 >= 6.8.2","libstdc++6 >= 12"],"version":"6.8.2+dfsg-9+deb13u2"}
+{"arch":"x86_64","conflicts":["cap:libreadline8 < 8.2-6"],"name":"libreadline8t64","requires":["libc6 >= 2.38","libtinfo6 >= 6","readline-common"],"version":"8.2-6"}
+{"arch":"x86_64","name":"librsvg2-2","requires":["libc6 >= 2.38","libcairo-gobject2 >= 1.10.0","libcairo2 >= 1.15.8","libdav1d7 >= 0.1.0","libgcc-s1 >= 4.2","libgdk-pixbuf-2.0-0 >= 2.25.2","libglib2.0-0t64 >= 2.54.0","libpango-1.0-0 >= 1.48.11","libpangocairo-1.0-0 >= 1.48.11","libxml2 >= 2.9.0"],"version":"2.60.0+dfsg-1"}
+{"arch":"x86_64","name":"librsvg2-common","requires":["libc6 >= 2.34","libgcc-s1 >= 4.2","libgdk-pixbuf-2.0-0 >= 2.23.5-2","libglib2.0-0t64 >= 2.50.0","librsvg2-2 = 2.60.0+dfsg-1"],"version":"2.60.0+dfsg-1"}
+{"arch":"x86_64","name":"librtmp1","requires":["libc6 >= 2.34","libgmp10 >= 2:6.3.0+dfsg","libgnutls30t64 >= 3.8.1","libhogweed6t64","libnettle8t64","zlib1g >= 1:1.1.4"],"version":"2.4+20151223.gitfa8646d.1-2+b5"}
+{"arch":"x86_64","name":"libsasl2-2","requires":["libc6 >= 2.38","libsasl2-modules-db >= 2.1.28+dfsg1-9","libssl3t64 >= 3.0.0"],"version":"2.1.28+dfsg1-9"}
+{"arch":"x86_64","name":"libsasl2-modules-db","requires":["libc6 >= 2.14","libdb5.3t64"],"version":"2.1.28+dfsg1-9"}
+{"arch":"x86_64","name":"libseccomp2","requires":["libc6 >= 2.14"],"version":"2.6.0-2"}
+{"arch":"x86_64","name":"libsecret-1-0","requires":["libc6 >= 2.14","libgcrypt20 >= 1.11.0","libglib2.0-0t64 >= 2.83.0","libsecret-common"],"version":"0.21.7-1"}
+{"arch":"noarch","name":"libsecret-common","version":"0.21.7-1"}
+{"arch":"x86_64","name":"libselinux1","requires":["libc6 >= 2.38","libpcre2-8-0 >= 10.22"],"version":"3.8.1-1"}
+{"arch":"noarch","name":"libsemanage-common","version":"3.8.1-1"}
+{"arch":"x86_64","name":"libsemanage2","requires":["libaudit1 >= 1:2.2.1","libbz2-1.0","libc6 >= 2.38","libselinux1 >= 3.8.1","libsemanage-common >= 3.8.1-1","libsepol2 >= 3.8.1"],"version":"3.8.1-1"}
+{"arch":"noarch","name":"libsensors-config","version":"1:3.6.2-2"}
+{"arch":"x86_64","name":"libsensors5","requires":["libc6 >= 2.38","libsensors-config"],"version":"1:3.6.2-2"}
+{"arch":"x86_64","name":"libsepol2","requires":["libc6 >= 2.38"],"version":"3.8.1-1"}
+{"arch":"x86_64","name":"libsharpyuv0","requires":["libc6 >= 2.29"],"version":"1.5.0-0.1"}
+{"arch":"x86_64","name":"libsigsegv2","requires":["libc6 >= 2.4"],"version":"2.14-1+b2"}
+{"arch":"x86_64","name":"libslang2","requires":["libc6 >= 2.38"],"version":"2.3.3-5+b2"}
+{"arch":"x86_64","name":"libsm6","requires":["libc6 >= 2.14","libice6 >= 1:1.0.0","libuuid1 >= 2.16"],"version":"2:1.2.6-1"}
+{"arch":"x86_64","name":"libsmartcols1","requires":["libc6 >= 2.38"],"version":"2.41.5-0+deb13u1"}
+{"arch":"x86_64","name":"libsodium23","requires":["libc6 >= 2.34"],"version":"1.0.18-1+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:libspf2-2 < 1.2.10-8.3"],"name":"libspf2-2t64","requires":["libc6 >= 2.34"],"version":"1.2.10-8.3"}
+{"arch":"x86_64","name":"libsqlite3-0","requires":["libc6 >= 2.38"],"version":"3.46.1-7+deb13u2"}
+{"arch":"x86_64","conflicts":["cap:libssh2-1 < 1.11.1-1+deb13u2"],"name":"libssh2-1t64","requires":["libc6 >= 2.25","libssl3t64 >= 3.0.0","zlib1g >= 1:1.1.4"],"version":"1.11.1-1+deb13u2"}
+{"arch":"x86_64","conflicts":["cap:libssl3 < 3.5.7-1~deb13u2","openssh-client < 1:9.4p1","openssh-server < 1:9.4p1"],"name":"libssl3t64","requires":["libc6 >= 2.38","libzstd1 >= 1.5.5","openssl-provider-legacy","zlib1g >= 1:1.1.4"],"version":"3.5.7-1~deb13u2"}
+{"arch":"x86_64","name":"libstdc++6","requires":["gcc-14-base = 14.2.0-19","libc6 >= 2.38","libgcc-s1 >= 4.3"],"version":"14.2.0-19"}
+{"arch":"x86_64","name":"libstemmer0d","requires":["libc6 >= 2.4"],"version":"2.2.0-4+b2"}
+{"arch":"x86_64","name":"libsubid5","requires":["libacl1 >= 2.2.23","libattr1 >= 1:2.4.44","libaudit1 >= 1:2.2.1","libbsd0 >= 0.11.0","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","libsemanage2 >= 2.0.32"],"version":"1:4.17.4-2"}
+{"arch":"x86_64","name":"libsystemd-shared","requires":["libacl1 >= 2.2.23","libaudit1 >= 1:2.2.1","libblkid1 >= 2.30.2","libc6 >= 2.39","libcap2 >= 1:2.10","libcrypt1 >= 1:4.4.0","libmount1 >= 2.30","libpam0g >= 0.99.7.1","libseccomp2 >= 2.4.1","libselinux1 >= 3.1~","libssl3t64 >= 3.4.0"],"version":"257.13-1~deb13u1"}
+{"arch":"x86_64","name":"libsystemd0","requires":["libc6 >= 2.39","libcap2 >= 1:2.10"],"version":"257.13-1~deb13u1"}
+{"arch":"x86_64","name":"libtasn1-6","requires":["libc6 >= 2.38"],"version":"4.20.0-2+deb13u1"}
+{"arch":"x86_64","name":"libtext-charwidth-perl","requires":["cap:perlapi-5.40.0","libc6 >= 2.4","perl-base >= 5.40.0-6"],"version":"0.04-11+b4"}
+{"arch":"noarch","name":"libtext-wrapi18n-perl","requires":["libtext-charwidth-perl"],"version":"0.06-10"}
+{"arch":"x86_64","name":"libtextwrap1","requires":["libc6 >= 2.4"],"version":"0.1-17+b1"}
+{"arch":"noarch","conflicts":["libthai0 < 0.1.10"],"name":"libthai-data","version":"0.1.29-2"}
+{"arch":"x86_64","name":"libthai0","requires":["libc6 >= 2.14","libdatrie1 >= 0.2.0","libthai-data >= 0.1.10"],"version":"0.1.29-2+b1"}
+{"arch":"x86_64","name":"libtiff6","requires":["libc6 >= 2.33","libdeflate0 >= 1.0","libjbig0 >= 2.0","libjpeg62-turbo >= 1.3.1","liblerc4 >= 3.0","liblzma5 >= 5.1.1alpha+20120614","libwebp7 >= 1.5.0","libzstd1 >= 1.5.5","zlib1g >= 1:1.1.4"],"version":"4.7.0-3+deb13u3"}
+{"arch":"x86_64","name":"libtinfo6","requires":["libc6 >= 2.34"],"version":"6.5+20250216-2"}
+{"arch":"noarch","conflicts":["libtirpc3t64 < 1.1.4-0.1~"],"name":"libtirpc-common","version":"1.3.6+ds-1"}
+{"arch":"x86_64","conflicts":["cap:libtirpc3 < 1.3.6+ds-1"],"name":"libtirpc3t64","requires":["libc6 >= 2.38","libgssapi-krb5-2 >= 1.17","libtirpc-common >= 1.3.6+ds-1"],"version":"1.3.6+ds-1"}
+{"arch":"x86_64","name":"libtlsrpt0","requires":["libc6 >= 2.4"],"version":"0.5.0rc1-2"}
+{"arch":"x86_64","conflicts":["cap:libts0 < 1.22-1.1"],"name":"libts0t64","requires":["libc6 >= 2.34"],"version":"1.22-1.1+b1"}
+{"arch":"x86_64","name":"libudev1","requires":["libc6 >= 2.38","libcap2 >= 1:2.10"],"version":"257.13-1~deb13u1"}
+{"arch":"x86_64","name":"libunbound8","requires":["libc6 >= 2.38","libevent-2.1-7t64 >= 2.1.8-stable","libssl3t64 >= 3.4.0"],"version":"1.22.0-2+deb13u3"}
+{"arch":"x86_64","name":"libunistring5","requires":["libc6 >= 2.34"],"version":"1.3-2"}
+{"arch":"x86_64","name":"libunwind8","requires":["libc6 >= 2.34","liblzma5 >= 5.1.1alpha+20110809"],"version":"1.8.1-0.1"}
+{"arch":"x86_64","conflicts":["cap:liburcu8 < 0.15.2-2"],"name":"liburcu8t64","requires":["libc6 >= 2.38"],"version":"0.15.2-2"}
+{"arch":"x86_64","name":"liburing2","requires":["libc6 >= 2.4"],"version":"2.9-1"}
+{"arch":"x86_64","conflicts":["cap:libuuid1t64 < 2.41.5-0+deb13u1"],"name":"libuuid1","requires":["libc6 >= 2.38"],"version":"2.41.5-0+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:libuv1 < 1.48.0-1.1"],"name":"libuv1t64","requires":["libc6 >= 2.38"],"version":"1.50.0-2"}
+{"arch":"x86_64","name":"libvulkan1","requires":["libc6 >= 2.38"],"version":"1.4.309.0-1"}
+{"arch":"noarch","name":"libwacom-common","version":"2.14.0-1"}
+{"arch":"x86_64","name":"libwacom9","requires":["libc6 >= 2.38","libevdev2 >= 1.6.901","libglib2.0-0t64 >= 2.68.0","libgudev-1.0-0 >= 146","libwacom-common"],"version":"2.14.0-1"}
+{"arch":"x86_64","name":"libwayland-client0","requires":["libc6 >= 2.38","libffi8 >= 3.4"],"version":"1.23.1-3"}
+{"arch":"x86_64","name":"libwayland-cursor0","requires":["libc6 >= 2.28","libwayland-client0 >= 1.20.0"],"version":"1.23.1-3"}
+{"arch":"x86_64","name":"libwayland-egl1","requires":["libc6 >= 2.2.5"],"version":"1.23.1-3"}
+{"arch":"x86_64","name":"libwayland-server0","requires":["libc6 >= 2.38","libffi8 >= 3.4"],"version":"1.23.1-3"}
+{"arch":"x86_64","name":"libwebp7","requires":["libc6 >= 2.34","libsharpyuv0 >= 1.5.0"],"version":"1.5.0-0.1"}
+{"arch":"x86_64","name":"libwrap0","requires":["libc6 >= 2.33"],"version":"7.6.q-36"}
+{"arch":"x86_64","name":"libwtmpdb0","requires":["libc6 >= 2.38","libsqlite3-0 >= 3.5.9"],"version":"0.73.0-3+deb13u1"}
+{"arch":"x86_64","conflicts":["libx11-xcb1 < 2:1.7.0-2"],"name":"libx11-6","requires":["libc6 >= 2.38","libx11-data","libxcb1 >= 1.11.1"],"version":"2:1.8.12-1"}
+{"arch":"noarch","name":"libx11-data","version":"2:1.8.12-1"}
+{"arch":"x86_64","name":"libx11-xcb1","requires":["libx11-6 = 2:1.8.12-1"],"version":"2:1.8.12-1"}
+{"arch":"x86_64","name":"libxau6","requires":["libc6 >= 2.33"],"version":"1:1.0.11-1"}
+{"arch":"x86_64","name":"libxcb-cursor0","requires":["libc6 >= 2.38","libxcb-image0 >= 0.2.1","libxcb-render-util0","libxcb-render0","libxcb1"],"version":"0.1.5-1"}
+{"arch":"x86_64","name":"libxcb-dri3-0","requires":["libc6 >= 2.4","libxcb1 >= 1.12"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-glx0","requires":["libc6 >= 2.4","libxcb1"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-icccm4","requires":["libc6 >= 2.2.5","libxcb1"],"version":"0.4.2-1"}
+{"arch":"x86_64","name":"libxcb-image0","requires":["libc6 >= 2.14","libxcb-shm0","libxcb-util1 >= 0.4.0","libxcb1"],"version":"0.4.0-2+b2"}
+{"arch":"x86_64","name":"libxcb-keysyms1","requires":["libc6 >= 2.2.5","libxcb1"],"version":"0.4.1-1"}
+{"arch":"x86_64","name":"libxcb-present0","requires":["libc6 >= 2.4","libxcb1"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-randr0","requires":["libc6 >= 2.4","libxcb1 >= 1.9.2"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-render-util0","requires":["libc6 >= 2.4","libxcb-render0","libxcb1"],"version":"0.3.10-1"}
+{"arch":"x86_64","name":"libxcb-render0","requires":["libc6 >= 2.14","libxcb1 >= 1.8"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-res0","requires":["libc6 >= 2.4","libxcb1"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-shape0","requires":["libc6 >= 2.4","libxcb1"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-shm0","requires":["libc6 >= 2.4","libxcb1 >= 1.12"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-sync1","requires":["libc6 >= 2.14","libxcb1"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-util1","requires":["libc6 >= 2.8","libxcb1"],"version":"0.4.1-1"}
+{"arch":"x86_64","name":"libxcb-xfixes0","requires":["libc6 >= 2.4","libxcb1"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-xinput0","requires":["libc6 >= 2.14","libxcb1 >= 1.8"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb-xkb1","requires":["libc6 >= 2.14","libxcb1"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcb1","requires":["libc6 >= 2.38","libxau6 >= 1:1.0.9","libxdmcp6"],"version":"1.17.0-2+b1"}
+{"arch":"x86_64","name":"libxcomposite1","requires":["libc6 >= 2.4","libx11-6 >= 2:1.4.99.1"],"version":"1:0.4.6-1"}
+{"arch":"x86_64","name":"libxcursor1","requires":["libc6 >= 2.38","libx11-6 >= 2:1.4.99.1","libxfixes3","libxrender1"],"version":"1:1.2.3-1"}
+{"arch":"x86_64","name":"libxdamage1","requires":["libc6 >= 2.4","libx11-6 >= 2:1.4.99.1"],"version":"1:1.1.6-1+b2"}
+{"arch":"x86_64","name":"libxdmcp6","requires":["libc6 >= 2.36"],"version":"1:1.1.5-1"}
+{"arch":"x86_64","name":"libxext6","requires":["libc6 >= 2.14","libx11-6 >= 2:1.6.0"],"version":"2:1.3.4-1+b3"}
+{"arch":"noarch","name":"libxfce4util-common","version":"4.20.1-1"}
+{"arch":"x86_64","name":"libxfce4util7","requires":["libc6 >= 2.38","libglib2.0-0t64 >= 2.70.0","libxfce4util-common"],"version":"4.20.1-1"}
+{"arch":"x86_64","name":"libxfconf-0-3","requires":["libc6 >= 2.14","libglib2.0-0t64 >= 2.56.0","xfconf"],"version":"4.20.0-1"}
+{"arch":"x86_64","name":"libxfixes3","requires":["libc6 >= 2.14","libx11-6 >= 2:1.6.0"],"version":"1:6.0.0-2+b4"}
+{"arch":"x86_64","name":"libxft2","requires":["libc6 >= 2.14","libfontconfig1 >= 2.12.6","libfreetype6 >= 2.3.5","libx11-6","libxrender1"],"version":"2.3.6-1+b4"}
+{"arch":"x86_64","name":"libxi6","requires":["libc6 >= 2.14","libx11-6 >= 2:1.6.0","libxext6"],"version":"2:1.8.2-1"}
+{"arch":"x86_64","name":"libxinerama1","requires":["libc6 >= 2.4","libx11-6 >= 2:1.6.0","libxext6"],"version":"2:1.1.4-3+b4"}
+{"arch":"x86_64","name":"libxkbcommon-x11-0","requires":["libc6 >= 2.17","libxcb-xkb1","libxcb1 >= 1.6","libxkbcommon0 = 1.7.0-2"],"version":"1.7.0-2"}
+{"arch":"x86_64","name":"libxkbcommon0","requires":["libc6 >= 2.38","xkb-data"],"version":"1.7.0-2"}
+{"arch":"x86_64","name":"libxml2","requires":["libc6 >= 2.38","liblzma5 >= 5.1.1alpha+20120614","zlib1g >= 1:1.2.3.4"],"version":"2.12.7+dfsg+really2.9.14-2.1+deb13u3"}
+{"arch":"x86_64","name":"libxrandr2","requires":["libc6 >= 2.14","libx11-6 >= 2:1.6.0","libxext6","libxrender1"],"version":"2:1.5.4-1+b3"}
+{"arch":"x86_64","name":"libxrender1","requires":["libc6 >= 2.14","libx11-6 >= 2:1.6.0"],"version":"1:0.9.12-1"}
+{"arch":"x86_64","name":"libxshmfence1","requires":["libc6 >= 2.38"],"version":"1.3.3-1"}
+{"arch":"x86_64","name":"libxslt1.1","requires":["libc6 >= 2.38","libgcrypt20 >= 1.11.0","libxml2 >= 2.9.0"],"version":"1.1.35-1.2+deb13u3"}
+{"arch":"x86_64","name":"libxtables12","requires":["libc6 >= 2.34"],"version":"1.8.11-2"}
+{"arch":"x86_64","name":"libxxf86vm1","requires":["libc6 >= 2.4","libx11-6 >= 2:1.6.0","libxext6"],"version":"1:1.1.4-1+b4"}
+{"arch":"x86_64","name":"libxxhash0","requires":["libc6 >= 2.14"],"version":"0.8.3-2"}
+{"arch":"x86_64","name":"libyajl2","requires":["libc6 >= 2.14"],"version":"2.1.0-5+b2"}
+{"arch":"x86_64","name":"libz3-4","requires":["libc6 >= 2.38","libgcc-s1 >= 3.4","libstdc++6 >= 14"],"version":"4.13.3-1"}
+{"arch":"x86_64","name":"libzstd1","requires":["libc6 >= 2.34"],"version":"1.5.7+dfsg-1"}
+{"arch":"noarch","name":"locales","requires":["debconf >= 0.5 or cap:debconf-2.0","libc-bin > 2.41","libc-l10n > 2.41"],"version":"2.41-12+deb13u4"}
+{"arch":"x86_64","name":"locales-all","requires":["libc-l10n > 2.41"],"version":"2.41-12+deb13u4"}
+{"arch":"x86_64","name":"lockfile-progs","requires":["libc6 >= 2.38","liblockfile1 >= 1.0"],"version":"0.2.0"}
+{"arch":"noarch","name":"login.defs","version":"1:4.17.4-2"}
+{"arch":"x86_64","name":"logrotate","requires":["cron or anacron or cap:cron-daemon or systemd-sysv","libacl1 >= 2.2.23","libc6 >= 2.38","libpopt0 >= 1.14","libselinux1 >= 3.1~"],"version":"3.22.0-1"}
+{"arch":"noarch","name":"lsb-base","requires":["sysvinit-utils >= 3.05-4~"],"version":"11.6"}
+{"arch":"x86_64","name":"lsof","requires":["libc6 >= 2.34","liblsof0 = 4.99.4+dfsg-2","libselinux1 >= 3.1~","libtirpc3t64 >= 1.0.2"],"version":"4.99.4+dfsg-2"}
+{"arch":"x86_64","name":"m4","requires":["libc6 >= 2.38"],"version":"1.4.19-8"}
+{"arch":"x86_64","conflicts":["make-guile"],"name":"make","requires":["libc6 >= 2.38"],"version":"4.4.1-2"}
+{"arch":"x86_64","conflicts":["make"],"name":"make-guile","provides":["make = 4.4.1-2"],"requires":["guile-3.0-libs","libc6 >= 2.38"],"version":"4.4.1-2"}
+{"arch":"x86_64","conflicts":["cap:virtual-mysql-client","mariadb-client-core < 1:11.8.6-0+deb13u1","mariadb-server < 1:11.8.6-0+deb13u1"],"name":"mariadb-client","requires":["debianutils >= 1.6","libc6 >= 2.38","libconfig-inifiles-perl","libgcc-s1 >= 3.0","libpcre2-posix3 >= 10.34","libssl3t64 >= 3.0.0","libstdc++6 >= 14","mariadb-client-core >= 1:11.8.6-0+deb13u1","perl","zlib1g >= 1:1.2.0"],"version":"1:11.8.6-0+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:virtual-mysql-client-core","mariadb-server-core < 1:11.8.6-0+deb13u1"],"name":"mariadb-client-core","requires":["libc6 >= 2.38","libedit2 >= 2.11-20080614-0","libgcc-s1 >= 3.0","libmariadb3 >= 10.5.4","libncurses6 >= 6","libssl3t64 >= 3.0.0","libstdc++6 >= 4.1.1","libtinfo6 >= 6","mariadb-common >= 1:11.8.6-0+deb13u1","zlib1g >= 1:1.1.4"],"version":"1:11.8.6-0+deb13u1"}
+{"arch":"noarch","name":"mariadb-common","requires":["mysql-common >= 5.6.25"],"version":"1:11.8.6-0+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:virtual-mysql-server"],"name":"mariadb-server","requires":["adduser >= 3.40","debconf","debconf >= 0.5 or cap:debconf-2.0","galera-4 >= 26.4","gawk","init-system-helpers >= 1.54~","iproute2","libc6 >= 2.38","libdbi-perl","libgcc-s1 >= 3.0","libpam0g >= 0.99.7.1","libssl3t64 >= 3.0.0","libstdc++6 >= 14","lsof","mariadb-client >= 1:11.8.6-0+deb13u1","mariadb-common >= 1:11.8.6-0+deb13u1","mariadb-server-core >= 1:11.8.6-0+deb13u1","passwd","perl >= 5.6","procps","psmisc","rsync","socat","zlib1g >= 1:1.1.4"],"version":"1:11.8.6-0+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:virtual-mysql-server-core"],"name":"mariadb-server-core","requires":["libaio1t64 >= 0.3.93","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libgcc-s1 >= 3.0","libnuma1 >= 2.0.11","libpcre2-8-0 >= 10.22","libssl3t64 >= 3.0.0","libstdc++6 >= 14","libsystemd0 >= 227","liburing2 >= 2.3","mariadb-common >= 1:11.8.6-0+deb13u1","zlib1g >= 1:1.2.0"],"version":"1:11.8.6-0+deb13u1"}
+{"arch":"x86_64","name":"mawk","provides":["cap:awk"],"requires":["libc6 >= 2.38"],"version":"1.3.4.20250131-1"}
+{"arch":"noarch","name":"media-types","version":"13.0.0"}
+{"arch":"x86_64","name":"mesa-libgallium","requires":["libc6 >= 2.38","libdrm-amdgpu1 >= 2.4.121","libdrm-intel1 >= 2.4.121","libdrm2 >= 2.4.121","libelf1t64 >= 0.142","libexpat1 >= 2.0.1","libgcc-s1 >= 3.4","libllvm19 >= 1:19.1.0","libsensors5 >= 1:3.5.0","libstdc++6 >= 11","libx11-xcb1","libxcb-dri3-0 >= 1.13","libxcb-present0","libxcb-randr0","libxcb-sync1","libxcb-xfixes0","libxcb1 >= 1.9.2","libxshmfence1","libzstd1 >= 1.5.5","zlib1g >= 1:1.1.4"],"version":"25.0.7-2+deb13u1"}
+{"arch":"x86_64","conflicts":["mew-bin"],"name":"mew-beta-bin","provides":["cap:pinentry"],"requires":["libc6 >= 2.34","zlib1g >= 1:1.1.4"],"version":"7.0.50~6.8+0.20221129-4"}
+{"arch":"x86_64","conflicts":["mew-beta-bin"],"name":"mew-bin","provides":["cap:pinentry"],"requires":["libc6 >= 2.34","zlib1g >= 1:1.1.4"],"version":"1:6.8-17"}
+{"arch":"x86_64","name":"mount","requires":["libblkid1 = 2.41.5-0+deb13u1","libc6 >= 2.38","libmount1 = 2.41.5-0+deb13u1","libselinux1 >= 3.1~","libsmartcols1 = 2.41.5-0+deb13u1"],"version":"2.41.5-0+deb13u1"}
+{"arch":"x86_64","name":"msmtp","requires":["adduser","debconf >= 0.5 or cap:debconf-2.0","libc6 >= 2.38","libgnutls30t64 >= 3.8.1","libgsasl18 >= 1.1","libidn2-0 >= 2.0.0","libsecret-1-0 >= 0.7","ucf"],"version":"1.8.28-3"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"msmtp-mta","provides":["cap:mail-transport-agent"],"requires":["adduser","init-system-helpers >= 1.54~","libc6 >= 2.38","libsecret-1-0 >= 0.7","msmtp = 1.8.28-3"],"version":"1.8.28-3"}
+{"arch":"noarch","conflicts":["cap:mysql-common-5.6","mariadb-common < 10.0.20-3~"],"name":"mysql-common","version":"5.8+1.1.1"}
+{"arch":"x86_64","name":"netavark","provides":["cap:container-network-stack = 2"],"requires":["libc6 >= 2.39","libgcc-s1 >= 4.2"],"version":"1.14.0-2"}
+{"arch":"noarch","name":"netbase","version":"6.5"}
+{"arch":"x86_64","name":"nftables","requires":["libc6 >= 2.34","libedit2 >= 3.1-20130611-0","libnftables1 = 1.1.3-1"],"version":"1.1.3-1"}
+{"arch":"x86_64","name":"nginx","requires":["iproute2","libc6 >= 2.34","libcrypt1 >= 1:4.1.0","libpcre2-8-0 >= 10.22","libssl3t64 >= 3.0.0","nginx-common = 1.26.3-3+deb13u7","zlib1g >= 1:1.1.4"],"version":"1.26.3-3+deb13u7"}
+{"arch":"noarch","conflicts":["nginx < 1.22.1-8"],"name":"nginx-common","requires":["debconf >= 0.5 or cap:debconf-2.0"],"version":"1.26.3-3+deb13u7"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"nullmailer","provides":["cap:mail-transport-agent"],"requires":["debconf >= 0.5 or cap:debconf-2.0","libc6 >= 2.38","libgnutls30t64 >= 3.8.1","libstdc++6 >= 5"],"version":"1:2.2+10~g7ed88a0-6.1"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent","sendmail-base"],"name":"opensmtpd","provides":["cap:mail-transport-agent"],"requires":["adduser","debconf >= 0.5 or cap:debconf-2.0","ed","init-system-helpers >= 1.54~","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libdb5.3t64","libevent-2.1-7t64 >= 2.1.8-stable","libpam0g >= 0.99.7.1","libssl3t64 >= 3.0.0","zlib1g >= 1:1.1.4"],"version":"7.6.0p1-1"}
+{"arch":"x86_64","name":"openssh-client","requires":["adduser","init-system-helpers >= 1.66~","libc6 >= 2.38","libedit2 >= 2.11-20080614-0","libfido2-1 >= 1.8.0","libgssapi-krb5-2 >= 1.17","libselinux1 >= 3.1~","libssl3t64 >= 3.0.0","passwd","zlib1g >= 1:1.1.4"],"version":"1:10.0p1-7+deb13u4"}
+{"arch":"x86_64","name":"openssh-server","requires":["debconf >= 0.5 or cap:debconf-2.0","init-system-helpers >= 1.54~","libaudit1 >= 1:2.2.1","libc6 >= 2.38","libcom-err2 >= 1.43.9","libcrypt1 >= 1:4.1.0","libgssapi-krb5-2 >= 1.17","libkrb5-3 >= 1.13~alpha1+dfsg","libpam-modules","libpam-runtime","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","libssl3t64 >= 3.0.0","libwrap0 >= 7.6-4~","libwtmpdb0 >= 0.13.0","lsb-base","openssh-client = 1:10.0p1-7+deb13u4","openssh-sftp-server","procps","runit-helper >= 2.14.0~","systemd or systemd-standalone-sysusers or cap:systemd-sysusers","ucf","zlib1g >= 1:1.1.4"],"version":"1:10.0p1-7+deb13u4"}
+{"arch":"x86_64","conflicts":["openssh-server < 1:6.5p1-5"],"name":"openssh-sftp-server","requires":["libc6 >= 2.38","openssh-client = 1:10.0p1-7+deb13u4"],"version":"1:10.0p1-7+deb13u4"}
+{"arch":"x86_64","name":"openssl","requires":["libc6 >= 2.34","libssl3t64 >= 3.5.0"],"version":"3.5.7-1~deb13u2"}
+{"arch":"x86_64","conflicts":["cap:libssl3 < 3.3.1-5","libssl3t64 < 3.3.1-5"],"name":"openssl-provider-legacy","requires":["libc6 >= 2.14","libssl3t64 >= 3.0.3"],"version":"3.5.7-1~deb13u2"}
+{"arch":"noarch","conflicts":["cap:systemd-sysusers"],"name":"opensysusers","provides":["cap:systemd-sysusers"],"requires":["passwd"],"version":"0.7.3-5"}
+{"arch":"x86_64","name":"original-awk","provides":["cap:awk"],"requires":["libc6 >= 2.34"],"version":"2025-01-16-1"}
+{"arch":"x86_64","name":"passwd","requires":["base-passwd >= 3.6.4","libacl1 >= 2.2.23","libattr1 >= 1:2.4.44","libaudit1 >= 1:2.2.1","libbsd0 >= 0.11.0","libc6 >= 2.38","libcrypt1 >= 1:4.1.0","libpam-modules","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","libsemanage2 >= 2.0.32","login.defs"],"version":"1:4.17.4-2"}
+{"arch":"x86_64","conflicts":["libjson-pp-perl < 2.27200-2"],"name":"perl","requires":["libperl5.40 = 5.40.1-6+deb13u1","perl-base = 5.40.1-6+deb13u1","perl-modules-5.40 >= 5.40.1-6+deb13u1"],"version":"5.40.1-6+deb13u1"}
+{"arch":"x86_64","conflicts":["cap:libfile-path-perl < 2.18","cap:libfile-spec-perl < 3.9100","cap:libfile-temp-perl < 0.2311","cap:libxsloader-perl < 0.32","cap:perl-modules < 5.40.1~","debconf < 1.5.61","libio-socket-ip-perl < 0.42","libscalar-list-utils-perl < 1:1.63","libsocket-perl < 2.038","perl < 5.40.1~"],"name":"perl-base","provides":["cap:perlapi-5.40.0","cap:perlapi-5.40.1"],"requires":["libc6 >= 2.38","libcrypt1 >= 1:4.1.0"],"version":"5.40.1-6+deb13u1"}
+{"arch":"noarch","conflicts":["cap:libansicolor-perl < 5.01","cap:libarchive-tar-perl < 3.02.001","cap:libattribute-handlers-perl < 1.03","cap:libautodie-perl < 2.37","cap:libcpan-meta-perl < 2.150010","cap:libdigest-perl < 1.20","cap:libextutils-cbuilder-perl < 0.280240","cap:libextutils-command-perl < 7.70","cap:libextutils-install-perl < 2.22","cap:libextutils-parsexs-perl < 3.510000","cap:libfile-spec-perl < 3.9100","cap:libi18n-langtags-perl < 0.45","cap:libio-zlib-perl < 1.15","cap:liblocale-maketext-perl < 1.33","cap:liblocale-maketext-simple-perl < 0.21.01","cap:libmath-complex-perl < 1.6200","cap:libmodule-load-perl < 0.36","cap:libnet-perl < 1:3.15","cap:libnet-ping-perl < 2.76","cap:libparams-check-perl < 0.38","cap:libparent-perl < 0.241","cap:libparse-cpan-meta-perl < 2.150010","cap:libperl-ostype-perl < 1.010","cap:libpod-escapes-perl < 1.07","cap:libtest-tester-perl < 1.302199","cap:libtest-use-ok-perl < 1.302199","cap:libtext-balanced-perl < 2.06","cap:libthread-queue-perl < 3.14","cap:libtime-local-perl < 1.3500","cap:perl-modules < 5.22.0~","cap:podlators-perl < 5.01.02","libcpan-meta-requirements-perl < 2.143","libcpan-meta-yaml-perl < 0.018","libexperimental-perl < 0.032","libhttp-tiny-perl < 0.088","libjson-pp-perl < 4.16000","libmath-bigint-perl < 2.003002","libmodule-corelist-perl < 5.20250118.40","libmodule-load-conditional-perl < 0.74","libmodule-metadata-perl < 1.000038","libpod-simple-perl < 3.45","libterm-table-perl < 0.018","libtest-harness-perl < 3.48","libtest-simple-perl < 1.302199","libunicode-collate-perl < 1.31","libversion-perl < 1:0.9930","perl < 5.40.1~"],"name":"perl-modules-5.40","requires":["perl-base >= 5.40.1-1"],"version":"5.40.1-6+deb13u1"}
+{"arch":"x86_64","name":"pinentry-curses","provides":["cap:pinentry"],"requires":["libassuan9 >= 2.0.1","libc6 >= 2.38","libgpg-error0 >= 1.14","libncursesw6 >= 6","libtinfo6 >= 6"],"version":"1.3.1-2"}
+{"arch":"x86_64","name":"pinentry-fltk","provides":["cap:pinentry"],"requires":["libassuan9 >= 2.0.1","libc6 >= 2.38","libfltk1.3t64 >= 1.3.4","libgcc-s1 >= 3.0","libgpg-error0 >= 1.14","libncursesw6 >= 6","libstdc++6 >= 5.2","libtinfo6 >= 6"],"version":"1.3.1-2"}
+{"arch":"x86_64","name":"pinentry-gnome3","provides":["cap:pinentry"],"requires":["gcr","libassuan9 >= 2.0.1","libc6 >= 2.38","libgcr-base-3-1 >= 3.8.0","libglib2.0-0t64 >= 2.26.0","libgpg-error0 >= 1.14","libncursesw6 >= 6","libsecret-1-0 >= 0.7","libtinfo6 >= 6"],"version":"1.3.1-2"}
+{"arch":"x86_64","name":"pinentry-gtk2","provides":["cap:pinentry"],"requires":["libassuan9 >= 2.0.1","libc6 >= 2.38","libglib2.0-0t64 >= 2.12.0","libgpg-error0 >= 1.14","libgtk2.0-0t64 >= 2.18.0","libncursesw6 >= 6","libsecret-1-0 >= 0.7","libtinfo6 >= 6"],"version":"1.3.1-2"}
+{"arch":"x86_64","name":"pinentry-qt","provides":["cap:pinentry"],"requires":["libassuan9 >= 2.0.1","libc6 >= 2.38","libgcc-s1 >= 3.0","libgpg-error0 >= 1.14","libkf6guiaddons6 >= 6.0.0","libkf6windowsystem6 >= 6.0.0","libncursesw6 >= 6","libqt6core6t64 >= 6.7.2","libqt6gui6 >= 6.4.0","libqt6widgets6 >= 6.1.2","libstdc++6 >= 5","libtinfo6 >= 6"],"version":"1.3.1-2"}
+{"arch":"x86_64","name":"pinentry-tty","provides":["cap:pinentry"],"requires":["libassuan9 >= 2.0.1","libc6 >= 2.38","libgpg-error0 >= 1.14"],"version":"1.3.1-2"}
+{"arch":"x86_64","name":"podman","requires":["conmon","crun or runc","golang-github-containers-common","init-system-helpers >= 1.52","libc6 >= 2.38","libgpgme11t64 >= 1.23.2","libseccomp2 >= 2.5.0","libsqlite3-0 >= 3.36.0","libsubid5 >= 1:4.16.0","netavark"],"version":"5.4.2+ds1-2+b2"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"postfix","provides":["cap:mail-transport-agent"],"requires":["adduser","debconf >= 0.5 or cap:debconf-2.0","init-system-helpers >= 1.54~","libc6 >= 2.34","libdb5.3t64","libicu76 >= 76.1-1~","libnsl2 >= 1.0","libsasl2-2 >= 2.1.28+dfsg1","libssl3t64 >= 3.2.0","libtlsrpt0 >= 0.5.0rc1","netbase"],"version":"3.10.13-0+deb13u1"}
+{"arch":"x86_64","name":"postgresql-17","requires":["debconf >= 0.5 or cap:debconf-2.0","libc6 >= 2.38","libgcc-s1 >= 3.0","libgssapi-krb5-2 >= 1.14+dfsg","libicu76 >= 76.1-1~","libldap2 >= 2.6.2","libllvm19 >= 1:19.1.0","liblz4-1 >= 0.0~r130","libpam0g >= 0.99.7.1","libpq5 >= 17~~","libselinux1 >= 3.1~","libssl3t64 >= 3.4.0","libstdc++6 >= 5.2","libsystemd0","libuuid1 >= 2.16","libxml2 >= 2.7.4","libxslt1.1 >= 1.1.25","libzstd1 >= 1.5.5","locales or locales-all","postgresql-client-17","postgresql-common >= 252~","ssl-cert","tzdata","zlib1g >= 1:1.1.4"],"version":"17.11-0+deb13u1"}
+{"arch":"x86_64","name":"postgresql-client-17","requires":["libc6 >= 2.38","liblz4-1 >= 0.0~r127","libpq5 >= 17.11","libreadline8t64 >= 6.0","libssl3t64 >= 3.0.0","libzstd1 >= 1.5.5","postgresql-client-common >= 182~","sensible-utils","zlib1g >= 1:1.1.4"],"version":"17.11-0+deb13u1"}
+{"arch":"noarch","conflicts":["postgresql-common < 269"],"name":"postgresql-client-common","requires":["netbase","perl"],"version":"278"}
+{"arch":"noarch","name":"postgresql-common","requires":["adduser","debconf >= 0.5.00 or cap:debconf-2.0","init-system-helpers >= 1.54~","libjson-perl","perl","postgresql-client-common = 278","postgresql-common-dev = 278","ssl-cert >= 1.0.11","sysvinit-utils >= 3.05-4~ or lsb-base","ucf"],"version":"278"}
+{"arch":"noarch","conflicts":["postgresql-client-common < 269","postgresql-common < 269"],"name":"postgresql-common-dev","requires":["libipc-run-perl"],"version":"278"}
+{"arch":"x86_64","name":"procps","requires":["init-system-helpers >= 1.29~","libc6 >= 2.38","libncursesw6 >= 6","libproc2-0 >= 2:4.0.4","libsystemd0 >= 254","libtinfo6 >= 6"],"version":"2:4.0.4-9"}
+{"arch":"x86_64","name":"psmisc","requires":["libc6 >= 2.38","libtinfo6 >= 6"],"version":"23.7-2"}
+{"arch":"noarch","name":"readline-common","version":"8.2-6"}
+{"arch":"x86_64","name":"redis-server","requires":["init-system-helpers >= 1.54~","redis-tools = 5:8.0.2-3+deb13u2"],"version":"5:8.0.2-3+deb13u2"}
+{"arch":"x86_64","name":"redis-tools","requires":["adduser","libatomic1 >= 4.8","libc6 >= 2.38","libjemalloc2 >= 3.5.0","liblzf1 >= 1.5","libssl3t64 >= 3.0.0","libstdc++6 >= 13.1","libsystemd0"],"version":"5:8.0.2-3+deb13u2"}
+{"arch":"x86_64","name":"rsync","requires":["init-system-helpers >= 1.54~","libacl1 >= 2.2.23","libc6 >= 2.38","liblz4-1 >= 0.0~r130","libpopt0 >= 1.14","libssl3t64 >= 3.0.0","libxxhash0 >= 0.8.0","libzstd1 >= 1.5.5","zlib1g >= 1:1.1.4"],"version":"3.4.1+ds1-5+deb13u4"}
+{"arch":"x86_64","conflicts":["cap:linux-kernel-log-daemon","cap:system-log-daemon"],"name":"rsyslog","requires":["libc6 >= 2.38","libestr0 >= 0.1.9","libfastjson4 >= 0.99.8","liblognorm5 >= 2.0.3","libsystemd0 >= 246","libuuid1 >= 2.16","libzstd1 >= 1.5.5","zlib1g >= 1:1.1.4"],"version":"8.2504.0-1+deb13u2"}
+{"arch":"x86_64","name":"runc","requires":["libc6 >= 2.38","libseccomp2 >= 2.5.0"],"version":"1.1.15+ds1-2+b4"}
+{"arch":"noarch","name":"runit-helper","version":"2.16.4"}
+{"arch":"noarch","name":"sendmail-base","requires":["adduser","lockfile-progs","m4","make","netbase","perl"],"version":"8.18.1-6"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"sendmail-bin","provides":["cap:mail-transport-agent"],"requires":["debconf","init-system-helpers >= 1.54~","libc6 >= 2.34","libdb5.3t64","libldap2 >= 2.6.2","liblockfile1 >= 1.0","libnsl2 >= 1.0","libsasl2-2 >= 2.1.28+dfsg1","libssl3t64 >= 3.0.0","libwrap0 >= 7.6-4~","procps","sendmail-base = 8.18.1-6","sendmail-cf = 8.18.1-6"],"version":"8.18.1-6+b1"}
+{"arch":"noarch","name":"sendmail-cf","requires":["m4"],"version":"8.18.1-6"}
+{"arch":"noarch","name":"sensible-utils","version":"0.0.25"}
+{"arch":"x86_64","name":"shared-mime-info","requires":["libc6 >= 2.38","libgcc-s1 >= 3.0","libglib2.0-0t64 >= 2.76.0","libstdc++6 >= 12","libxml2 >= 2.7.4"],"version":"2.4-5+b2"}
+{"arch":"x86_64","name":"socat","requires":["libc6 >= 2.38","libssl3t64 >= 3.0.0","libwrap0 >= 7.6-4~"],"version":"1.8.0.3-1+deb13u1"}
+{"arch":"noarch","name":"ssl-cert","requires":["adduser","debconf >= 0.5 or cap:debconf-2.0","openssl >= 0.9.8g-9"],"version":"1.1.3"}
+{"arch":"x86_64","conflicts":["cap:mail-transport-agent"],"name":"ssmtp","provides":["cap:mail-transport-agent"],"requires":["debconf >= 0.5 or cap:debconf-2.0","libc6 >= 2.38","libgnutls-openssl27t64 >= 3.7.0"],"version":"2.64-12"}
+{"arch":"x86_64","conflicts":["sudo-ldap"],"name":"sudo","requires":["init-system-helpers >= 1.54~","libapparmor1 >= 2.7.0~beta1+bzr1772","libaudit1 >= 1:2.2.1","libc6 >= 2.38","libpam-modules","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","libssl3t64 >= 3.0.0","zlib1g >= 1:1.2.0.2"],"version":"1.9.16p2-3+deb13u2"}
+{"arch":"x86_64","conflicts":["sudo"],"name":"sudo-ldap","provides":["sudo"],"requires":["debconf >= 0.5 or cap:debconf-2.0","debconf >= 1.4.69 or cdebconf >= 0.39","init-system-helpers >= 1.54~","libapparmor1 >= 2.7.0~beta1+bzr1772","libaudit1 >= 1:2.2.1","libc6 >= 2.38","libldap2 >= 2.6.2","libnss-sudo","libpam-modules","libpam0g >= 0.99.7.1","libselinux1 >= 3.1~","libssl3t64 >= 3.0.0","zlib1g >= 1:1.2.0.2"],"version":"1.9.16p2-3+deb13u2"}
+{"arch":"x86_64","conflicts":["opensysusers < 0.7.3-4.1~"],"name":"systemd","provides":["cap:systemd-sysusers = 257.13-1~deb13u1"],"requires":["libacl1 >= 2.2.23","libapparmor1 >= 2.13","libc6 >= 2.38","libc6 >= 2.41","libmount1 >= 2.30","libpam0g >= 0.99.7.1","libseccomp2 >= 2.3.1","libselinux1 >= 3.1~","libssl3t64 >= 3.4.0","libsystemd-shared = 257.13-1~deb13u1","libsystemd0 = 257.13-1~deb13u1","mount"],"version":"257.13-1~deb13u1"}
+{"arch":"x86_64","conflicts":["anacron","cap:cron-daemon"],"name":"systemd-cron","provides":["anacron","cap:cron-daemon"],"requires":["cron-daemon-common","libc6 >= 2.38","libmd0 >= 0.0.0","libstdc++6 >= 13","systemd or systemd-standalone-sysusers or cap:systemd-sysusers","systemd-sysv"],"version":"2.5.1-2"}
+{"arch":"x86_64","conflicts":["cap:systemd-sysusers","systemd < 249.3-3"],"name":"systemd-standalone-sysusers","provides":["cap:systemd-sysusers = 257.13-1~deb13u1"],"requires":["libc6 >= 2.38","libcap2 >= 1:2.10","libcrypt1 >= 1:4.4.0","libselinux1 >= 3.1~"],"version":"257.13-1~deb13u1"}
+{"arch":"x86_64","name":"systemd-sysv","requires":["systemd","systemd = 257.13-1~deb13u1"],"version":"257.13-1~deb13u1"}
+{"arch":"x86_64","conflicts":["lsb-base < 11.3~"],"name":"sysvinit-utils","provides":["lsb-base = 11.1.0"],"requires":["libc6 >= 2.38"],"version":"3.14-4"}
+{"arch":"noarch","name":"tzdata","requires":["debconf >= 0.5 or cap:debconf-2.0"],"version":"2026c-0+deb13u1"}
+{"arch":"noarch","name":"ucf","requires":["debconf >= 0.5 or cap:debconf-2.0","libtext-wrapi18n-perl","procps","sensible-utils"],"version":"3.0052"}
+{"arch":"x86_64","name":"ucspi-unix","requires":["libc6 >= 2.34"],"version":"1.0-5"}
+{"arch":"x86_64","name":"unbound","requires":["adduser","init-system-helpers >= 1.54~","libc6 >= 2.38","libevent-2.1-7t64 >= 2.1.8-stable","libhiredis1.1.0 >= 1.2.0","libnghttp2-14 >= 1.3.0","libprotobuf-c1 >= 1.0.1","libpython3.13 >= 3.13.0~rc3","libssl3t64 >= 3.4.0","libsystemd0"],"version":"1.22.0-2+deb13u3"}
+{"arch":"x86_64","name":"wget","requires":["libc6 >= 2.38","libgnutls30t64 >= 3.8.1","libidn2-0 >= 0.6","libnettle8t64","libpcre2-8-0 >= 10.22","libpsl5t64 >= 0.16.0","libuuid1 >= 2.16","zlib1g >= 1:1.1.4"],"version":"1.25.0-2"}
+{"arch":"noarch","name":"x11-common","requires":["lsb-base"],"version":"1:7.7+24+deb13u1"}
+{"arch":"x86_64","name":"xfconf","requires":["cap:default-dbus-session-bus or cap:dbus-session-bus","libc6 >= 2.34","libglib2.0-0t64 >= 2.56.0","libxfce4util7 >= 4.17.3"],"version":"4.20.0-1"}
+{"arch":"x86_64","name":"xfconf-gsettings-backend","provides":["cap:gsettings-backend"],"requires":["libc6 >= 2.4","libglib2.0-0t64 >= 2.56.0","libxfconf-0-3 >= 4.6.0","xfconf"],"version":"4.20.0-1"}
+{"arch":"noarch","name":"xfonts-encodings","requires":["x11-common"],"version":"1:1.0.4-2.2"}
+{"arch":"x86_64","name":"xfonts-utils","requires":["libc6 >= 2.38","libfontenc1 >= 1:1.1.8","libfreetype6 >= 2.6","x11-common","xfonts-encodings","zlib1g >= 1:1.1.4"],"version":"1:7.7+7"}
+{"arch":"noarch","name":"xkb-data","version":"2.42-1"}
+{"arch":"x86_64","conflicts":["libxml2 < 2.7.6.dfsg-2"],"name":"zlib1g","requires":["libc6 >= 2.14"],"version":"1:1.3.dfsg+really1.3.1-1+b1"}

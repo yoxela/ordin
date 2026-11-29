@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use xtask::release::{self, exec::System};
-use xtask::{corpus, version_corpus};
+use xtask::{corpus, solve_sample, version_corpus};
 
 const USAGE: &str = "usage: cargo xtask <command>
   check-layers [--manifest-path <Cargo.toml>]
@@ -17,6 +17,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   dist --tag <tag> --out <dir>                 (inside the release container)
   pre-release
   release-sign <tag> --allowed-signers <file> --key <file>
+  solve-sample [--update]
   version-corpus --census <census.json> --out <file>
   version-corpus --check [<file>]";
 
@@ -62,6 +63,8 @@ fn main() -> ExitCode {
             "--key",
             key,
         ] => report("release-sign", release_sign(tag, signers, key)),
+        ["solve-sample"] => report("solve-sample", run_solve_sample(false)),
+        ["solve-sample", "--update"] => report("solve-sample", run_solve_sample(true)),
         ["version-corpus", "--census", census, "--out", out] => report(
             "version-corpus",
             write_corpus(Path::new(census), Path::new(out)),
@@ -125,6 +128,35 @@ fn run_corpus(update: bool) -> Result<(), release::Error> {
         );
     } else {
         println!("corpus: ok, {} packages", report.packages.len());
+    }
+    Ok(())
+}
+
+/// The solver's real dependency data (ORD-210), downloaded into cargo's
+/// target directory.
+fn run_solve_sample(update: bool) -> Result<(), release::Error> {
+    let meta = cargo_metadata::MetadataCommand::new()
+        .manifest_path(root().join("Cargo.toml"))
+        .no_deps()
+        .exec()
+        .map_err(|e| release::Error::check(format!("cargo metadata failed: {e}")))?;
+    let opts = solve_sample::Options {
+        root: meta.workspace_root.into_std_path_buf(),
+        target: meta.target_directory.into_std_path_buf(),
+        index: solve_sample::INDEX,
+        targets: solve_sample::TARGETS,
+        max_index: solve_sample::MAX_INDEX,
+        update,
+    };
+    let report = solve_sample::run(&System, &opts, &mut io::stderr())?;
+    if update {
+        println!(
+            "solve-sample: {} packages written; review them with `git diff {}`",
+            report.packages,
+            solve_sample::SAMPLE
+        );
+    } else {
+        println!("solve-sample: ok, {} packages", report.packages);
     }
     Ok(())
 }

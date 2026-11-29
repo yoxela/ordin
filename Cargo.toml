@@ -74,6 +74,12 @@ sigstore-verify = { version = "=0.17.0", default-features = false, features = ["
 sigstore-sign = { version = "=0.17.0", default-features = false, features = ["rustls", "aws-lc-rs"] }
 sigstore-oidc = { version = "=0.17.0", default-features = false, features = ["rustls", "aws-lc-rs"] }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "time"] }
+# Dependency resolution (ORD-210), behind ordin-solve: a CDCL SAT solver
+# with unions, conditional requirements and constraints. Pinned exactly,
+# since its search order decides which solution is found. Its default
+# features only: no serde, no async runtime. ordind may never link it
+# (ORDIND_DENYLIST).
+resolvo = { version = "=0.12.2", default-features = false }
 # Tests only: reading tar archives as a second opinion on Ordin's own writer.
 tar = { version = "0.4.46", default-features = false }
 

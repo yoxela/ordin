@@ -11,5 +11,19 @@ publish.workspace = true
 [package.metadata.ordin]
 layer = 2
 
+[dependencies]
+ordin-core = { path = "../ordin-core" }
+ordin-depexpr = { path = "../ordin-depexpr" }
+ordin-manifest = { path = "../ordin-manifest" }
+ordin-plan = { path = "../ordin-plan" }
+ordin-version = { path = "../ordin-version" }
+resolvo.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

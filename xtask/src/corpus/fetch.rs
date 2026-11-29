@@ -17,6 +17,29 @@ use crate::release::dist::sha256_file;
 use crate::release::exec::{Cmd, Exec};
 use crate::release::{Error, say};
 
+/// A file pinned by its URL, size and SHA-256.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pinned<'a> {
+    /// Where it is downloaded from: an `https` URL.
+    pub url: &'a str,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its SHA-256, in lowercase hex.
+    pub sha256: &'a str,
+}
+
+impl Source {
+    /// What pins this source.
+    #[must_use]
+    pub fn pinned(&self) -> Pinned<'_> {
+        Pinned {
+            url: &self.url,
+            size: self.size,
+            sha256: &self.sha256,
+        }
+    }
+}
+
 /// The kept copy of `source` in `dir`, downloaded if it isn't there or
 /// isn't right.
 ///
@@ -30,26 +53,41 @@ pub fn fetch(
     source: &Source,
     log: &mut dyn Write,
 ) -> Result<PathBuf, Error> {
-    let kept = dir.join(&source.sha256);
+    fetch_pinned(exec, dir, &source.pinned(), "corpus", log)
+}
+
+/// The kept copy of `pin` in `dir`, downloaded if it isn't there or isn't
+/// right. `tool` starts each line logged.
+///
+/// # Errors
+///
+/// Returns an error if the download fails, or the file isn't the size and
+/// SHA-256 pinned; a wrong download is removed.
+pub fn fetch_pinned(
+    exec: &dyn Exec,
+    dir: &Path,
+    pin: &Pinned<'_>,
+    tool: &str,
+    log: &mut dyn Write,
+) -> Result<PathBuf, Error> {
+    let kept = dir.join(pin.sha256);
     if fs::symlink_metadata(&kept).is_ok() {
-        match check(&kept, source) {
+        match check(&kept, pin) {
             Ok(()) => return Ok(kept),
             Err(e) => {
-                say(log, &format!("corpus: {e}; downloading it again"));
+                say(log, &format!("{tool}: {e}; downloading it again"));
                 fs::remove_file(&kept).map_err(|e| Error::io(&kept, &e))?;
             }
         }
     }
-    let part = dir.join(format!("{}.part", source.sha256));
+    let part = dir.join(format!("{}.part", pin.sha256));
     match fs::remove_file(&part) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::io(&part, &e)),
     }
-    say(log, &format!("corpus: downloading {}", source.url));
-    let downloaded = exec
-        .run(&curl(source, &part))
-        .and_then(|_| check(&part, source));
+    say(log, &format!("{tool}: downloading {}", pin.url));
+    let downloaded = exec.run(&curl(pin, &part)).and_then(|_| check(&part, pin));
     if let Err(e) = downloaded {
         let _ = fs::remove_file(&part);
         return Err(e);
@@ -58,8 +96,8 @@ pub fn fetch(
     Ok(kept)
 }
 
-/// The `curl` command that downloads `source` to `out`.
-fn curl(source: &Source, out: &Path) -> Cmd {
+/// The `curl` command that downloads `pin` to `out`.
+fn curl(pin: &Pinned<'_>, out: &Path) -> Cmd {
     Cmd::new("curl")
         // First, or curl reads ~/.curlrc.
         .arg("--disable")
@@ -73,14 +111,14 @@ fn curl(source: &Source, out: &Path) -> Cmd {
             "3",
         ])
         .arg("--max-filesize")
-        .arg(source.size.to_string())
+        .arg(pin.size.to_string())
         .arg("--output")
         .arg(out)
-        .arg(&source.url)
+        .arg(pin.url)
 }
 
-/// Checks that `path` is a regular file of the source's size and SHA-256.
-fn check(path: &Path, source: &Source) -> Result<(), Error> {
+/// Checks that `path` is a regular file of the pinned size and SHA-256.
+fn check(path: &Path, pin: &Pinned<'_>) -> Result<(), Error> {
     let meta = fs::symlink_metadata(path).map_err(|e| Error::io(path, &e))?;
     if !meta.is_file() {
         return Err(Error::check(format!(
@@ -88,19 +126,19 @@ fn check(path: &Path, source: &Source) -> Result<(), Error> {
             path.display()
         )));
     }
-    if meta.len() != source.size {
+    if meta.len() != pin.size {
         return Err(Error::check(format!(
             "{} is {} bytes, not {}",
-            source.url,
+            pin.url,
             meta.len(),
-            source.size
+            pin.size
         )));
     }
     let hash = sha256_file(path)?;
-    if hash != source.sha256 {
+    if hash != pin.sha256 {
         return Err(Error::check(format!(
             "{} has SHA-256 {hash}, not {}",
-            source.url, source.sha256
+            pin.url, pin.sha256
         )));
     }
     Ok(())
