@@ -150,7 +150,7 @@ jobs:
       - name: Test the store with fs-verity
         env:
           ORDIN_TEST_VERITY_REQUIRED: "1"
-        run: cargo test --locked -p ordin-store -p ordin-install
+        run: cargo test --locked --no-fail-fast -p ordin-store -p ordin-install
 
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with

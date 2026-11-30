@@ -38,6 +38,12 @@ impl Fsverity for Fake {
         if self.unsupported {
             return Ok(false);
         }
+        // As the kernel does: whoever enables it must be allowed to write
+        // the file. Root always is.
+        let stat = sys::fstat(fd)?;
+        if stat.st_mode & 0o200 == 0 && !rustix::process::geteuid().is_root() {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
         let file = std::fs::File::from(fd.try_clone_to_owned()?);
         let digests = file_digests(&mut std::io::BufReader::new(file))?;
         self.enabled

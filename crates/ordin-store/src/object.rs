@@ -19,6 +19,11 @@ use crate::{RESOLVE, Store, make_dir};
 /// A file object's mode, and a metadata object's.
 const OBJECT_MODE: u32 = 0o444;
 
+/// An object's mode while fs-verity is enabled on it. The kernel requires
+/// whoever enables it to be allowed to write the file, though the
+/// descriptor must be read-only; root always is, its owner only with this.
+const ENABLING_MODE: u32 = 0o644;
+
 /// How an object is opened to be read or checked: read-only, not inherited,
 /// and never through a symbolic link.
 pub(crate) const OBJECT_OPEN: OFlags = OFlags::RDONLY
@@ -166,8 +171,12 @@ pub(crate) fn same(a: &Stat, b: &Stat) -> bool {
 impl Store {
     /// A new anonymous file in `dir`, for content to be added there.
     fn anonymous(dir: &OwnedFd, limit: u64, label: &str) -> Result<Content, Error> {
-        let fd = sys::openat(dir, ".", ANONYMOUS, Mode::from_raw_mode(OBJECT_MODE))
+        let fd = sys::openat(dir, ".", ANONYMOUS, Mode::from_raw_mode(ENABLING_MODE))
             .map_err(|e| Error::io(format!("making an anonymous file for {label}"), e))?;
+        // The umask may have taken the owner's write permission, which
+        // enabling fs-verity needs.
+        sys::fchmod(&fd, Mode::from_raw_mode(ENABLING_MODE))
+            .map_err(|e| Error::io(format!("setting {label}'s mode"), e))?;
         Ok(Content {
             file: File::from(fd),
             hasher: FileHasher::default(),
@@ -176,8 +185,8 @@ impl Store {
         })
     }
 
-    /// Syncs a written anonymous file, reopens it read-only and checks it
-    /// is the same inode, and gives it its mode.
+    /// Syncs a written anonymous file, and reopens it read-only and checks
+    /// it is the same inode.
     fn reopen(content: Content, label: &str) -> Result<(OwnedFd, Stat), Error> {
         let file = content.file;
         file.sync_all()
@@ -191,9 +200,13 @@ impl Store {
                 "reopening {label} through /proc/self/fd gave another file"
             )));
         }
-        sys::fchmod(&fd, Mode::from_raw_mode(OBJECT_MODE))
-            .map_err(|e| Error::io(format!("setting {label}'s mode"), e))?;
         Ok((fd, reopened))
+    }
+
+    /// Gives an object its mode.
+    fn seal(fd: &OwnedFd, label: &str) -> Result<(), Error> {
+        sys::fchmod(fd, Mode::from_raw_mode(OBJECT_MODE))
+            .map_err(|e| Error::io(format!("setting {label}'s mode"), e))
     }
 
     /// Links the anonymous file `fd` into `dir` as `name`, and checks the
@@ -272,6 +285,7 @@ impl Store {
         }
         let (fd, stat) = Self::reopen(content, &label)?;
         let verity = self.enable(&fd, expected, &label)?;
+        Self::seal(&fd, &label)?;
         if Self::link(&dir, &rest, &fd, &stat, &label)? {
             Ok(Added { new: true, verity })
         } else {
@@ -354,7 +368,14 @@ impl Store {
                         ),
                     });
                 }
-                self.enable(fd, expected, label)?
+                // It is 0444 by now: the owner may write it only while
+                // fs-verity is enabled, and it is 0444 again whatever
+                // happens.
+                sys::fchmod(fd, Mode::from_raw_mode(ENABLING_MODE))
+                    .map_err(|e| Error::io(format!("setting {label}'s mode"), e))?;
+                let enabled = self.enable(fd, expected, label);
+                Self::seal(fd, label)?;
+                enabled?
             }
         };
         Ok(Added { new: false, verity })
@@ -432,6 +453,7 @@ impl Store {
             .write_all(bytes)
             .map_err(|e| Error::io(format!("writing {label}"), e))?;
         let (fd, stat) = Self::reopen(content, label)?;
+        Self::seal(&fd, label)?;
         if Self::link(dir, name, &fd, &stat, label)? {
             return Ok(true);
         }

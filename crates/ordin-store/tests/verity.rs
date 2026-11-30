@@ -77,6 +77,9 @@ fn an_object_placed_without_fs_verity_is_checked_and_given_it() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let _ = fs::remove_file(&path);
         fs::write(&path, content).unwrap();
+        // As objects are: only readable, so enabling fs-verity needs the
+        // owner given write permission for a moment.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
         let result = store.add_file(&d, |c| c.write_all(b"planted"));
         if good {
             assert_eq!(
