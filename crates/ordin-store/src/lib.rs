@@ -45,6 +45,7 @@
 //! anything else.
 
 mod error;
+mod gc;
 mod generation;
 mod object;
 mod verity;
@@ -56,6 +57,7 @@ use rustix::fs::{self as sys, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 pub use error::Error;
+pub use gc::{Collected, DEFAULT_KEEP};
 pub use generation::{Locked, RefName};
 pub use object::Added;
 pub use verity::Verity;

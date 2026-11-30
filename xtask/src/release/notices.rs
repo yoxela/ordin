@@ -62,6 +62,10 @@ pub const MUSL_VERSION: &str = "1.2.5";
 /// - `cms` 0.2.3 (ORD-141): its tag in <https://github.com/RustCrypto/formats>
 ///   has no license files, so these are the ones the project added for
 ///   it afterwards, in commit `f76fafc9415b27f9756cfb7c4b7d43c9907b1380`.
+/// - `composefs-ioctls` 0.10.0 (ORD-201, once `ordin` links `ordin-store`):
+///   `LICENSE-APACHE` and `LICENSE-MIT` from
+///   <https://github.com/containers/composefs-rs> at the commit it was
+///   published from, `32ce8cf8579659900b7440d703d37e2e517405de`.
 pub const SUPPLIED: &[Kept] = &[
     Kept::new(
         "cms",
@@ -69,6 +73,20 @@ pub const SUPPLIED: &[Kept] = &[
         &[
             ("LICENSE-APACHE", "release/notices/cms/LICENSE-APACHE"),
             ("LICENSE-MIT", "release/notices/cms/LICENSE-MIT"),
+        ],
+    ),
+    Kept::new(
+        "composefs-ioctls",
+        "0.10.0",
+        &[
+            (
+                "LICENSE-APACHE",
+                "release/notices/composefs-ioctls/LICENSE-APACHE",
+            ),
+            (
+                "LICENSE-MIT",
+                "release/notices/composefs-ioctls/LICENSE-MIT",
+            ),
         ],
     ),
     Kept::new("sigstore-bundle", "0.17.0", SIGSTORE),

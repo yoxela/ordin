@@ -191,7 +191,8 @@ impl Store {
         for entry in dir {
             let entry = entry.map_err(|e| Error::io("listing generations/", e))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name == "." || name == ".." || name == NEW {
+            // A record being written, and a generation being removed.
+            if name == "." || name == ".." || name == NEW || name.starts_with(".dead-") {
                 continue;
             }
             out.push(parse_number(&name).ok_or_else(|| Error::Corrupt {

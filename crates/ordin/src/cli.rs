@@ -34,6 +34,8 @@ pub enum Command {
     Lint(LintArgs),
     /// Write a package's files to a new directory, without root.
     Unpack(UnpackArgs),
+    /// Remove old generations, and the objects nothing kept refers to.
+    Gc(GcArgs),
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
@@ -125,6 +127,24 @@ pub struct UnpackArgs {
     /// facet is unpacked.
     #[arg(long, value_name = "NAME")]
     pub facet: Vec<Facet>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin gc`.
+#[derive(Debug, Args)]
+pub struct GcArgs {
+    /// The system's root; its store is DIR/var/lib/ordin.
+    #[arg(long, value_name = "DIR", default_value = "/")]
+    pub root: PathBuf,
+    /// How many of the newest generations to keep, besides every one a
+    /// ref (current, staged, committed, booted) names.
+    #[arg(long, value_name = "N", default_value_t = ordin_store::DEFAULT_KEEP)]
+    pub keep: usize,
+    /// Say what would be removed, and remove nothing.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

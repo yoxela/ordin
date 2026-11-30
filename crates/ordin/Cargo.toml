@@ -25,6 +25,7 @@ ordin-manifest = { path = "../ordin-manifest" }
 ordin-pack = { path = "../ordin-pack" }
 ordin-recipe = { path = "../ordin-recipe" }
 ordin-sign = { path = "../ordin-sign" }
+ordin-store = { path = "../ordin-store" }
 ordin-tree = { path = "../ordin-tree" }
 ordin-version = { path = "../ordin-version" }
 rustix = { workspace = true, features = ["termios"] }
@@ -33,6 +34,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+ordin-plan = { path = "../ordin-plan" }
 rustix = { workspace = true, features = ["pty", "thread"] }
 serde_json.workspace = true
 sigstore-verify.workspace = true

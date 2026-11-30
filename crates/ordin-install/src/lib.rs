@@ -16,7 +16,9 @@
 //! 4. the manifest, last.
 //!
 //! A package is in the store once its manifest is. An import that stops
-//! early leaves only objects that nothing refers to yet.
+//! early leaves only objects that nothing refers to yet. The store's lock
+//! is held shared throughout, so garbage collection, which holds it
+//! exclusive, never sees those objects before their manifest.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek};
@@ -139,6 +141,9 @@ pub fn import<R: Read + Seek>(
     facets: &BTreeSet<Facet>,
     trust: &Trust<'_>,
 ) -> Result<Imported, Error> {
+    // Held shared throughout, so a garbage collection waits: the file
+    // objects written first are referred to only once the manifest is.
+    let _shared = store.lock_shared()?;
     let mut reader = Reader::open(input)?;
     reader.verify()?;
     let trusted_by = trusted(&reader, trust)?;

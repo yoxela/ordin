@@ -496,4 +496,29 @@ mod import {
         assert_eq!(imported.written, 3);
         assert!(imported.verity);
     }
+
+    /// An import waits for a collection, and a collection for an import.
+    #[test]
+    fn an_import_holds_the_store_shared() {
+        let s = setup();
+        let (unsigned, identity) = package(&[]);
+        let held = s.store.lock_exclusive().unwrap();
+        let store = &s.store;
+        std::thread::scope(|scope| {
+            let import = scope.spawn(|| {
+                import(
+                    store,
+                    Cursor::new(&unsigned),
+                    &facets(&["runtime"]),
+                    &Trust::Unchecked,
+                )
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!import.is_finished(), "the import didn't wait for the lock");
+            assert!(!store.has_meta(&identity).unwrap());
+            drop(held);
+            import.join().unwrap().unwrap();
+        });
+        assert!(s.store.has_meta(&identity).unwrap());
+    }
 }

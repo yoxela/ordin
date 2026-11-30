@@ -10,6 +10,12 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-201: garbage collection, and `ordin gc --root DIR [--keep N] [--dry-run] [--json]`.
+  - `Store::collect` keeps every generation a ref (current, staged, committed, booted) names and the newest N (3 by default), and marks what they refer to: each record's lock, each package's manifest, every facet's tree, its license texts and signatures, and the file objects of the facets its lock installs. If any of that can't be read, nothing is removed.
+  - It then removes the generations not kept (each renamed to `generations/.dead-<n>` first), the metadata objects nothing marked, their signatures, and the file objects nothing marked, holding the store's lock exclusive throughout. A collection that stops part way leaves every kept generation whole, and the next one finishes it. Names the store doesn't use are left alone.
+  - An import now holds the store's lock shared, so a collection never removes file objects whose manifest isn't stored yet.
+  - `ordin gc` prints what it kept and removed, or with `--dry-run` what it would remove, and the bytes freed.
+  - The release archives carry composefs-ioctls's license texts, kept in `release/notices/composefs-ioctls/` from its repository, since the published crate has none and `ordin` now links it.
 - ORD-222: generation records and refs.
   - Format 1, in `ordin-plan` (`GENERATION.md`): a record holds the generation's number, its lock's identity, its parent (number and record digest) and, once ORD-220 composes it, its `/usr` image's fs-verity digest; it is canonical JSON, read strictly, and never changes. A ref (`current`, `staged`, `committed`, `booted`) names a generation by number and record digest. A generation's status is what the refs say, not part of its record. A `generation_parse` fuzz target.
   - In `ordin-store`: `generations/<n>/generation.json` and `refs/`, and a `lock` file (`flock`) taken shared to add objects and exclusive to number generations or move refs. `new_generation` stores the lock as a metadata object and numbers the generation one more than the last, writing its record into `generations/.new/` and renaming it into place without replacing anything; `set_ref` replaces a ref atomically, and `read_ref` checks the record against the digest the ref records. Whatever a crash leaves is cleared next time.
