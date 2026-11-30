@@ -1421,8 +1421,10 @@ dependencies = [
  "ordin-keyless",
  "ordin-manifest",
  "ordin-pack",
+ "ordin-plan",
  "ordin-recipe",
  "ordin-sign",
+ "ordin-store",
  "ordin-tree",
  "ordin-version",
  "rustix",
@@ -1659,6 +1661,7 @@ version = "0.1.1"
 dependencies = [
  "composefs-ioctls",
  "ordin-core",
+ "ordin-manifest",
  "ordin-plan",
  "ordin-tree",
  "rustix",

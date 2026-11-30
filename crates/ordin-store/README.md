@@ -1,3 +1,9 @@
 # ordin-store
 
-The on-disk object store: writing objects, reference counting and garbage collection. Layer 1 (infrastructure), licensed GPL-3.0-or-later.
+The on-disk object store: writing objects, generations and refs, and garbage collection. Layer 1 (infrastructure), licensed GPL-3.0-or-later. It never reads `.ordin` files, so `ordind` can link it.
+
+- **Objects** (ORD-200): file content by its fs-verity SHA-256 in composefs's layout, and manifests, trees, license texts and locks by BLAKE3, each checked as it is written and never trusted because it is there.
+- **Generations and refs** (ORD-222): `generations/<n>/generation.json`, never changed, and `refs/current`, `staged`, `committed` and `booted`, replaced atomically. The store's `lock` is taken shared to add objects and exclusive to number generations, move refs and collect garbage.
+- **Garbage collection** (ORD-201): `Store::collect` keeps every generation a ref names and the newest few, marks everything they refer to, and removes the rest: generations first, then metadata, then file objects. If a kept generation can't be read, nothing is removed; if collection stops part way, every kept generation is still whole and the next collection finishes.
+
+No `unsafe`: fs-verity comes through `composefs-ioctls`.

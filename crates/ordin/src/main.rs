@@ -10,6 +10,7 @@
 
 mod cli;
 mod files;
+mod gc;
 mod keys;
 mod lint;
 mod output;
@@ -112,6 +113,17 @@ fn main() -> ExitCode {
             }
             Ok(unpacked) => {
                 output::print(&output::unpack_text(&unpacked), &[]);
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Gc(args) => match gc::run(&args) {
+            Ok(collected) if args.json => {
+                output::print(&output::gc_json(&collected, args.dry_run), &[]);
+                ExitCode::SUCCESS
+            }
+            Ok(collected) => {
+                output::print(&output::gc_text(&collected, args.dry_run), &[]);
                 ExitCode::SUCCESS
             }
             Err(e) => fail(&e, args.json),

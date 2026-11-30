@@ -29,6 +29,7 @@ use crate::pack::Report;
 use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
 use crate::verify::{Report as Verification, Signer, Verdict};
+use ordin_store::Collected;
 
 fn text(s: impl ToString) -> Value {
     Value::Str(s.to_string())
@@ -233,6 +234,47 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     } else {
         format!("{n} {many}")
     }
+}
+
+/// The generation numbers, joined.
+fn numbers(ns: &[u64]) -> String {
+    if ns.is_empty() {
+        "none".to_owned()
+    } else {
+        ns.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// `ordin gc`'s result for people.
+pub fn gc_text(c: &Collected, dry_run: bool) -> String {
+    let verb = if dry_run { "would remove" } else { "removed" };
+    format!(
+        "kept generations: {}
+{verb} generations: {}
+{verb} {} and {}, {}
+",
+        numbers(&c.kept),
+        numbers(&c.removed),
+        count(c.files, "file object"),
+        count(c.meta, "metadata object"),
+        show::size(c.bytes)
+    )
+}
+
+/// `ordin gc`'s result as JSON.
+pub fn gc_json(c: &Collected, dry_run: bool) -> String {
+    let list = |ns: &[u64]| Value::Array(ns.iter().map(|n| int(*n)).collect());
+    json::canonical(&object([
+        ("bytes", int(c.bytes)),
+        ("dry_run", Value::Bool(dry_run)),
+        ("files", int(c.files as u64)),
+        ("kept", list(&c.kept)),
+        ("meta", int(c.meta as u64)),
+        ("removed", list(&c.removed)),
+    ]))
 }
 
 /// `ordin unpack`'s result for people.
