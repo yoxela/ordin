@@ -80,6 +80,10 @@ tokio = { version = "1.54.1", default-features = false, features = ["rt", "net",
 # features only: no serde, no async runtime. ordind may never link it
 # (ORDIND_DENYLIST).
 resolvo = { version = "=0.12.2", default-features = false }
+# fs-verity's enable and measure ioctls (ORD-200), behind ordin-store: the
+# unsafe ioctl code stays inside it, so ordin-store needs none. Only its
+# fs-verity module is used; the loop-device feature stays off.
+composefs-ioctls = { version = "=0.10.0", default-features = false }
 # Tests only: reading tar archives as a second opinion on Ordin's own writer.
 tar = { version = "0.4.46", default-features = false }
 

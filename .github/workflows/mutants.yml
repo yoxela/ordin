@@ -52,6 +52,21 @@ jobs:
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$toolchain"
           cargo "+$toolchain" install cargo-mutants --locked --version "$CARGO_MUTANTS_VERSION"
+      # The store's fs-verity tests need a file system with it (ORD-200):
+      # an ext4 image made with the feature, loop-mounted with sudo.
+      - name: Make an ext4 file system with fs-verity
+        run: |
+          set -euo pipefail
+          img="$RUNNER_TEMP/verity.img"
+          mnt="$RUNNER_TEMP/verity"
+          truncate -s 256M "$img"
+          mkfs.ext4 -q -O verity "$img"
+          mkdir -p "$mnt"
+          sudo mount -o loop "$img" "$mnt"
+          sudo chown "$(id -u):$(id -g)" "$mnt"
+          sudo chmod 0755 "$mnt"
+          echo "ORDIN_TEST_VERITY_DIR=$mnt" >> "$GITHUB_ENV"
+          echo "ORDIN_TEST_VERITY_REQUIRED=1" >> "$GITHUB_ENV"
       - name: Diff the pull request against its base
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

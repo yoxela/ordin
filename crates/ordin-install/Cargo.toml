@@ -1,0 +1,29 @@
+[package]
+name = "ordin-install"
+description = "Installing packages: importing a verified, trusted .ordin into the object store"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.ordin]
+layer = 2
+
+[dependencies]
+ordin-archive = { path = "../ordin-archive" }
+ordin-core = { path = "../ordin-core" }
+ordin-manifest = { path = "../ordin-manifest" }
+ordin-sign = { path = "../ordin-sign" }
+ordin-store = { path = "../ordin-store" }
+ordin-tree = { path = "../ordin-tree" }
+thiserror.workspace = true
+
+[dev-dependencies]
+# Only for its staging trusted root, which a bundle must fail against.
+sigstore-verify.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

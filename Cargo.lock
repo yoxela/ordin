@@ -426,6 +426,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "composefs-ioctls"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d1e1dbf64a4a2dda8db3cbdb3109d29274b0cbeedc1ee68fdc8ccfdefc17cb9"
+dependencies = [
+ "rustix",
+ "thiserror",
+]
+
+[[package]]
 name = "compression-codecs"
 version = "0.4.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1501,6 +1511,21 @@ name = "ordin-import"
 version = "0.1.1"
 
 [[package]]
+name = "ordin-install"
+version = "0.1.1"
+dependencies = [
+ "ordin-archive",
+ "ordin-core",
+ "ordin-manifest",
+ "ordin-sign",
+ "ordin-store",
+ "ordin-tree",
+ "sigstore-verify",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "ordin-keyless"
 version = "0.1.1"
 dependencies = [
@@ -1631,6 +1656,14 @@ version = "0.1.1"
 [[package]]
 name = "ordin-store"
 version = "0.1.1"
+dependencies = [
+ "composefs-ioctls",
+ "ordin-core",
+ "ordin-tree",
+ "rustix",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "ordin-tree"
