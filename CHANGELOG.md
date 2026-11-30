@@ -10,6 +10,10 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-202: `ordin verify --store [--root DIR] [--json]`.
+  - `Store::verify` walks from every generation, kept or not, through its record, lock, manifests, trees, license texts and signatures to the file objects of the facets each lock installs, and checks each against its name: file objects by the kernel's fs-verity measurement where they have it, and by both digests where they don't. Every ref must name a generation whose record has the digest it records. It changes nothing (it never enables fs-verity, unlike adding an object), holds the store's lock shared, and reports every problem rather than stopping at the first.
+  - Findings are missing (referred to, not there), corrupt (there, not what its name says) or orphaned (referred to by nothing, or left by an interrupted write), each missing or corrupt one with the generations it affects.
+  - The command exits 3 when something a generation needs is missing or corrupt, and 0 when there are only orphans, which it lists for `ordin gc`. Names from the store are made safe for a terminal.
 - ORD-201: garbage collection, and `ordin gc --root DIR [--keep N] [--dry-run] [--json]`.
   - `Store::collect` keeps every generation a ref (current, staged, committed, booted) names and the newest N (3 by default), and marks what they refer to: each record's lock, each package's manifest, every facet's tree, its license texts and signatures, and the file objects of the facets its lock installs. If any of that can't be read, nothing is removed.
   - It then removes the generations not kept (each renamed to `generations/.dead-<n>` first), the metadata objects nothing marked, their signatures, and the file objects nothing marked, holding the store's lock exclusive throughout. A collection that stops part way leaves every kept generation whole, and the next one finishes it. Names the store doesn't use are left alone.

@@ -154,7 +154,19 @@ pub struct GcArgs {
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
     /// The package file.
-    pub file: PathBuf,
+    #[arg(required_unless_present = "store")]
+    pub file: Option<PathBuf>,
+    /// Check the store instead: every generation and everything it
+    /// refers to, and what nothing refers to.
+    #[arg(
+        long,
+        conflicts_with_all = ["file", "trust", "identity", "issuer", "trusted_root"]
+    )]
+    pub store: bool,
+    /// The system whose store to check; its store is DIR/var/lib/ordin.
+    /// `/` if it isn't given.
+    #[arg(long, value_name = "DIR", requires = "store")]
+    pub root: Option<PathBuf>,
     /// A public key file of a signer you trust. Give it once for each
     /// key; without it, no signature is trusted.
     #[arg(long, value_name = "KEY.pub")]

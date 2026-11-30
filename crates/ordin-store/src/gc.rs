@@ -69,7 +69,7 @@ struct Marked {
 /// The digest of `algorithm` a two-digit directory and an object's name
 /// make, if they make one. Parsing the digest requires 64 lowercase hex
 /// digits; the directory's two must be the first of them.
-fn object_digest(prefix: &str, rest: &str, algorithm: Algorithm) -> Option<Digest> {
+pub(crate) fn object_digest(prefix: &str, rest: &str, algorithm: Algorithm) -> Option<Digest> {
     if prefix.len() != 2 {
         return None;
     }
@@ -79,7 +79,7 @@ fn object_digest(prefix: &str, rest: &str, algorithm: Algorithm) -> Option<Diges
 }
 
 /// The names in a directory, without `.` and `..`.
-fn names(dir: &OwnedFd, label: &str) -> Result<Vec<String>, Error> {
+pub(crate) fn names(dir: &OwnedFd, label: &str) -> Result<Vec<String>, Error> {
     let mut out = Vec::new();
     for entry in sys::Dir::read_from(dir).map_err(|e| Error::io(format!("listing {label}"), e))? {
         let entry = entry.map_err(|e| Error::io(format!("listing {label}"), e))?;

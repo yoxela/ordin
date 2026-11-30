@@ -21,6 +21,8 @@ use ordin_sign::{
     Bundle, MAX_KEY_FILE_SIZE, MAX_TRUSTED_ROOT_SIZE, Pin, PublicKey, PublicKeyFile, TrustedRoot,
 };
 
+use ordin_store::{Store, Verification, Verity};
+
 use crate::cli::VerifyArgs;
 use crate::files;
 
@@ -216,13 +218,40 @@ pub fn run(args: &VerifyArgs) -> Result<Checked> {
         _ => None,
     };
     let root = trusted_root(args.trusted_root.as_deref())?;
-    let file = files::open_regular(&args.file, "not a regular file")?;
+    // clap requires a file unless --store, which doesn't come here.
+    let path = args
+        .file
+        .as_deref()
+        .ok_or_else(|| anyhow!("no package file given"))?;
+    let file = files::open_regular(path, "not a regular file")?;
     let trust = Trust {
         keys: &keys,
         pin: pin.as_ref(),
         root: &root,
     };
-    check(BufReader::new(file), &args.file, &trust)
+    check(BufReader::new(file), path, &trust)
+}
+
+/// Runs `ordin verify --store`: the store's path, and what checking it
+/// found.
+///
+/// # Errors
+///
+/// The store can't be opened, or can't be read at all. Damage in it is in
+/// the result, not an error.
+pub fn run_store(args: &VerifyArgs) -> Result<(PathBuf, Verification)> {
+    let path = args
+        .root
+        .as_deref()
+        .unwrap_or(Path::new("/"))
+        .join(crate::gc::STORE);
+    // Checking changes nothing, so it needs no fs-verity of its own.
+    let store = Store::open(&path, Verity::WhereSupported)
+        .with_context(|| format!("opening the store {}", path.display()))?;
+    let found = store
+        .verify()
+        .with_context(|| format!("checking the store {}", path.display()))?;
+    Ok((path, found))
 }
 
 /// Checks the package read from `input`, named `path`, against `trust`.

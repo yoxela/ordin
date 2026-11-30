@@ -89,7 +89,7 @@ pub(crate) fn parse_number(name: &str) -> Option<u64> {
 }
 
 /// Reads a small file whole: at most `max` bytes.
-fn read_small(fd: &OwnedFd, max: usize, label: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn read_small(fd: &OwnedFd, max: usize, label: &str) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     std::fs::File::from(
         fd.try_clone()
@@ -213,6 +213,19 @@ impl Store {
     /// Returns an error if there is no such generation, or its record
     /// isn't what it should be.
     pub fn generation(&self, number: u64) -> Result<(Generation, Digest), Error> {
+        let (record, digest) = self.record(number)?;
+        if !self.has_meta(&record.lock)? {
+            return Err(Error::Corrupt {
+                name: format!("generations/{number}/{RECORD}"),
+                why: format!("its lock {} isn't in the store", record.lock),
+            });
+        }
+        Ok((record, digest))
+    }
+
+    /// Generation `number`'s record and its identity: canonical, with its
+    /// directory's number. Whether its lock is there isn't checked.
+    pub(crate) fn record(&self, number: u64) -> Result<(Generation, Digest), Error> {
         let label = format!("generations/{number}/{RECORD}");
         let dir = open_dir(&self.generations, &number.to_string())
             .map_err(|e| Error::io(format!("opening generations/{number}/"), e))?;
@@ -229,12 +242,6 @@ impl Store {
             return Err(corrupt(format!(
                 "it says it is generation {}",
                 record.number
-            )));
-        }
-        if !self.has_meta(&record.lock)? {
-            return Err(corrupt(format!(
-                "its lock {} isn't in the store",
-                record.lock
             )));
         }
         Ok((record, digest))

@@ -48,6 +48,7 @@ mod error;
 mod gc;
 mod generation;
 mod object;
+mod verify;
 mod verity;
 
 use std::os::fd::OwnedFd;
@@ -60,6 +61,7 @@ pub use error::Error;
 pub use gc::{Collected, DEFAULT_KEEP};
 pub use generation::{Locked, RefName};
 pub use object::Added;
+pub use verify::{Finding, Object, Problem, Verification};
 pub use verity::Verity;
 
 use verity::{Fsverity, Kernel};
@@ -213,5 +215,7 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;
