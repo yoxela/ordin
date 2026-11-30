@@ -11,6 +11,16 @@ publish.workspace = true
 [package.metadata.ordin]
 layer = 1
 
+[dependencies]
+composefs-ioctls.workspace = true
+ordin-core = { path = "../ordin-core" }
+ordin-tree = { path = "../ordin-tree" }
+rustix = { workspace = true, features = ["fs", "process"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

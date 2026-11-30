@@ -103,6 +103,55 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  # The store with fs-verity (ORD-200). The runner's kernel has fs-verity,
+  # but its file systems may not have the feature, so an ext4 image made
+  # with it is loop-mounted with sudo and handed to the runner's user; only
+  # the mount needs root. ORDIN_TEST_VERITY_REQUIRED makes the tests fail
+  # rather than skip if the directory is missing.
+  verity:
+    name: fs-verity (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ matrix.arch }}-verity-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Make an ext4 file system with fs-verity
+        run: |
+          set -euo pipefail
+          uname -r
+          img="$RUNNER_TEMP/verity.img"
+          mnt="$RUNNER_TEMP/verity"
+          truncate -s 256M "$img"
+          mkfs.ext4 -q -O verity "$img"
+          mkdir -p "$mnt"
+          sudo mount -o loop "$img" "$mnt"
+          sudo chown "$(id -u):$(id -g)" "$mnt"
+          sudo chmod 0755 "$mnt"
+          echo "ORDIN_TEST_VERITY_DIR=$mnt" >> "$GITHUB_ENV"
+      - name: Test the store with fs-verity
+        env:
+          ORDIN_TEST_VERITY_REQUIRED: "1"
+        run: cargo test --locked --no-fail-fast -p ordin-store -p ordin-install
+
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with
   # corpus/*/show.json. Both architectures check the same golden files, so

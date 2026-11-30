@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+//! Installing packages: importing a verified, trusted `.ordin` file into
+//! the object store.
+//!
+//! [`import`] checks before it writes. Every byte of the package must
+//! verify ([`Reader::verify`]: every blob, part, chunk and file), and the
+//! package must be trusted by the [`Trust`] given. Only then are objects
+//! written, in this order:
+//!
+//! 1. the file objects of the facets asked for, each checked again as it is
+//!    read from its chunks, and by the store as it is written;
+//! 2. the trees of every facet, and the license texts;
+//! 3. the signatures;
+//! 4. the manifest, last.
+//!
+//! A package is in the store once its manifest is. An import that stops
+//! early leaves only objects that nothing refers to yet.
+
+use std::collections::BTreeSet;
+use std::io::{Read, Seek};
+
+use ordin_archive::{ReadError, Reader};
+use ordin_core::{Digest, Facet};
+use ordin_sign::{Pin, PublicKey, TrustedRoot};
+use ordin_store::Store;
+use ordin_tree::{FileDigests, Kind};
+
+/// Whose packages to take.
+#[derive(Clone, Copy, Debug)]
+pub enum Trust<'a> {
+    /// Only packages signed by one of these keys, or by one of these
+    /// sigstore identities with a bundle that verifies against `root`.
+    Signers {
+        /// The trusted keys.
+        keys: &'a BTreeSet<PublicKey>,
+        /// The trusted identities.
+        pins: &'a [Pin],
+        /// What sigstore bundles are checked against.
+        root: &'a TrustedRoot,
+    },
+    /// Any package, signed or not, by anyone. Its integrity is still
+    /// checked. For packages that come from somewhere trusted already,
+    /// such as a build just made.
+    Unchecked,
+}
+
+/// What [`import`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Imported {
+    /// The package's identity.
+    pub package: Digest,
+    /// Who it was trusted for: a key, or an identity and issuer. `None`
+    /// with [`Trust::Unchecked`].
+    pub trusted_by: Option<String>,
+    /// The facets whose files were imported.
+    pub facets: BTreeSet<Facet>,
+    /// How many file objects were written.
+    pub written: usize,
+    /// How many were in the store already.
+    pub present: usize,
+    /// How many bytes the written ones hold.
+    pub bytes: u64,
+    /// Whether every one of its file objects has fs-verity.
+    pub verity: bool,
+}
+
+/// Why a package wasn't imported.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The package couldn't be read, or isn't intact.
+    #[error("the package {0}")]
+    Package(#[source] ReadError),
+    /// The package has no signature at all.
+    #[error("the package isn't signed")]
+    Unsigned,
+    /// No signature on the package is trusted.
+    #[error("the package isn't signed by anyone trusted: {}", .0.join("; "))]
+    Untrusted(Vec<String>),
+    /// A facet asked for isn't in the package.
+    #[error("the package has no facet {0}")]
+    NoFacet(Facet),
+    /// A part couldn't be encoded again as it was signed.
+    #[error("{0} doesn't encode to what the package carries")]
+    Encoding(String),
+    /// The store refused an object.
+    #[error(transparent)]
+    Store(#[from] ordin_store::Error),
+}
+
+impl From<ReadError> for Error {
+    fn from(e: ReadError) -> Self {
+        Self::Package(e)
+    }
+}
+
+/// Who trusts the package, or why nobody does.
+fn trusted<R: Read + Seek>(reader: &Reader<R>, trust: &Trust<'_>) -> Result<Option<String>, Error> {
+    let Trust::Signers { keys, pins, root } = trust else {
+        return Ok(None);
+    };
+    let mut seen = Vec::new();
+    for signature in reader.signatures() {
+        let key = signature.key();
+        if keys.contains(&key) {
+            return Ok(Some(format!("key {key}")));
+        }
+        seen.push(format!("key {key} isn't trusted"));
+    }
+    for bundle in reader.bundles() {
+        let who = format!("{} from {}", bundle.identity(), bundle.issuer());
+        let pin = pins
+            .iter()
+            .find(|p| p.identity == bundle.identity() && p.issuer == bundle.issuer());
+        match pin.map(|p| bundle.verify(root, Some(p))) {
+            Some(Ok(())) => return Ok(Some(who)),
+            Some(Err(e)) => seen.push(format!("{who} doesn't verify: {e}")),
+            None => seen.push(format!("{who} isn't trusted")),
+        }
+    }
+    if seen.is_empty() {
+        Err(Error::Unsigned)
+    } else {
+        Err(Error::Untrusted(seen))
+    }
+}
+
+/// Imports the package `input` into `store`, with the files of `facets`.
+///
+/// # Errors
+///
+/// Returns an error, before writing anything, if the package doesn't
+/// verify, isn't trusted, or lacks a facet asked for; and afterwards if the
+/// store refuses an object.
+pub fn import<R: Read + Seek>(
+    store: &Store,
+    input: R,
+    facets: &BTreeSet<Facet>,
+    trust: &Trust<'_>,
+) -> Result<Imported, Error> {
+    let mut reader = Reader::open(input)?;
+    reader.verify()?;
+    let trusted_by = trusted(&reader, trust)?;
+    let manifest = reader.manifest().clone();
+    if let Some(missing) = facets.iter().find(|f| !manifest.facets.contains_key(*f)) {
+        return Err(Error::NoFacet(missing.clone()));
+    }
+    let package = reader.package();
+
+    let mut imported = Imported {
+        package,
+        trusted_by,
+        facets: facets.clone(),
+        written: 0,
+        present: 0,
+        bytes: 0,
+        verity: true,
+    };
+    let index = reader.chunk_index()?;
+    let mut done = BTreeSet::new();
+    for facet in facets {
+        let tree = reader.tree(facet)?;
+        let table = reader.pack_table(facet)?;
+        for entry in tree.entries() {
+            let Kind::File(file) = &entry.kind else {
+                continue;
+            };
+            if !done.insert(file.fsverity) {
+                continue;
+            }
+            let expected = FileDigests {
+                size: file.size,
+                content: file.content,
+                fsverity: file.fsverity,
+            };
+            let added = store.add_file(&expected, |out| {
+                reader.read_file(facet, &table, &index, &entry.path, file, out)
+            })?;
+            if added.new {
+                imported.written += 1;
+                imported.bytes = imported.bytes.saturating_add(file.size);
+            } else {
+                imported.present += 1;
+            }
+            imported.verity &= added.verity;
+        }
+    }
+
+    for (facet, entry) in &manifest.facets {
+        let bytes = reader
+            .tree(facet)?
+            .to_canonical_bytes()
+            .map_err(|_| Error::Encoding(format!("the tree of facet {facet}")))?;
+        store.add_meta(&entry.tree, &bytes)?;
+    }
+    for (id, digest) in &manifest.license.texts {
+        let bytes = reader.license_text(id)?;
+        store.add_meta(digest, &bytes)?;
+    }
+    for signature in reader.signatures() {
+        store.add_signature(&package, &signature.to_bytes())?;
+    }
+    for bundle in reader.bundles() {
+        store.add_signature(&package, &bundle.to_bytes())?;
+    }
+    let bytes = manifest
+        .to_canonical_bytes()
+        .map_err(|_| Error::Encoding("the manifest".to_owned()))?;
+    store.add_meta(&package, &bytes)?;
+    Ok(imported)
+}
