@@ -1659,6 +1659,7 @@ version = "0.1.1"
 dependencies = [
  "composefs-ioctls",
  "ordin-core",
+ "ordin-plan",
  "ordin-tree",
  "rustix",
  "tempfile",

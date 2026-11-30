@@ -14,6 +14,7 @@ layer = 1
 [dependencies]
 composefs-ioctls.workspace = true
 ordin-core = { path = "../ordin-core" }
+ordin-plan = { path = "../ordin-plan" }
 ordin-tree = { path = "../ordin-tree" }
 rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true

@@ -15,6 +15,9 @@ use ordin_depexpr::Expr;
 use ordin_version::Version;
 
 use crate::error::{Error, ErrorKind};
+use crate::json::{
+    Obj, R, array, canonical, check_size, expr, list, map, parsed, put, rule, s, string, strings,
+};
 
 /// The format's major version.
 pub const FORMAT: i64 = 1;
@@ -177,7 +180,7 @@ impl Lock {
     /// Returns the first rule the lock breaks, and where.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, Error> {
         let text = json::canonical(&self.encode());
-        check_size(text.len())?;
+        check_size(text.len(), MAX_SIZE)?;
         let decoded = decode(&json::parse(&text).map_err(|e| Error::whole(ErrorKind::Json(e.0)))?)?;
         // Encoding sorts every set, so the decoded lock can differ from
         // this one only in order; a lock is held to its sorted form.
@@ -205,7 +208,7 @@ impl Lock {
     ///
     /// Returns the first rule the bytes break, and where.
     pub fn from_bytes(bytes: &[u8]) -> Result<(Self, Digest), Error> {
-        check_size(bytes.len())?;
+        check_size(bytes.len(), MAX_SIZE)?;
         let text = std::str::from_utf8(bytes).map_err(|_| Error::whole(ErrorKind::NotUtf8))?;
         let value = json::parse(text).map_err(|e| Error::whole(ErrorKind::Json(e.0)))?;
         let lock = decode(&value)?;
@@ -274,152 +277,6 @@ impl Lock {
         );
         Value::Object(o)
     }
-}
-
-/// Refuses a lock of more than [`MAX_SIZE`] bytes.
-fn check_size(len: usize) -> R<()> {
-    if len > MAX_SIZE {
-        return Err(Error::whole(ErrorKind::TooLarge { max: MAX_SIZE, len }));
-    }
-    Ok(())
-}
-
-fn s(text: impl fmt::Display) -> Value {
-    Value::Str(text.to_string())
-}
-
-fn strings(items: Vec<String>) -> Option<Value> {
-    list(items.into_iter().map(Value::Str))
-}
-
-fn list(items: impl Iterator<Item = Value>) -> Option<Value> {
-    let items: Vec<Value> = items.collect();
-    (!items.is_empty()).then_some(Value::Array(items))
-}
-
-fn put(o: &mut BTreeMap<String, Value>, key: &str, value: Option<Value>) {
-    if let Some(v) = value {
-        o.insert(key.to_owned(), v);
-    }
-}
-
-type R<T> = Result<T, Error>;
-
-/// An object being read: which of its keys were used.
-struct Obj<'v> {
-    path: String,
-    map: &'v BTreeMap<String, Value>,
-    used: BTreeSet<&'static str>,
-}
-
-impl<'v> Obj<'v> {
-    fn new(v: &'v Value, path: &str) -> R<Self> {
-        match v {
-            Value::Object(map) => Ok(Self {
-                path: path.to_owned(),
-                map,
-                used: BTreeSet::new(),
-            }),
-            other => Err(wrong(path, "an object", other)),
-        }
-    }
-
-    fn key(&self, key: &str) -> String {
-        if self.path.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{}.{key}", self.path)
-        }
-    }
-
-    fn opt(&mut self, key: &'static str) -> Option<(&'v Value, String)> {
-        self.used.insert(key);
-        self.map.get(key).map(|v| (v, self.key(key)))
-    }
-
-    fn req(&mut self, key: &'static str) -> R<(&'v Value, String)> {
-        self.opt(key)
-            .ok_or_else(|| Error::at(&self.path, ErrorKind::Missing(key)))
-    }
-
-    fn finish(self) -> R<()> {
-        match self.map.keys().find(|k| !self.used.contains(k.as_str())) {
-            Some(k) => Err(Error::at(&self.key(k), ErrorKind::UnknownField(k.clone()))),
-            None => Ok(()),
-        }
-    }
-}
-
-fn wrong(path: &str, expected: &'static str, found: &Value) -> Error {
-    Error::at(
-        path,
-        ErrorKind::WrongType {
-            expected,
-            found: found.type_name(),
-        },
-    )
-}
-
-fn string<'v>(v: &'v Value, path: &str) -> R<&'v str> {
-    match v {
-        Value::Str(s) => Ok(s),
-        other => Err(wrong(path, "a string", other)),
-    }
-}
-
-fn parsed<T: FromStr>(v: &Value, path: &str) -> R<T>
-where
-    T::Err: fmt::Display,
-{
-    string(v, path)?
-        .parse()
-        .map_err(|e: T::Err| Error::at(path, ErrorKind::Invalid(e.to_string())))
-}
-
-/// A non-empty array.
-fn array<'v>(v: &'v Value, path: &str) -> R<&'v [Value]> {
-    match v {
-        Value::Array(a) if a.is_empty() => Err(Error::at(path, ErrorKind::Empty)),
-        Value::Array(a) => Ok(a),
-        other => Err(wrong(path, "an array", other)),
-    }
-}
-
-/// A non-empty object used as a map.
-fn map<'v>(v: &'v Value, path: &str) -> R<&'v BTreeMap<String, Value>> {
-    match v {
-        Value::Object(m) if m.is_empty() => Err(Error::at(path, ErrorKind::Empty)),
-        Value::Object(m) => Ok(m),
-        other => Err(wrong(path, "an object", other)),
-    }
-}
-
-fn rule<T>(path: &str, why: impl Into<String>) -> R<T> {
-    Err(Error::at(path, ErrorKind::Rule(why.into())))
-}
-
-/// An expression, which must be written in its canonical text.
-fn expr(v: &Value, path: &str) -> R<Expr> {
-    let text = string(v, path)?;
-    let e: Expr = text
-        .parse()
-        .map_err(|e: ordin_depexpr::Error| Error::at(path, ErrorKind::Invalid(e.to_string())))?;
-    if e.to_string() != text {
-        return rule(path, format!("write the expression as {:?}", e.to_string()));
-    }
-    Ok(e)
-}
-
-/// A value whose text must be its canonical form.
-fn canonical<T: FromStr + fmt::Display>(v: &Value, path: &str) -> R<T>
-where
-    T::Err: fmt::Display,
-{
-    let value: T = parsed(v, path)?;
-    if value.to_string() != string(v, path)? {
-        return rule(path, format!("write it as {:?}", value.to_string()));
-    }
-    Ok(value)
 }
 
 fn decode(v: &Value) -> R<Lock> {

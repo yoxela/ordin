@@ -45,6 +45,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "generation_parse"
+path = "fuzz_targets/generation_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "lock_parse"
 path = "fuzz_targets/lock_parse.rs"
 test = false

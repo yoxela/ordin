@@ -13,7 +13,15 @@
 //!                                      digest, mode 0444
 //! objects/meta/xx/<62 hex>.sig/<hex>   each signature of that manifest, exactly as the package
 //!                                      carried it, named by its BLAKE3 digest
+//! generations/<n>/generation.json      each generation's record, never changed
+//! refs/current, staged, committed, booted
+//!                                      which generation each is, by number and digest
+//! lock                                 shared to add objects, exclusive to number generations,
+//!                                      move refs and collect garbage
 //! ```
+//!
+//! A generation's status is what the refs say, not part of its record, so
+//! a record never changes once written. Locks are metadata objects.
 //!
 //! Nothing in the store is trusted because it is there:
 //!
@@ -37,6 +45,7 @@
 //! anything else.
 
 mod error;
+mod generation;
 mod object;
 mod verity;
 
@@ -47,6 +56,7 @@ use rustix::fs::{self as sys, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 pub use error::Error;
+pub use generation::{Locked, RefName};
 pub use object::Added;
 pub use verity::Verity;
 
@@ -55,8 +65,14 @@ use verity::{Fsverity, Kernel};
 /// A directory's mode.
 const DIR_MODE: u32 = 0o755;
 
+/// The store's lock file.
+const LOCK: &str = "lock";
+
 /// An object store, opened.
 pub struct Store {
+    root: OwnedFd,
+    generations: OwnedFd,
+    refs: OwnedFd,
     files: OwnedFd,
     meta: OwnedFd,
     verity: Verity,
@@ -149,6 +165,9 @@ impl Store {
         let objects = make_dir(&root, "objects", "objects/")?;
         make_dir(&objects, "files", "objects/files/")?;
         make_dir(&objects, "meta", "objects/meta/")?;
+        make_dir(&root, "generations", "generations/")?;
+        make_dir(&root, "refs", "refs/")?;
+        generation::make_lock(&root)?;
         Self::open(path, verity)
     }
 
@@ -175,6 +194,9 @@ impl Store {
         };
         let objects = open(&root, "objects", "objects/")?;
         Ok(Self {
+            generations: open(&root, "generations", "generations/")?,
+            refs: open(&root, "refs", "refs/")?,
+            root,
             files: open(&objects, "files", "objects/files/")?,
             meta: open(&objects, "meta", "objects/meta/")?,
             verity,

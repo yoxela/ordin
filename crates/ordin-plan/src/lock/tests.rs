@@ -154,7 +154,7 @@ fn only_canonical_bytes_are_read() {
     );
     assert_eq!(
         Lock::from_bytes(b"\xff").unwrap_err().to_string(),
-        "the lock isn't UTF-8"
+        "not UTF-8"
     );
     assert!(matches!(
         Lock::from_bytes(b"{").unwrap_err().kind,
@@ -171,13 +171,10 @@ fn only_canonical_bytes_are_read() {
         Lock::from_bytes(&vec![b' '; MAX_SIZE + 1])
             .unwrap_err()
             .to_string(),
-        format!(
-            "the lock is {} bytes, more than the {MAX_SIZE} allowed",
-            MAX_SIZE + 1
-        )
+        format!("{} bytes, more than the {MAX_SIZE} allowed", MAX_SIZE + 1)
     );
-    assert!(check_size(MAX_SIZE).is_ok());
-    assert!(check_size(MAX_SIZE + 1).is_err());
+    assert!(check_size(MAX_SIZE, MAX_SIZE).is_ok());
+    assert!(check_size(MAX_SIZE + 1, MAX_SIZE).is_err());
 }
 
 #[test]
@@ -313,7 +310,7 @@ fn every_rule_is_checked_and_names_its_field() {
         (
             r#""policy":{"prefer":{"cap:mta":"postfix"}}"#,
             r#""policy":{"prefer":{"cap:mta":"postfix"},"x":1}"#,
-            "policy.x: x isn't a field of a lock",
+            "policy.x: x isn't a field of this format",
         ),
         (
             r#""packages":["#,
@@ -388,7 +385,7 @@ fn every_rule_is_checked_and_names_its_field() {
         (
             r#""facets":["doc","runtime"],"manifest""#,
             r#""facets":["doc","runtime"],"manifesto":"x","manifest""#,
-            "packages[0].manifesto: manifesto isn't a field of a lock",
+            "packages[0].manifesto: manifesto isn't a field of this format",
         ),
         (
             r#""by":"nginx","chose":"bb and cc""#,
@@ -448,7 +445,7 @@ fn every_rule_is_checked_and_names_its_field() {
         (
             r#""reason":"fallback""#,
             r#""reason":"fallback","x":true"#,
-            "choices[1].x: x isn't a field of a lock",
+            "choices[1].x: x isn't a field of this format",
         ),
         (
             r#"{"chose":"openssh-server","reason":"lexical","requires":"cap:ssh-server"},"#,
@@ -468,7 +465,7 @@ fn every_rule_is_checked_and_names_its_field() {
         (
             r#""lock":1,"#,
             r#""lock":1,"extra":null,"#,
-            "extra: extra isn't a field of a lock",
+            "extra: extra isn't a field of this format",
         ),
     ];
     for (from, to, message) in cases {
@@ -529,10 +526,7 @@ fn choices_and_reasons_show_as_written() {
 fn errors_show_their_field() {
     let e = Error::at("packages[0].name", ErrorKind::Missing("x"));
     assert_eq!(e.to_string(), "packages[0].name: the field x is missing");
-    assert_eq!(
-        Error::whole(ErrorKind::NotUtf8).to_string(),
-        "the lock isn't UTF-8"
-    );
+    assert_eq!(Error::whole(ErrorKind::NotUtf8).to_string(), "not UTF-8");
     assert_eq!(
         ErrorKind::Json("bad".to_owned()).to_string(),
         "not acceptable JSON: bad"
