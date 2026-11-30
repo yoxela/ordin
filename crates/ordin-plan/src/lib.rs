@@ -13,7 +13,10 @@
 //! Nothing here does I/O, and no input makes it panic.
 
 mod error;
+mod generation;
+mod json;
 mod lock;
 
 pub use error::{Error, ErrorKind};
+pub use generation::{GENERATION_FORMAT, Generation, MAX_RECORD_SIZE, Parent, Ref, Usr};
 pub use lock::{Choice, Chosen, FORMAT, Lock, MAX_SIZE, Package, Policy, Reason};
