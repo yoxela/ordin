@@ -65,6 +65,21 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(&e, args.json),
         },
+        Command::Verify(args) if args.store => match verify::run_store(&args) {
+            Ok((path, found)) => {
+                if args.json {
+                    output::print(&output::store_json(&path, &found), &[]);
+                } else {
+                    output::print(&output::store_text(&path, &found), &[]);
+                }
+                if found.damaged() {
+                    ExitCode::from(verify::CORRUPT)
+                } else {
+                    ExitCode::SUCCESS
+                }
+            }
+            Err(e) => fail(&e, args.json),
+        },
         Command::Verify(args) => match verify::run(&args) {
             Ok(Checked::Intact(report)) => {
                 if args.json {

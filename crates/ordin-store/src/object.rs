@@ -336,6 +336,28 @@ impl Store {
         expected: &FileDigests,
         label: &str,
     ) -> Result<Added, Error> {
+        let mut verity = self.check_content(fd, expected, label)?;
+        if !verity {
+            // It is 0444 by now: the owner may write it only while
+            // fs-verity is enabled, and it is 0444 again whatever happens.
+            sys::fchmod(fd, Mode::from_raw_mode(ENABLING_MODE))
+                .map_err(|e| Error::io(format!("setting {label}'s mode"), e))?;
+            let enabled = self.enable(fd, expected, label);
+            Self::seal(fd, label)?;
+            verity = enabled?;
+        }
+        Ok(Added { new: false, verity })
+    }
+
+    /// Checks a file object without changing it: its size, and its
+    /// fs-verity digest as the kernel measures it, or both digests from
+    /// its bytes where it has no fs-verity. True if it has fs-verity.
+    pub(crate) fn check_content(
+        &self,
+        fd: &OwnedFd,
+        expected: &FileDigests,
+        label: &str,
+    ) -> Result<bool, Error> {
         let stat = regular(fd.as_fd(), label)?;
         if u64::try_from(stat.st_size).ok() != Some(expected.size) {
             return Err(Error::Corrupt {
@@ -347,7 +369,7 @@ impl Store {
             .fsverity
             .measure(fd.as_fd())
             .map_err(|e| Error::io(format!("measuring {label}"), e))?;
-        let verity = match measured {
+        match measured {
             Some(m) => {
                 if m != *expected.fsverity.bytes() {
                     return Err(Error::Corrupt {
@@ -355,7 +377,7 @@ impl Store {
                         why: format!("fs-verity measures {}", Digest::new(Algorithm::Sha256, m)),
                     });
                 }
-                true
+                Ok(true)
             }
             None => {
                 let got = digests_of(fd.as_fd(), expected.size, label)?;
@@ -368,17 +390,9 @@ impl Store {
                         ),
                     });
                 }
-                // It is 0444 by now: the owner may write it only while
-                // fs-verity is enabled, and it is 0444 again whatever
-                // happens.
-                sys::fchmod(fd, Mode::from_raw_mode(ENABLING_MODE))
-                    .map_err(|e| Error::io(format!("setting {label}'s mode"), e))?;
-                let enabled = self.enable(fd, expected, label);
-                Self::seal(fd, label)?;
-                enabled?
+                Ok(false)
             }
-        };
-        Ok(Added { new: false, verity })
+        }
     }
 
     /// Adds a metadata object: `bytes`, whose BLAKE3 digest must be

@@ -29,7 +29,7 @@ use crate::pack::Report;
 use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
 use crate::verify::{Report as Verification, Signer, Verdict};
-use ordin_store::Collected;
+use ordin_store::{Collected, Finding as StoreFinding, Problem, Verification as StoreCheck};
 
 fn text(s: impl ToString) -> Value {
     Value::Str(s.to_string())
@@ -274,6 +274,91 @@ pub fn gc_json(c: &Collected, dry_run: bool) -> String {
         ("kept", list(&c.kept)),
         ("meta", int(c.meta as u64)),
         ("removed", list(&c.removed)),
+    ]))
+}
+
+/// A finding's line: what it is about, what is wrong, and the
+/// generations it affects. Names come from the store's files, so the line
+/// is made safe for a terminal.
+fn finding(f: &StoreFinding) -> String {
+    let affects = if f.generations.is_empty() {
+        String::new()
+    } else {
+        let what = if f.generations.len() == 1 {
+            "generation"
+        } else {
+            "generations"
+        };
+        format!(" ({what} {})", numbers(&f.generations))
+    };
+    show::safe(&format!("  {}: {}{affects}", f.object, f.problem))
+}
+
+/// `ordin verify --store`'s result for people.
+pub fn store_text(path: &std::path::Path, v: &StoreCheck) -> String {
+    let (damage, orphans): (Vec<&StoreFinding>, Vec<&StoreFinding>) = v
+        .findings
+        .iter()
+        .partition(|f| !matches!(f.problem, Problem::Orphaned));
+    let mut lines = vec![
+        show::safe(&format!("store {}", path.display())),
+        format!(
+            "checked {}, {} and {}",
+            count(v.generations.len(), "generation"),
+            count(v.meta, "metadata object"),
+            count(v.files, "file object")
+        ),
+    ];
+    if damage.is_empty() {
+        lines.push("every generation is intact".to_owned());
+    } else {
+        lines.push(format!("damaged: {}", count(damage.len(), "problem")));
+        lines.extend(damage.iter().map(|f| finding(f)));
+    }
+    if !orphans.is_empty() {
+        lines.push(format!(
+            "orphaned: {}, which `ordin gc` removes",
+            count(orphans.len(), "object")
+        ));
+        lines.extend(orphans.iter().map(|f| finding(f)));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// `ordin verify --store`'s result as JSON.
+pub fn store_json(path: &std::path::Path, v: &StoreCheck) -> String {
+    let findings = v
+        .findings
+        .iter()
+        .map(|f| {
+            let (problem, why) = match &f.problem {
+                Problem::Missing => ("missing", None),
+                Problem::Corrupt(why) => ("corrupt", Some(why)),
+                Problem::Orphaned => ("orphaned", None),
+            };
+            let mut o = std::collections::BTreeMap::new();
+            o.insert("object".to_owned(), text(&f.object));
+            o.insert("problem".to_owned(), text(problem));
+            o.insert(
+                "generations".to_owned(),
+                Value::Array(f.generations.iter().map(|n| int(*n)).collect()),
+            );
+            if let Some(why) = why {
+                o.insert("why".to_owned(), text(why));
+            }
+            Value::Object(o)
+        })
+        .collect();
+    json::canonical(&object([
+        ("damaged", Value::Bool(v.damaged())),
+        ("files", int(v.files as u64)),
+        ("findings", Value::Array(findings)),
+        (
+            "generations",
+            Value::Array(v.generations.iter().map(|n| int(*n)).collect()),
+        ),
+        ("meta", int(v.meta as u64)),
+        ("store", text(path.display())),
     ]))
 }
 
