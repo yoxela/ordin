@@ -103,7 +103,8 @@ pub fn run(args: &ResolveArgs) -> Result<Resolution> {
     };
     let dir = LocalDir::open(&args.from, &trust)
         .with_context(|| format!("reading packages from {}", args.from.display()))?;
-    let request = Request::new(arch, args.requires.clone());
+    let mut request = Request::new(arch, args.requires.clone());
+    request.soft = !args.no_recommends;
     let outcome = match solve(&dir.candidates(0), &request) {
         Ok(lock) => {
             let bytes = lock.to_canonical_bytes()?;

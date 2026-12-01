@@ -151,8 +151,59 @@ fn some_solution(cands: &[Candidate], request: &[Expr]) -> bool {
     }
 }
 
+/// A universe whose packages also recommend and supplement.
+fn soft_universe() -> impl Strategy<Value = Vec<Candidate>> {
+    (
+        universe(),
+        proptest::collection::vec(
+            (
+                proptest::collection::vec(expr(), 0..2),
+                proptest::collection::vec(expr(), 0..2),
+            ),
+            NAMES.len() * 2,
+        ),
+    )
+        .prop_map(|(mut cands, soft)| {
+            for (cand, (recommends, supplements)) in cands.iter_mut().zip(soft) {
+                cand.recommends = recommends.iter().map(|e| e.parse().unwrap()).collect();
+                cand.supplements = supplements.iter().map(|e| e.parse().unwrap()).collect();
+            }
+            cands
+        })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn soft_dependencies_only_ever_add_to_the_hard_solution(
+        cands in soft_universe(),
+        request in proptest::collection::vec(expr(), 1..3),
+    ) {
+        let request: Vec<Expr> = request.iter().map(|e| e.parse().unwrap()).collect();
+        let text = describe(&cands, &request);
+        let mut hard_only = Request::new(Arch::X86_64, request.clone());
+        hard_only.soft = false;
+        let hard = solve(&cands, &hard_only);
+        let soft = solve(&cands, &Request::new(Arch::X86_64, request));
+        match (hard, soft) {
+            (Ok(hard), Ok(soft)) => {
+                check(&soft, &cands);
+                for h in &hard.packages {
+                    prop_assert!(
+                        soft.packages.iter().any(|p| p.name == h.name
+                            && p.manifest == h.manifest
+                            && h.facets.is_subset(&p.facets)),
+                        "{} changed:\n{}", h.name, text
+                    );
+                }
+                let bytes = soft.to_canonical_bytes().unwrap();
+                prop_assert_eq!(ordin_plan::Lock::from_bytes(&bytes).unwrap().0, soft);
+            }
+            (Err(Error::Unsolvable(_)), Err(Error::Unsolvable(_))) => {}
+            (hard, soft) => prop_assert!(false, "{:?} but {:?}\n{}", hard, soft, text),
+        }
+    }
 
     #[test]
     fn the_solver_finds_a_valid_lock_exactly_when_one_exists(

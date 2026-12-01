@@ -10,6 +10,11 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-213: recommends and supplements.
+  - After the hard requirements, the solver installs what installed packages recommend and the packages whose `supplements` hold for what is installed, as far as each can be without changing a hard choice: every package already chosen must stay, the same one, with at least its facets. It tries them all at once, then one at a time, and again with what the new packages bring, until nothing is new. A supplement installs the package itself, never another that provides its name.
+  - The lock gains `soft` (format 1, `LOCK.md`): each recommend or supplement tried, by package, as `installed`, `missing` (it can't be installed at all, even alone) or `conflicts`. An `or` in a recommend is recorded as a choice of its package. Every step is deterministic, so the lock is too.
+  - Recipes gain `recommends` and `supplements` in `[package]`, which `ordin pack` writes into the manifest.
+  - `ordin resolve` lists them, and `--no-recommends` (`Request::soft`) turns both off.
 - ORD-211: explanations. A request that can't be met is explained by Ordin, not by resolvo's own text: `ordin-solve` walks resolvo's conflict graph and writes it as an indented chain, one step a line, from the request through each requirement as written (with its `if`, and `or` rather than `|`) to what stops it.
   - Each dead end says why: nothing provides an atom; nothing matches a version, naming the versions there are (and the machine of any built for another); two versions of one package; a `conflicts` or `not` and what it rules out; or why a package is excluded.
   - The model's facet and condition proxies never appear. A package reached twice is explained once ("as above"), each conflict is told once, at the step where the chain stops, and an explanation is cut after 12 steps and 40 lines, since a repository may be hostile.

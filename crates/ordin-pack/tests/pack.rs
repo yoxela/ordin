@@ -629,6 +629,8 @@ mod packing {
 requires = ["file:/usr/bin/sh", "cap:greeter >= 1"]
 provides = ["cap:hello = 2"]
 conflicts = ["goodbye"]
+recommends = ["hello-doc"]
+supplements = ["cap:greeter"]
 
 [[user]]
 name = "hello"
@@ -731,6 +733,10 @@ extra = ["/usr/lib/hello"]
         assert_eq!(texts(&m.provides), provides);
         assert_eq!(texts(&m.conflicts), ["goodbye"]);
         assert!(plain.manifest.conflicts.is_empty());
+        assert_eq!(texts(&m.recommends), ["hello-doc"]);
+        assert_eq!(texts(&m.supplements), ["cap:greeter"]);
+        assert!(plain.manifest.recommends.is_empty());
+        assert!(plain.manifest.supplements.is_empty());
         // Declarations, as declared.
         let d = declared(RECIPE);
         assert_eq!(m.declares.users, d.users);

@@ -15,6 +15,7 @@ use ordin_version::Version;
 /// A candidate: `name`, `version`, then fields as `key: value; value`.
 ///
 /// `arch: noarch`, `requires: a >= 1; b or c`, `conflicts: d`,
+/// `recommends: e`, `supplements: f`,
 /// `provides: cap:x = 1; cap:y`, `facets: runtime*; doc` (`*` marks a
 /// default), `priority: 10`. Without `facets`, a package has `runtime` by
 /// default.
@@ -28,6 +29,8 @@ pub fn c(name: &str, version: &str, fields: &[(&str, &str)]) -> Candidate {
         provides: Vec::new(),
         requires: Vec::new(),
         conflicts: Vec::new(),
+        recommends: Vec::new(),
+        supplements: Vec::new(),
         priority: 0,
     };
     for (key, value) in fields {
@@ -36,6 +39,8 @@ pub fn c(name: &str, version: &str, fields: &[(&str, &str)]) -> Candidate {
             "arch" => cand.arch = value.parse().unwrap(),
             "requires" => cand.requires = items.map(|e| e.parse().unwrap()).collect(),
             "conflicts" => cand.conflicts = items.map(|e| e.parse().unwrap()).collect(),
+            "recommends" => cand.recommends = items.map(|e| e.parse().unwrap()).collect(),
+            "supplements" => cand.supplements = items.map(|e| e.parse().unwrap()).collect(),
             "provides" => cand.provides = items.map(provide).collect(),
             "facets" => {
                 cand.facets = items
@@ -102,6 +107,8 @@ pub fn sample() -> (Vec<Candidate>, Vec<String>) {
                 .iter()
                 .map(|e| e.parse().unwrap())
                 .collect(),
+            recommends: Vec::new(),
+            supplements: Vec::new(),
             priority: 0,
         });
     }

@@ -402,6 +402,15 @@ pub fn resolve_text(r: &Resolution) -> String {
                 c.requires, c.chose, c.reason
             )));
         }
+        if !lock.soft.is_empty() {
+            lines.push("recommends and supplements:".to_owned());
+        }
+        for x in &lock.soft {
+            lines.push(show::safe(&format!(
+                "  {} {} {}: {}",
+                x.by, x.kind, x.requires, x.result
+            )));
+        }
     }
     if !r.skipped.is_empty() {
         lines.push("skipped:".to_owned());

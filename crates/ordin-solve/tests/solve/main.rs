@@ -15,3 +15,5 @@ mod policy;
 mod properties;
 #[cfg(test)]
 mod sample;
+#[cfg(test)]
+mod soft;

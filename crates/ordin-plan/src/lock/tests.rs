@@ -60,6 +60,32 @@ fn sample() -> Lock {
                 reason: Reason::Fallback,
             },
         ],
+        soft: vec![
+            Soft {
+                by: name("nginx"),
+                kind: SoftKind::Recommends,
+                requires: e("geoip-database"),
+                result: SoftResult::Missing,
+            },
+            Soft {
+                by: name("postfix"),
+                kind: SoftKind::Supplements,
+                requires: e("cap:mta"),
+                result: SoftResult::Installed,
+            },
+            Soft {
+                by: name("lang-fr"),
+                kind: SoftKind::Supplements,
+                requires: e("nginx"),
+                result: SoftResult::Conflicts,
+            },
+            Soft {
+                by: name("nginx"),
+                kind: SoftKind::Recommends,
+                requires: e("exim4 or sendmail"),
+                result: SoftResult::Conflicts,
+            },
+        ],
     }
 }
 
@@ -67,6 +93,7 @@ fn sorted(mut lock: Lock) -> Lock {
     lock.request.sort_by_key(ToString::to_string);
     lock.packages.sort_by(|a, b| a.name.cmp(&b.name));
     lock.choices.sort_by(choice_order);
+    lock.soft.sort_by(soft_order);
     lock
 }
 
@@ -80,7 +107,11 @@ const SAMPLE: &str = concat!(
     r#"{"arch":"noarch","manifest":"MANIFEST_openssh-server","name":"openssh-server","version":"1.0-1"},"#,
     r#"{"arch":"x86_64","manifest":"MANIFEST_postfix","name":"postfix","version":"1.0-1"}],"#,
     r#""policy":{"prefer":{"cap:mta":"postfix"}},"#,
-    r#""request":["cap:ssh-server","nginx[doc] >= 1.0"]}"#
+    r#""request":["cap:ssh-server","nginx[doc] >= 1.0"],"soft":["#,
+    r#"{"by":"lang-fr","kind":"supplements","requires":"nginx","result":"conflicts"},"#,
+    r#"{"by":"nginx","kind":"recommends","requires":"exim4 or sendmail","result":"conflicts"},"#,
+    r#"{"by":"nginx","kind":"recommends","requires":"geoip-database","result":"missing"},"#,
+    r#"{"by":"postfix","kind":"supplements","requires":"cap:mta","result":"installed"}]}"#
 );
 
 fn sample_text() -> String {
@@ -111,6 +142,7 @@ fn a_lock_encodes_canonically_and_reads_back() {
         policy: Policy::default(),
         packages: Vec::new(),
         choices: Vec::new(),
+        soft: Vec::new(),
     };
     let bytes = empty.to_canonical_bytes().unwrap();
     assert_eq!(bytes, br#"{"arch":"aarch64","lock":1}"#);
@@ -193,6 +225,7 @@ fn a_lock_too_large_to_write_is_refused() {
         policy: Policy::default(),
         packages: Vec::new(),
         choices: Vec::new(),
+        soft: Vec::new(),
     };
     assert!(matches!(
         lock.to_canonical_bytes().unwrap_err().kind,
@@ -466,6 +499,67 @@ fn every_rule_is_checked_and_names_its_field() {
             r#""lock":1,"#,
             r#""lock":1,"extra":null,"#,
             "extra: extra isn't a field of this format",
+        ),
+        (
+            r#""requires":"cap:mta","result":"installed""#,
+            r#""requires":"cap:mta","result":"missing""#,
+            "soft[3].by: postfix is installed, so it wasn't skipped",
+        ),
+        (
+            r#""requires":"cap:mta","result":"installed""#,
+            r#""requires":"cap:mta","result":"conflicts""#,
+            "soft[3].by: postfix is installed, so it wasn't skipped",
+        ),
+        (
+            r#""by":"lang-fr","kind":"supplements","requires":"nginx","result":"conflicts""#,
+            r#""by":"lang-fr","kind":"supplements","requires":"nginx","result":"installed""#,
+            "soft[0].by: lang-fr isn't one of the lock's packages",
+        ),
+        (
+            r#""by":"lang-fr","kind":"supplements""#,
+            r#""by":"lang-fr","kind":"recommends""#,
+            "soft[0].by: lang-fr isn't one of the lock's packages",
+        ),
+        (
+            r#""kind":"supplements","requires":"nginx""#,
+            r#""kind":"suggests","requires":"nginx""#,
+            "soft[0].kind: \"suggests\" isn't one of recommends, supplements",
+        ),
+        (
+            r#""requires":"geoip-database","result":"missing""#,
+            r#""requires":"geoip-database","result":"maybe""#,
+            "soft[2].result: \"maybe\" isn't one of installed, missing, conflicts",
+        ),
+        (
+            r#""requires":"geoip-database","result":"missing""#,
+            r#""requires":"geoip-database ","result":"missing""#,
+            "soft[2].requires: write the expression as \"geoip-database\"",
+        ),
+        (r#""by":"lang-fr","#, r#""by":"Lang","#, "soft[0].by: "),
+        (
+            r#""requires":"exim4 or sendmail""#,
+            r#""requires":"geoip-database""#,
+            "soft[2]: soft entries must be sorted by package, kind and expression, one each",
+        ),
+        (
+            r#""kind":"recommends","requires":"exim4 or sendmail","result":"conflicts""#,
+            r#""kind":"supplements","requires":"exim4 or sendmail","result":"installed""#,
+            "soft[2]: soft entries must be sorted by package, kind and expression, one each",
+        ),
+        (
+            r#""by":"lang-fr","kind":"supplements","requires":"nginx","result":"conflicts""#,
+            r#""by":"postfix","kind":"recommends","requires":"nginx","result":"installed""#,
+            "soft[1]: soft entries must be sorted by package, kind and expression, one each",
+        ),
+        (
+            r#""result":"installed"}]"#,
+            r#""result":"installed","x":1}]"#,
+            "soft[3].x: x isn't a field of this format",
+        ),
+        (
+            r#""soft":["#,
+            r#""soft":[],"was":["#,
+            "soft: empty; leave the field out instead",
         ),
     ];
     for (from, to, message) in cases {

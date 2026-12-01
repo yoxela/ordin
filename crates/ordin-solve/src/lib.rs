@@ -24,14 +24,16 @@
 //! stops after the request's budget, and a panic inside resolvo is caught
 //! and returned as an error.
 //!
-//! Recommends and supplements are not resolved yet (ORD-213), and
-//! `obsoletes` waits for upgrades.
+//! Recommends and supplements are resolved after the hard requirements,
+//! and never change what those chose: see the `soft` module. `obsoletes`
+//! waits for upgrades.
 
 mod choose;
 mod explain;
 mod input;
 mod model;
 mod provider;
+mod soft;
 
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -69,7 +71,23 @@ pub fn solve(candidates: &[Candidate], request: &Request) -> Result<Lock, Error>
     sorted.dedup_by(|later, kept| later.manifest == kept.manifest);
     // A budget too large to add to the clock is no deadline.
     let deadline = Instant::now().checked_add(request.budget);
-    let mut universe = model::Universe::new(&sorted, request);
+    let hard = run(&sorted, request, &[], deadline)?;
+    if request.soft {
+        soft::resolve(&sorted, request, deadline, hard)
+    } else {
+        Ok(hard)
+    }
+}
+
+/// One resolution of `request` and `wishes` against the sorted
+/// `candidates`, by `deadline`.
+pub(crate) fn run(
+    candidates: &[Candidate],
+    request: &Request,
+    wishes: &[model::Wish],
+    deadline: Option<Instant>,
+) -> Result<Lock, Error> {
+    let mut universe = model::Universe::new(candidates, request, wishes);
     let root = std::mem::take(&mut universe.root);
     if let Some(why) = root.unknown {
         return Err(Error::Unsolvable(format!("the request: {why}")));

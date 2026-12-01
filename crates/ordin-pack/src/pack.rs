@@ -541,6 +541,8 @@ pub fn pack(options: &PackOptions, out: &Output) -> Result<Packed, PackError> {
         .chain(declared.provides.iter().cloned())
         .collect();
     manifest.conflicts.clone_from(&declared.conflicts);
+    manifest.recommends.clone_from(&declared.recommends);
+    manifest.supplements.clone_from(&declared.supplements);
     manifest.declares.users.clone_from(&declared.users);
     manifest.declares.groups.clone_from(&declared.groups);
     manifest.declares.units.clone_from(&declared.units);

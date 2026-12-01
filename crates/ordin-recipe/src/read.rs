@@ -315,9 +315,11 @@ const PACKAGE: &[&str] = &[
     "license",
     "name",
     "provides",
+    "recommends",
     "release",
     "requires",
     "summary",
+    "supplements",
     "version",
 ];
 
@@ -479,6 +481,8 @@ fn package(
     };
     d.requires = list("requires")?;
     d.conflicts = list("conflicts")?;
+    d.recommends = list("recommends")?;
+    d.supplements = list("supplements")?;
     d.provides = get(&t, "provides")
         .map(|v| r.parsed_list::<Provide>(v, "a provide such as \"cap:foo = 1.0\""))
         .transpose()?

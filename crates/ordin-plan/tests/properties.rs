@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ordin_core::{Arch, Digest, Facet};
 use ordin_depexpr::Expr;
-use ordin_plan::{Choice, Chosen, Lock, Package, Policy, Reason};
+use ordin_plan::{Choice, Chosen, Lock, Package, Policy, Reason, Soft, SoftKind, SoftResult};
 use proptest::prelude::*;
 
 /// Package names, each starting with `p`, so none is a keyword of the
@@ -42,8 +42,17 @@ fn lock() -> impl Strategy<Value = Lock> {
             0..6,
         ),
         proptest::collection::btree_set("r[a-z0-9]{1,6}", 0..4),
+        proptest::collection::vec(
+            (
+                any::<prop::sample::Index>(),
+                any::<bool>(),
+                0..SoftResult::ALL.len(),
+                0..4u8,
+            ),
+            0..6,
+        ),
     )
-        .prop_map(|(arch, names, details, choices, request)| {
+        .prop_map(|(arch, names, details, choices, request, soft)| {
             let packages: Vec<Package> = names
                 .iter()
                 .zip(&details)
@@ -94,10 +103,45 @@ fn lock() -> impl Strategy<Value = Lock> {
                     .map(|r| r.parse().unwrap_or_else(|_| unreachable!()))
                     .collect(),
                 policy: Policy { prefer },
+                soft: soft_entries(&packages, &soft),
                 packages,
                 choices: keyed.into_values().collect(),
             }
         })
+}
+
+/// Soft entries for installed packages: recommends with any result, and
+/// supplements that were installed. One per package, kind and expression,
+/// sorted.
+fn soft_entries(
+    packages: &[Package],
+    drawn: &[(prop::sample::Index, bool, usize, u8)],
+) -> Vec<Soft> {
+    let mut keyed = BTreeMap::new();
+    if packages.is_empty() {
+        return Vec::new();
+    }
+    for (index, supplements, result, n) in drawn {
+        let p = &packages[index.index(packages.len())];
+        let (kind, result) = if *supplements {
+            (SoftKind::Supplements, SoftResult::Installed)
+        } else {
+            (SoftKind::Recommends, SoftResult::ALL[*result])
+        };
+        let requires: Expr = format!("cap:s{n}")
+            .parse()
+            .unwrap_or_else(|_| unreachable!());
+        keyed.insert(
+            (p.name.clone(), kind, requires.to_string()),
+            Soft {
+                by: p.name.clone(),
+                kind,
+                requires,
+                result,
+            },
+        );
+    }
+    keyed.into_values().collect()
 }
 
 proptest! {

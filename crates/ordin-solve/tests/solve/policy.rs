@@ -48,6 +48,7 @@ fn installed_lock(cands: &[&Candidate]) -> Lock {
             })
             .collect(),
         choices: Vec::new(),
+        soft: Vec::new(),
     }
 }
 
