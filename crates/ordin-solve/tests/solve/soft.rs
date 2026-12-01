@@ -71,12 +71,26 @@ fn a_recommend_never_changes_a_hard_choice() {
         c("plugin", "1", &[("requires", "lib >= 2")]),
         c("lib", "1", &[]),
         c("lib", "2", &[]),
+        // An older libc would meet the recommend, but the hard solution
+        // chose the newest, which stays.
+        c(
+            "shell",
+            "1",
+            &[("requires", "libc"), ("recommends", "old-plugin")],
+        ),
+        c("old-plugin", "1", &[("requires", "libc < 2")]),
+        c("libc", "1", &[]),
+        c("libc", "2", &[]),
     ];
-    let lock = resolve(&cands, &["web", "tool"]);
-    assert_eq!(installed(&lock), ["lib 1", "nginx 1", "tool 1", "web 1"]);
+    let lock = resolve(&cands, &["web", "tool", "shell"]);
+    assert_eq!(
+        installed(&lock),
+        ["lib 1", "libc 2", "nginx 1", "shell 1", "tool 1", "web 1"]
+    );
     assert_eq!(
         lock.soft,
         [
+            soft("shell", Recommends, "old-plugin", Conflicts),
             soft("tool", Recommends, "plugin", Conflicts),
             soft("web", Recommends, "mod-php", Conflicts),
         ]
