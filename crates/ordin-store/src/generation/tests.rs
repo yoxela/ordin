@@ -37,6 +37,7 @@ fn lock(arch: Arch) -> Lock {
         policy: Policy::default(),
         packages: Vec::new(),
         choices: Vec::new(),
+        soft: Vec::new(),
     }
 }
 

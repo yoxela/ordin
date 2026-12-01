@@ -3,7 +3,7 @@
 
 # The Ordin lock, format 1
 
-A lock records what a resolution chose: every package, by the identity of its manifest, with the facets installed; every requirement that more than one package could have satisfied, with the one taken and the policy rule that took it; and what was asked for, under which policy. The same packages, request and policy always give the same lock, so a generation can be rebuilt exactly from it. A lock's identity is the BLAKE3 digest of its canonical bytes.
+A lock records what a resolution chose: every package, by the identity of its manifest, with the facets installed; every requirement that more than one package could have satisfied, with the one taken and the policy rule that took it; every recommend and supplement that installed something or was skipped; and what was asked for, under which policy. The same packages, request and policy always give the same lock, so a generation can be rebuilt exactly from it. A lock's identity is the BLAKE3 digest of its canonical bytes.
 
 This document is the reference for every field. `ordin-plan` implements it, and a lock that doesn't follow it is refused. `ordin-solve` writes locks.
 
@@ -34,6 +34,7 @@ The manifest's rules (`ordin-manifest`'s `SCHEMA.md`) hold here too:
 | `policy` | object | no | The preference policy beyond the default; see Policy |
 | `packages` | array of objects | no | Every package, sorted by name, one per name; see Packages |
 | `choices` | array of objects | no | Every requirement with alternatives; see Choices |
+| `soft` | array of objects | no | Every recommend and supplement that installed something or was skipped; see Soft |
 
 ### Packages
 
@@ -72,6 +73,17 @@ The preference policy ranks the alternatives of a choice by these rules, in this
 | `lexical` | It sorts first, by name: providers of one atom, which have no written order |
 | `fallback` | Every alternative ranked before it couldn't be installed with the rest |
 
+### Soft
+
+Recommends and supplements are resolved after the hard requirements, and never change what those chose: a recommend, or a package that supplements what is installed, is installed only if every package already chosen stays, the same one, with at least its facets. Each one tried is recorded here; one that what is installed already meets is not. A recommend taken is a requirement its package wrote, so an `or` in it is recorded under Choices with that package as `by`. Entries are sorted by `by`, then `kind` (`recommends` first), then the text of `requires`, one each.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `by` | *name* | yes | The package that wrote it: the recommending package, which is one of `packages`; or the supplementing package, which is one of `packages` exactly when `result` is `installed` |
+| `kind` | string | yes | `recommends` or `supplements` |
+| `requires` | *expr* | yes | The expression as written: what is recommended, or what the package supplements |
+| `result` | string | yes | `installed`: it was installed, with what it needs. `missing`: nothing that meets it can be installed at all, even on its own. `conflicts`: it can't be installed without breaking or changing what the hard requirements chose |
+
 ### Policy
 
 | Field | Type | Required | Meaning |
@@ -96,6 +108,10 @@ Shown spaced for reading; the lock itself has no whitespace.
     {"arch": "x86_64", "manifest": "blake3:…", "name": "postfix", "version": "3.10.4-1"}
   ],
   "policy": {"prefer": {"cap:mta": "postfix"}},
-  "request": ["cap:ssh-server", "nginx[doc] >= 1.26"]
+  "request": ["cap:ssh-server", "nginx[doc] >= 1.26"],
+  "soft": [
+    {"by": "nginx", "kind": "recommends", "requires": "geoip-database", "result": "missing"},
+    {"by": "nginx-lang-fr", "kind": "supplements", "requires": "nginx", "result": "conflicts"}
+  ]
 }
 ```

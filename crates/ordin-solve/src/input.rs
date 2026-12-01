@@ -34,6 +34,10 @@ pub struct Candidate {
     pub requires: Vec<Expr>,
     /// What must not hold when it is installed.
     pub conflicts: Vec<Expr>,
+    /// What to install too, if it can be.
+    pub recommends: Vec<Expr>,
+    /// When to install it: if any of these holds for what is installed.
+    pub supplements: Vec<Expr>,
     /// Its repository's priority: higher is preferred. Every package from
     /// one source has the same.
     pub priority: i64,
@@ -63,6 +67,8 @@ impl Candidate {
                 .collect(),
             requires,
             conflicts: manifest.conflicts.clone(),
+            recommends: manifest.recommends.clone(),
+            supplements: manifest.supplements.clone(),
             priority,
         }
     }
@@ -84,11 +90,14 @@ pub struct Request {
     pub level: BTreeSet<PackageName>,
     /// How long the solver may run before it gives up.
     pub budget: Duration,
+    /// Whether to install what installed packages recommend, and the
+    /// packages that supplement them.
+    pub soft: bool,
 }
 
 impl Request {
     /// A request for `requires` on `arch`, with nothing installed, the
-    /// default policy and [`DEFAULT_BUDGET`].
+    /// default policy, [`DEFAULT_BUDGET`] and soft dependencies.
     #[must_use]
     pub fn new(arch: Arch, requires: Vec<Expr>) -> Self {
         Self {
@@ -98,6 +107,7 @@ impl Request {
             policy: Policy::default(),
             level: BTreeSet::new(),
             budget: DEFAULT_BUDGET,
+            soft: true,
         }
     }
 }

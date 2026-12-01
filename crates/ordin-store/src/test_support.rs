@@ -120,6 +120,7 @@ pub(crate) fn lock(packages: &[(&str, Digest, &[&str])]) -> Lock {
             })
             .collect(),
         choices: Vec::new(),
+        soft: Vec::new(),
     }
 }
 

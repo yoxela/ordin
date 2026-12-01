@@ -196,6 +196,10 @@ pub struct ResolveArgs {
         conflicts_with_all = ["trust", "identity", "issuer", "trusted_root"]
     )]
     pub unchecked: bool,
+    /// Install only what is required: not what packages recommend, nor
+    /// the packages that supplement them.
+    #[arg(long)]
+    pub no_recommends: bool,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

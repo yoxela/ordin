@@ -599,6 +599,8 @@ mod tests {
                 .iter()
                 .map(|e| e.parse().unwrap_or_else(|_| unreachable!()))
                 .collect(),
+            recommends: Vec::new(),
+            supplements: Vec::new(),
             priority: 0,
         }
     }
@@ -624,7 +626,7 @@ mod tests {
             ),
             candidate("bb", "1", &["not (aa and cc)", "cc if (dd or ee)"], &[]),
         ];
-        let u = Universe::new(&cands, &request(&["aa", "bb or cc", "not dd"]));
+        let u = Universe::new(&cands, &request(&["aa", "bb or cc", "not dd"]), &[]);
         assert_eq!(u.records.len(), u.unions.len());
         for (record, union) in u.records.iter().zip(&u.unions) {
             let sets: Vec<VersionSetId> = record.sets.iter().map(|(s, _)| *s).collect();
@@ -649,7 +651,7 @@ mod tests {
             candidate("aa", "1", &[], &[]),
             candidate("aa", "2", &[], &[]),
         ];
-        let u = Universe::new(&cands, &request(&[]));
+        let u = Universe::new(&cands, &request(&[]), &[]);
         let mut g = graph();
         let one = g
             .graph
@@ -674,7 +676,7 @@ mod tests {
             candidate("aa", "1", &[], &[]),
             candidate("aa", "2", &[], &[]),
         ];
-        let u = Universe::new(&cands, &request(&["aa = 1"]));
+        let u = Universe::new(&cands, &request(&["aa = 1"]), &[]);
         let requirement = u.root.requirements[0].requirement;
         let mut g = graph();
         let one = g
@@ -700,7 +702,7 @@ mod tests {
     #[test]
     fn nodes_and_edges_never_told_have_plain_texts() {
         let cands = [candidate("aa", "1", &[], &[])];
-        let u = Universe::new(&cands, &request(&["aa"]));
+        let u = Universe::new(&cands, &request(&["aa"]), &[]);
         let requirement = u.root.requirements[0].requirement;
         let mut g = graph();
         let nothing = g.graph.add_node(ConflictNode::UnresolvedDependency);
@@ -731,7 +733,7 @@ mod tests {
             },
             candidate("zz", "1", &["dd if tool[doc]", "ee if aa"], &[]),
         ];
-        let u = Universe::new(&cands, &request(&["tool[doc]"]));
+        let u = Universe::new(&cands, &request(&["tool[doc]"]), &[]);
         let kind_of = |f: fn(&SolvableKind) -> bool| {
             u.solvables
                 .iter()
@@ -775,7 +777,7 @@ mod tests {
             candidate("aa", "1", &[], &[]),
             candidate("aa", "2", &[], &[]),
         ];
-        let u = Universe::new(&cands, &request(&[]));
+        let u = Universe::new(&cands, &request(&[]), &[]);
         let mut g = graph();
         let one = g
             .graph
@@ -805,7 +807,7 @@ mod tests {
     #[test]
     fn what_the_request_rules_out_is_told_at_the_request() {
         let cands = [candidate("aa", "1", &[], &[])];
-        let u = Universe::new(&cands, &request(&["not aa"]));
+        let u = Universe::new(&cands, &request(&["not aa"]), &[]);
         let set = u.root.constrains[0];
         let mut g = graph();
         let aa = g

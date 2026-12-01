@@ -3,8 +3,8 @@
 
 //! The solver (ORD-210), on universes read from text: the first line is
 //! the request, and each other line a package,
-//! `name version | provides | requires | conflicts`, each list separated
-//! by `;`. Whatever is malformed is skipped. The solver must never fail
+//! `name version | provides | requires | conflicts | recommends |
+//! supplements`, each list separated by `;`. Whatever is malformed is skipped. The solver must never fail
 //! with an internal error, and every lock it gives must be valid in its
 //! format and as an installation.
 
@@ -40,6 +40,8 @@ fn candidate(line: &str) -> Option<Candidate> {
         .collect();
     let requires = exprs(parts.next().unwrap_or(""));
     let conflicts = exprs(parts.next().unwrap_or(""));
+    let recommends = exprs(parts.next().unwrap_or(""));
+    let supplements = exprs(parts.next().unwrap_or(""));
     Some(Candidate {
         manifest: Digest::blake3(line.as_bytes()),
         name,
@@ -52,6 +54,8 @@ fn candidate(line: &str) -> Option<Candidate> {
         provides,
         requires,
         conflicts,
+        recommends,
+        supplements,
         priority: 0,
     })
 }

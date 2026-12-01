@@ -51,6 +51,8 @@ Each key here can also be given on the command line, and the command line wins.
 | `requires` | array of strings | | Requirements besides the inferred ones, each a dependency expression: `"libfoo >= 1.2"`, `"so:libssl.so.3 or so:libssl.so.1"` |
 | `provides` | array of strings | | Provides besides the inferred ones: an atom, optionally `= version` for package and `cap:` atoms |
 | `conflicts` | array of strings | | Dependency expressions that may not be installed with the package |
+| `recommends` | array of strings | | Dependency expressions to install with the package when they can be, without changing what its requirements chose: `"nginx-doc"` |
+| `supplements` | array of strings | | Install the package when one of these dependency expressions holds for what is installed: `"nginx"` for a language pack of nginx |
 
 Requirements and provides are added to the inferred ones; one that is both inferred and declared is recorded once.
 

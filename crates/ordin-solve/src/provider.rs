@@ -191,6 +191,8 @@ mod tests {
                 .map(|e| e.parse().unwrap_or_else(|_| unreachable!()))
                 .collect(),
             conflicts: Vec::new(),
+            recommends: Vec::new(),
+            supplements: Vec::new(),
             priority: 0,
         }
     }
@@ -203,7 +205,7 @@ mod tests {
             candidate("cc", "1", &["dd if aa"]),
         ];
         let p = Provider {
-            universe: Universe::new(&cands, &Request::new(Arch::X86_64, Vec::new())),
+            universe: Universe::new(&cands, &Request::new(Arch::X86_64, Vec::new()), &[]),
             deadline: None,
         };
         let (one, two) = (SolvableId::from_index(0), SolvableId::from_index(1));

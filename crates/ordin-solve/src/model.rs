@@ -139,6 +139,25 @@ pub(crate) struct Rank {
     pub(crate) text: String,
 }
 
+/// A soft requirement taken, as a requirement written by its package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Wish {
+    /// The package that wrote it.
+    pub(crate) by: PackageName,
+    /// What it requires.
+    pub(crate) wants: Wants,
+}
+
+/// What a wish requires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Wants {
+    /// A recommend: the expression.
+    Expr(Expr),
+    /// A supplement: the package itself, never something that provides
+    /// its name.
+    Itself,
+}
+
 /// What a requirement was, for recording choices after solving.
 #[derive(Clone, Debug)]
 pub(crate) struct Record {
@@ -202,8 +221,9 @@ struct Owner {
 
 impl<'c> Universe<'c> {
     /// Builds the universe: `candidates` must be sorted and without
-    /// duplicate identities.
-    pub(crate) fn new(candidates: &'c [Candidate], request: &Request) -> Self {
+    /// duplicate identities. `wishes` are required with the request, each
+    /// written by its package.
+    pub(crate) fn new(candidates: &'c [Candidate], request: &Request, wishes: &[Wish]) -> Self {
         let mut u = Universe {
             candidates,
             names: Vec::new(),
@@ -268,6 +288,26 @@ impl<'c> Universe<'c> {
         let mut root = Deps::default();
         for e in &request.requires {
             u.lower(e, true, &owner, &mut root);
+        }
+        for w in wishes {
+            let owner = Owner {
+                solvable: None,
+                by: Some(w.by.clone()),
+            };
+            match &w.wants {
+                Wants::Expr(e) => u.lower(e, true, &owner, &mut root),
+                Wants::Itself => {
+                    let name = u.name(NameKind::Package(w.by.clone()));
+                    let set = u.set(name, Pred::Own(None));
+                    let rank = u.rank(name, None);
+                    let itself = Expr::Req(Requirement {
+                        atom: Atom::Package(w.by.clone()),
+                        constraint: None,
+                        facets: BTreeSet::new(),
+                    });
+                    u.require(&owner, itself, vec![(set, rank)], false, &mut root);
+                }
+            }
         }
         u.root = root;
         for (s, proxy) in std::mem::take(&mut u.pending) {

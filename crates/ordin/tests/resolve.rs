@@ -35,6 +35,20 @@ mod resolve {
     /// Packs `pkgs/FILE.ordin`: package `name` at `version`, for `arch`,
     /// requiring `requires`.
     fn pack(dir: &Path, file: &str, name: &str, version: &str, arch: &str, requires: &[&str]) {
+        let requires: Vec<String> = requires.iter().map(|r| format!("\"{r}\"")).collect();
+        pack_with(
+            dir,
+            file,
+            name,
+            version,
+            arch,
+            &format!("requires = [{}]\n", requires.join(", ")),
+        );
+    }
+
+    /// Packs `pkgs/FILE.ordin` with `more` added to the recipe's
+    /// `[package]` table.
+    fn pack_with(dir: &Path, file: &str, name: &str, version: &str, arch: &str, more: &str) {
         let root = dir.join("root").join(file);
         fs::create_dir_all(root.join("usr/share").join(name)).unwrap();
         fs::write(
@@ -42,13 +56,11 @@ mod resolve {
             format!("{name} {version}\n"),
         )
         .unwrap();
-        let requires: Vec<String> = requires.iter().map(|r| format!("\"{r}\"")).collect();
         let recipe = dir.join(format!("{file}.toml"));
         fs::write(
             &recipe,
             format!(
-                "format = 1\n\n[package]\nname = \"{name}\"\nversion = \"{version}\"\narch = \"{arch}\"\nsummary = \"A test package\"\nlicense = \"NONE\"\nrequires = [{}]\n",
-                requires.join(", ")
+                "format = 1\n\n[package]\nname = \"{name}\"\nversion = \"{version}\"\narch = \"{arch}\"\nsummary = \"A test package\"\nlicense = \"NONE\"\n{more}"
             ),
         )
         .unwrap();
@@ -405,6 +417,69 @@ skipped:
             let o = ordin(d, args);
             assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
         }
+    }
+
+    #[test]
+    fn recommends_and_supplements_are_installed_unless_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::create_dir(d.join("pkgs")).unwrap();
+        pack_with(
+            d,
+            "app",
+            "app",
+            "1.0",
+            "noarch",
+            "recommends = [\"app-doc\", \"gone\"]\n",
+        );
+        pack(d, "app-doc", "app-doc", "1.0", "noarch", &[]);
+        pack_with(
+            d,
+            "app-fr",
+            "app-fr",
+            "1.0",
+            "noarch",
+            "supplements = [\"app\"]\n",
+        );
+        let resolve = |extra: &[&str]| {
+            let mut args = vec![
+                "resolve",
+                "app",
+                "--from",
+                "pkgs",
+                "--unchecked",
+                "--arch",
+                "x86_64",
+            ];
+            args.extend_from_slice(extra);
+            let o = ordin(d, &args);
+            ok(&o);
+            stdout(&o)
+        };
+        let out = resolve(&[]);
+        assert!(out.contains("resolved 3 packages for x86_64:\n"), "{out}");
+        assert!(
+            out.ends_with(
+                "recommends and supplements:
+  app recommends app-doc: installed
+  app recommends gone: missing
+  app-fr supplements app: installed
+"
+            ),
+            "{out}"
+        );
+        let v: Value = serde_json::from_str(&resolve(&["--json"])).unwrap();
+        assert_eq!(
+            v["lock"]["soft"],
+            json!([
+                {"by": "app", "kind": "recommends", "requires": "app-doc", "result": "installed"},
+                {"by": "app", "kind": "recommends", "requires": "gone", "result": "missing"},
+                {"by": "app-fr", "kind": "supplements", "requires": "app", "result": "installed"},
+            ])
+        );
+        let out = resolve(&["--no-recommends"]);
+        assert!(out.contains("resolved 1 package for x86_64:\n"), "{out}");
+        assert!(!out.contains("recommends and supplements"), "{out}");
     }
 
     #[test]

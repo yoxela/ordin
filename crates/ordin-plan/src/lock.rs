@@ -39,6 +39,24 @@ pub struct Lock {
     /// Every requirement more than one package could have satisfied, and
     /// what satisfied it.
     pub choices: Vec<Choice>,
+    /// Every recommend and supplement that installed something or was
+    /// skipped, and which.
+    pub soft: Vec<Soft>,
+}
+
+/// A recommend or supplement, and what came of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Soft {
+    /// The package that wrote it: the recommending package, or the
+    /// supplementing one.
+    pub by: PackageName,
+    /// Which relationship it is.
+    pub kind: SoftKind,
+    /// The expression written: what is recommended, or what the package
+    /// supplements.
+    pub requires: Expr,
+    /// What came of it.
+    pub result: SoftResult,
 }
 
 /// One resolved package.
@@ -138,6 +156,38 @@ macro_rules! words {
             }
         }
     };
+}
+
+words! {
+    /// A soft relationship.
+    SoftKind {
+        /// "Install this too, if it can be."
+        Recommends = "recommends",
+        /// "Install me when this is present."
+        Supplements = "supplements",
+    }
+}
+
+words! {
+    /// What came of a recommend or supplement.
+    SoftResult {
+        /// It was installed, with what it needs.
+        Installed = "installed",
+        /// Nothing that meets it can be installed at all, even on its own:
+        /// nothing provides it, or what does can't be installed.
+        Missing = "missing",
+        /// It can't be installed without breaking or changing what the
+        /// hard requirements chose.
+        Conflicts = "conflicts",
+    }
+}
+
+/// The order soft entries are kept in: by package, then kind, then
+/// expression text.
+fn soft_order(a: &Soft, b: &Soft) -> Ordering {
+    a.by.cmp(&b.by)
+        .then_with(|| a.kind.cmp(&b.kind))
+        .then_with(|| a.requires.to_string().cmp(&b.requires.to_string()))
 }
 
 words! {
@@ -275,6 +325,20 @@ impl Lock {
                 Value::Object(e)
             })),
         );
+        let mut soft: Vec<&Soft> = self.soft.iter().collect();
+        soft.sort_by(|a, b| soft_order(a, b));
+        put(
+            &mut o,
+            "soft",
+            list(soft.into_iter().map(|x| {
+                let mut e = BTreeMap::new();
+                e.insert("by".to_owned(), s(&x.by));
+                e.insert("kind".to_owned(), s(x.kind));
+                e.insert("requires".to_owned(), s(&x.requires));
+                e.insert("result".to_owned(), s(x.result));
+                Value::Object(e)
+            })),
+        );
         Value::Object(o)
     }
 }
@@ -409,6 +473,47 @@ fn decode(v: &Value) -> R<Lock> {
             choices.push(choice);
         }
     }
+    let mut soft: Vec<Soft> = Vec::new();
+    if let Some((v, p)) = o.opt("soft") {
+        for (i, item) in array(v, &p)?.iter().enumerate() {
+            let at = format!("{p}[{i}]");
+            let mut e = Obj::new(item, &at)?;
+            let (by, bp) = e.req("by")?;
+            let by: PackageName = canonical(by, &bp)?;
+            let (kind, kp) = e.req("kind")?;
+            let kind: SoftKind = parsed(kind, &kp)?;
+            let (requires, rp) = e.req("requires")?;
+            let requires = expr(requires, &rp)?;
+            let (result, sp) = e.req("result")?;
+            let result: SoftResult = parsed(result, &sp)?;
+            e.finish()?;
+            // A recommending package is installed, and so is a
+            // supplementing one exactly when it was installed.
+            let installed = kind == SoftKind::Recommends || result == SoftResult::Installed;
+            if installed && !names.contains(&by) {
+                return rule(&bp, format!("{by} isn't one of the lock's packages"));
+            }
+            if !installed && names.contains(&by) {
+                return rule(&bp, format!("{by} is installed, so it wasn't skipped"));
+            }
+            let entry = Soft {
+                by,
+                kind,
+                requires,
+                result,
+            };
+            if soft
+                .last()
+                .is_some_and(|last| soft_order(last, &entry) != Ordering::Less)
+            {
+                return rule(
+                    &at,
+                    "soft entries must be sorted by package, kind and expression, one each",
+                );
+            }
+            soft.push(entry);
+        }
+    }
     o.finish()?;
     Ok(Lock {
         arch,
@@ -416,6 +521,7 @@ fn decode(v: &Value) -> R<Lock> {
         policy,
         packages,
         choices,
+        soft,
     })
 }
 

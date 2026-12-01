@@ -32,6 +32,8 @@ license = "BSD-2-Clause"
 requires = ["file:/bin/sh", "so:libssl.so.3 or so:libssl.so.1"]
 provides = ["cap:httpd = 2.4", "so:libnginx.so.1"]
 conflicts = ["apache2"]
+recommends = ["nginx-doc", "geoip-database or geoip-lite"]
+supplements = ["cap:httpd-lang"]
 
 [license]
 presentation = "display"
@@ -179,6 +181,11 @@ extra = ["/usr/share/nginx/examples"]
             ["file:/bin/sh", "so:libssl.so.3 or so:libssl.so.1"]
         );
         assert_eq!(texts(&d.conflicts), ["apache2"]);
+        assert_eq!(
+            texts(&d.recommends),
+            ["nginx-doc", "geoip-database or geoip-lite"]
+        );
+        assert_eq!(texts(&d.supplements), ["cap:httpd-lang"]);
         assert_eq!(
             d.provides,
             [
@@ -437,7 +444,7 @@ extra = ["/usr/share/nginx/examples"]
             "[package]\nsumary = \"x\"\n",
             3,
             1,
-            "[package] has no key \"sumary\"; expected arch, conflicts, description, homepage, license, name, provides, release, requires, summary or version",
+            "[package] has no key \"sumary\"; expected arch, conflicts, description, homepage, license, name, provides, recommends, release, requires, summary, supplements or version",
         );
         refused(
             "[license]\ntext = 1\n",
@@ -728,6 +735,8 @@ extra = ["/usr/share/nginx/examples"]
             "expected a requirement such as \"libfoo >= 1.2\": ",
         );
         pkg("conflicts", "[\"a >\"]", 14, "expected a requirement");
+        pkg("recommends", "[\"a >\"]", 15, "expected a requirement");
+        pkg("supplements", "[\"a >\"]", 16, "expected a requirement");
         pkg(
             "provides",
             "[\"so:libc.so.6 = 2\"]",

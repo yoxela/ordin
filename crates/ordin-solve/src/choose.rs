@@ -112,6 +112,7 @@ pub(crate) fn lock(u: &Universe<'_>, request: &Request, chosen: &BTreeSet<Solvab
         policy: request.policy.clone(),
         packages,
         choices: choices.into_values().collect(),
+        soft: Vec::new(),
     }
 }
 

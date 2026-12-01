@@ -103,6 +103,10 @@ pub struct Declared {
     pub provides: Vec<Provide>,
     /// Packages that may not be installed with it.
     pub conflicts: Vec<Expr>,
+    /// What to install with it if it can be.
+    pub recommends: Vec<Expr>,
+    /// When to install it: if one of these holds for what is installed.
+    pub supplements: Vec<Expr>,
     /// System users.
     pub users: Vec<User>,
     /// System groups.

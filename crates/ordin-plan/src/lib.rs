@@ -19,4 +19,6 @@ mod lock;
 
 pub use error::{Error, ErrorKind};
 pub use generation::{GENERATION_FORMAT, Generation, MAX_RECORD_SIZE, Parent, Ref, Usr};
-pub use lock::{Choice, Chosen, FORMAT, Lock, MAX_SIZE, Package, Policy, Reason};
+pub use lock::{
+    Choice, Chosen, FORMAT, Lock, MAX_SIZE, Package, Policy, Reason, Soft, SoftKind, SoftResult,
+};
