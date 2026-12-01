@@ -19,6 +19,10 @@
 //! early leaves only objects that nothing refers to yet. The store's lock
 //! is held shared throughout, so garbage collection, which holds it
 //! exclusive, never sees those objects before their manifest.
+//!
+//! Packages come from a [`source`]: so far a directory of `.ordin` files
+//! ([`LocalDir`]), which offers the solver only the packages an import
+//! would take.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek};
@@ -28,6 +32,10 @@ use ordin_core::{Digest, Facet};
 use ordin_sign::{Pin, PublicKey, TrustedRoot};
 use ordin_store::Store;
 use ordin_tree::{FileDigests, Kind};
+
+pub mod source;
+
+pub use source::{Found, LocalDir, MAX_FILES, Skipped};
 
 /// Whose packages to take.
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +97,18 @@ pub enum Error {
     /// The store refused an object.
     #[error(transparent)]
     Store(#[from] ordin_store::Error),
+    /// A source of packages couldn't be read.
+    #[error("{0}")]
+    Source(String),
+    /// The package isn't the one expected: its file changed since it was
+    /// found.
+    #[error("the package is now {found}, not {expected}")]
+    Changed {
+        /// The package expected.
+        expected: Digest,
+        /// The package found instead.
+        found: Digest,
+    },
 }
 
 impl From<ReadError> for Error {
@@ -98,7 +118,10 @@ impl From<ReadError> for Error {
 }
 
 /// Who trusts the package, or why nobody does.
-fn trusted<R: Read + Seek>(reader: &Reader<R>, trust: &Trust<'_>) -> Result<Option<String>, Error> {
+pub(crate) fn trusted<R: Read + Seek>(
+    reader: &Reader<R>,
+    trust: &Trust<'_>,
+) -> Result<Option<String>, Error> {
     let Trust::Signers { keys, pins, root } = trust else {
         return Ok(None);
     };
@@ -141,10 +164,30 @@ pub fn import<R: Read + Seek>(
     facets: &BTreeSet<Facet>,
     trust: &Trust<'_>,
 ) -> Result<Imported, Error> {
+    import_as(store, input, facets, trust, None)
+}
+
+/// [`import`], requiring the package to be `expected`, if given, before
+/// anything else is checked or written.
+pub(crate) fn import_as<R: Read + Seek>(
+    store: &Store,
+    input: R,
+    facets: &BTreeSet<Facet>,
+    trust: &Trust<'_>,
+    expected: Option<&Digest>,
+) -> Result<Imported, Error> {
     // Held shared throughout, so a garbage collection waits: the file
     // objects written first are referred to only once the manifest is.
     let _shared = store.lock_shared()?;
     let mut reader = Reader::open(input)?;
+    if let Some(expected) = expected
+        && *expected != reader.package()
+    {
+        return Err(Error::Changed {
+            expected: *expected,
+            found: reader.package(),
+        });
+    }
     reader.verify()?;
     let trusted_by = trusted(&reader, trust)?;
     let manifest = reader.manifest().clone();

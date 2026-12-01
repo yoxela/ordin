@@ -26,6 +26,7 @@ use ordin_pack::Finding;
 use crate::keys::Generated;
 use crate::lint::Linted;
 use crate::pack::Report;
+use crate::resolve::{Outcome, Resolution};
 use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
 use crate::verify::{Report as Verification, Signer, Verdict};
@@ -360,6 +361,80 @@ pub fn store_json(path: &std::path::Path, v: &StoreCheck) -> String {
         ("meta", int(v.meta as u64)),
         ("store", text(path.display())),
     ]))
+}
+
+/// `ordin resolve`'s result for people: what was offered, the lock if
+/// there is one, and what was skipped. Names come from the directory and
+/// the packages, so every line is made safe for a terminal.
+pub fn resolve_text(r: &Resolution) -> String {
+    let mut lines = vec![show::safe(&format!(
+        "from {}: {} offered, {} skipped",
+        r.from.display(),
+        count(r.offered, "package"),
+        count(r.skipped.len(), "file")
+    ))];
+    if let Outcome::Resolved { lock, .. } = &r.outcome {
+        lines.push(format!(
+            "resolved {} for {}:",
+            count(lock.packages.len(), "package"),
+            lock.arch
+        ));
+        for p in &lock.packages {
+            let facets: Vec<String> = p.facets.iter().map(ToString::to_string).collect();
+            lines.push(show::safe(&format!(
+                "  {} {} ({}) {} [{}]",
+                p.name,
+                p.version,
+                p.arch,
+                p.manifest,
+                facets.join(", ")
+            )));
+        }
+        if !lock.choices.is_empty() {
+            lines.push("choices:".to_owned());
+        }
+        for c in &lock.choices {
+            let by =
+                c.by.as_ref()
+                    .map_or_else(|| "the request".to_owned(), ToString::to_string);
+            lines.push(show::safe(&format!(
+                "  {by} requires {}: chose {} ({})",
+                c.requires, c.chose, c.reason
+            )));
+        }
+    }
+    if !r.skipped.is_empty() {
+        lines.push("skipped:".to_owned());
+    }
+    for s in &r.skipped {
+        lines.push(show::safe(&format!("  {}: {}", s.name, s.why)));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// `ordin resolve`'s result as JSON: the lock, or why there is none, and
+/// what was skipped.
+pub fn resolve_json(r: &Resolution) -> String {
+    let skipped = r
+        .skipped
+        .iter()
+        .map(|s| object([("file", text(&s.name)), ("why", text(&s.why))]))
+        .collect();
+    let outcome = match &r.outcome {
+        Outcome::Resolved { json, .. } => ("lock", json.clone()),
+        Outcome::Unsolvable(why) => ("unsolvable", text(why)),
+    };
+    json::canonical(&object([outcome, ("skipped", Value::Array(skipped))]))
+}
+
+/// Why a request can't be met, on standard error, a line at a time.
+pub fn print_unsolvable(why: &str) {
+    print_failure("the request can't be met:");
+    for line in why.lines() {
+        let _ = std::io::stderr()
+            .lock()
+            .write_all(format!("  {}\n", show::safe(line)).as_bytes());
+    }
 }
 
 /// `ordin unpack`'s result for people.

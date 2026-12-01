@@ -5,8 +5,9 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 use ordin_core::{Arch, Facet, PackageName};
+use ordin_depexpr::Expr;
 use ordin_pack::OwnerOverride;
 use ordin_tree::TreePath;
 
@@ -36,6 +37,8 @@ pub enum Command {
     Unpack(UnpackArgs),
     /// Remove old generations, and the objects nothing kept refers to.
     Gc(GcArgs),
+    /// Work out what a request installs, from a directory of packages.
+    Resolve(ResolveArgs),
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
@@ -145,6 +148,54 @@ pub struct GcArgs {
     /// Say what would be removed, and remove nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin resolve`.
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("trusting")
+        .args(["trust", "identity", "unchecked"])
+        .required(true)
+        .multiple(true)
+))]
+pub struct ResolveArgs {
+    /// What must be installed: one requirement each, such as `nginx` or
+    /// `openssl >= 3`.
+    #[arg(required = true, value_name = "REQ")]
+    pub requires: Vec<Expr>,
+    /// The directory of .ordin files to take packages from. Only the files
+    /// directly in it are read, and no symbolic link is followed.
+    #[arg(long, value_name = "DIR")]
+    pub from: PathBuf,
+    /// The machine to resolve for: x86_64 or aarch64. This machine's if
+    /// it isn't given.
+    #[arg(long, value_name = "ARCH")]
+    pub arch: Option<Arch>,
+    /// A public key file of a signer you trust. Give it once for each
+    /// key; packages no trusted signer signed are left out.
+    #[arg(long, value_name = "KEY.pub")]
+    pub trust: Vec<PathBuf>,
+    /// The identity a sigstore signature you trust comes from, matched
+    /// exactly.
+    #[arg(long, value_name = "IDENTITY", requires = "issuer")]
+    pub identity: Option<String>,
+    /// The OIDC issuer that identity comes from, matched exactly.
+    #[arg(long, value_name = "URL", requires = "identity")]
+    pub issuer: Option<String>,
+    /// Check sigstore signatures against this trusted root
+    /// (trusted_root.json) instead of Sigstore's public-good instance.
+    #[arg(long, value_name = "FILE")]
+    pub trusted_root: Option<PathBuf>,
+    /// Take every intact package, whoever signed it, or nobody. Only for
+    /// packages from somewhere trusted already, such as your own builds.
+    #[arg(
+        long,
+        conflicts_with_all = ["trust", "identity", "issuer", "trusted_root"]
+    )]
+    pub unchecked: bool,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

@@ -6,7 +6,8 @@
 //! Exit codes: 0 when the command did what it was asked, 1 when it
 //! couldn't (the error says why), and 2 when the command line itself is
 //! wrong. `ordin verify` adds 3 for a corrupt package, 4 for an intact one
-//! that isn't signed, and 5 for one signed by no trusted key.
+//! that isn't signed, and 5 for one signed by no trusted key. `ordin
+//! resolve` adds 6 for a request that can't be met.
 
 mod cli;
 mod files;
@@ -17,6 +18,7 @@ mod output;
 mod pack;
 mod passphrase;
 mod recipe;
+mod resolve;
 mod show;
 mod sign;
 mod unpack;
@@ -140,6 +142,25 @@ fn main() -> ExitCode {
             Ok(collected) => {
                 output::print(&output::gc_text(&collected, args.dry_run), &[]);
                 ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Resolve(args) => match resolve::run(&args) {
+            Ok(resolution) => {
+                if args.json {
+                    output::print(&output::resolve_json(&resolution), &[]);
+                } else {
+                    output::print(&output::resolve_text(&resolution), &[]);
+                }
+                match &resolution.outcome {
+                    resolve::Outcome::Resolved { .. } => ExitCode::SUCCESS,
+                    resolve::Outcome::Unsolvable(why) => {
+                        if !args.json {
+                            output::print_unsolvable(why);
+                        }
+                        ExitCode::from(resolve::UNSOLVABLE)
+                    }
+                }
             }
             Err(e) => fail(&e, args.json),
         },

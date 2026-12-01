@@ -174,7 +174,7 @@ pub enum Checked {
 }
 
 /// Reads a public key file given with `--trust`.
-fn trusted_key(path: &Path) -> Result<PublicKey> {
+pub(crate) fn trusted_key(path: &Path) -> Result<PublicKey> {
     let shown = || path.display().to_string();
     let bytes = files::read_small(path, MAX_KEY_FILE_SIZE as u64, "a public key file")?;
     Ok(PublicKeyFile::from_bytes(&bytes).with_context(shown)?.key)
@@ -187,7 +187,7 @@ pub fn is_corruption(e: &ReadError) -> bool {
 }
 
 /// The trusted root `--trusted-root` names, or Sigstore's public-good one.
-fn trusted_root(path: Option<&Path>) -> Result<TrustedRoot> {
+pub(crate) fn trusted_root(path: Option<&Path>) -> Result<TrustedRoot> {
     match path {
         Some(path) => {
             let bytes = files::read_small(path, MAX_TRUSTED_ROOT_SIZE as u64, "a trusted root")?;

@@ -1,6 +1,6 @@
 [package]
 name = "ordin-install"
-description = "Installing packages: importing a verified, trusted .ordin into the object store"
+description = "Installing packages: where they come from, and importing a verified, trusted .ordin into the object store"
 license = "GPL-3.0-or-later"
 version.workspace = true
 edition.workspace = true
@@ -16,8 +16,10 @@ ordin-archive = { path = "../ordin-archive" }
 ordin-core = { path = "../ordin-core" }
 ordin-manifest = { path = "../ordin-manifest" }
 ordin-sign = { path = "../ordin-sign" }
+ordin-solve = { path = "../ordin-solve" }
 ordin-store = { path = "../ordin-store" }
 ordin-tree = { path = "../ordin-tree" }
+rustix = { workspace = true, features = ["fs"] }
 thiserror.workspace = true
 
 [dev-dependencies]
