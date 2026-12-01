@@ -284,12 +284,13 @@ skipped:
             stdout(&o)
         );
         assert!(!stdout(&o).contains("resolved"), "{}", stdout(&o));
-        let err = stderr(&o);
-        assert!(
-            err.starts_with("ordin: error: the request can't be met:\n  "),
-            "{err}"
+        assert_eq!(
+            stderr(&o),
+            "ordin: error: the request can't be met:
+  the request requires lib >= 3
+    nothing matches lib >= 3: there are only lib 2.0-1 and lib 1.0-1
+"
         );
-        assert!(err.contains("lib"), "{err}");
 
         let o = ordin(
             d,
@@ -308,7 +309,10 @@ skipped:
         assert_eq!(o.status.code(), Some(6));
         assert_eq!(stderr(&o), "");
         let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
-        assert!(v["unsolvable"].as_str().unwrap().contains("lib"), "{v}");
+        assert_eq!(
+            v["unsolvable"],
+            "the request requires lib >= 3\n  nothing matches lib >= 3: there are only lib 2.0-1 and lib 1.0-1"
+        );
         assert_eq!(v["skipped"].as_array().unwrap().len(), 3);
         assert_eq!(v.as_object().unwrap().len(), 2);
     }

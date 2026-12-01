@@ -1,0 +1,6 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"app\"])"
+---
+the request requires app
+  app 1: 'not tool[doc]' names facets, which can't be excluded

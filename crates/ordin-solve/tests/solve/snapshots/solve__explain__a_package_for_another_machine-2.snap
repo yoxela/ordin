@@ -1,0 +1,7 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"app\"])"
+---
+the request requires app
+  app 1 requires tool[doc]
+    nothing matches tool[doc]: there are only tool 2 (for aarch64) and tool 1 (for aarch64)

@@ -12,7 +12,8 @@
 //! The solver is resolvo, a CDCL SAT solver, behind this interface so that
 //! another can replace it. Ordin's whole dependency language maps onto it:
 //! see the `model` module for how. A request that can't be met returns
-//! resolvo's explanation; ORD-211 makes it read as a short chain of causes.
+//! an explanation: resolvo's conflict, written by the `explain` module as
+//! a short chain of causes in Ordin's terms.
 //!
 //! The preference policy ranks alternatives: the policy's `prefer`, then
 //! installed packages, then those the level names, then the repository's
@@ -27,6 +28,7 @@
 //! `obsoletes` waits for upgrades.
 
 mod choose;
+mod explain;
 mod input;
 mod model;
 mod provider;
@@ -85,7 +87,8 @@ pub fn solve(candidates: &[Candidate], request: &Request) -> Result<Lock, Error>
         }
         Ok(Err(UnsolvableOrCancelled::Unsolvable(conflict))) => {
             let explained = catch_unwind(AssertUnwindSafe(|| {
-                conflict.display_user_friendly(&solver).to_string()
+                let graph = conflict.graph(&solver);
+                explain::explain(&solver.provider().universe, &graph)
             }));
             return Err(Error::Unsolvable(explanation(
                 explained.map_err(|p| message(p.as_ref())),

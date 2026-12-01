@@ -1,0 +1,6 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&[], &[\"nginx\"])"
+---
+the request requires nginx
+  nothing provides nginx

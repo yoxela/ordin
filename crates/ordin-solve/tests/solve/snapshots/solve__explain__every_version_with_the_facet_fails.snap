@@ -1,0 +1,9 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"tool[doc]\"])"
+---
+the request requires tool[doc]
+  tool[doc] 2 requires gone
+    nothing provides gone
+  tool[doc] 1 requires lib >= 2
+    nothing matches lib >= 2: there is only lib 1

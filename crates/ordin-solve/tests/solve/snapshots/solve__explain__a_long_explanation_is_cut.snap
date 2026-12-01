@@ -1,0 +1,44 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: why
+---
+the request requires lib
+  lib 1.59 requires gone59
+    nothing provides gone59
+  lib 1.58 requires gone58
+    nothing provides gone58
+  lib 1.57 requires gone57
+    nothing provides gone57
+  lib 1.56 requires gone56
+    nothing provides gone56
+  lib 1.55 requires gone55
+    nothing provides gone55
+  lib 1.54 requires gone54
+    nothing provides gone54
+  lib 1.53 requires gone53
+    nothing provides gone53
+  lib 1.52 requires gone52
+    nothing provides gone52
+  lib 1.51 requires gone51
+    nothing provides gone51
+  lib 1.50 requires gone50
+    nothing provides gone50
+  lib 1.49 requires gone49
+    nothing provides gone49
+  lib 1.48 requires gone48
+    nothing provides gone48
+  lib 1.47 requires gone47
+    nothing provides gone47
+  lib 1.46 requires gone46
+    nothing provides gone46
+  lib 1.45 requires gone45
+    nothing provides gone45
+  lib 1.44 requires gone44
+    nothing provides gone44
+  lib 1.43 requires gone43
+    nothing provides gone43
+  lib 1.42 requires gone42
+    nothing provides gone42
+  lib 1.41 requires gone41
+    nothing provides gone41
+and 82 more lines

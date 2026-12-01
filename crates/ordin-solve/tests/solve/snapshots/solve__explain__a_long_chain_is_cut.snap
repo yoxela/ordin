@@ -1,0 +1,17 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"p00\"])"
+---
+the request requires p00
+  p00 1 requires p01
+    p01 1 requires p02
+      p02 1 requires p03
+        p03 1 requires p04
+          p04 1 requires p05
+            p05 1 requires p06
+              p06 1 requires p07
+                p07 1 requires p08
+                  p08 1 requires p09
+                    p09 1 requires p10
+                      p10 1 requires p11
+                        p11 1, and so on

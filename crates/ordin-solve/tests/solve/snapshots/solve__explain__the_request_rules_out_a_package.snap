@@ -1,0 +1,7 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"bb\", \"not aa\"])"
+---
+the request requires bb
+  bb 1 requires aa
+    aa 1 is ruled out: the request rules out aa

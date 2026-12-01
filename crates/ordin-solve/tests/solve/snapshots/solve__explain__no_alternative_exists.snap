@@ -1,0 +1,8 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"web\"])"
+---
+the request requires web
+  web 1 requires nginx or apache
+    nothing provides nginx
+    nothing provides apache

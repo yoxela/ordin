@@ -1,0 +1,7 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"app\"])"
+---
+the request requires app
+  app 1 requires so:libc.so.6@GLIBC_2.40
+    nothing provides so:libc.so.6@GLIBC_2.40

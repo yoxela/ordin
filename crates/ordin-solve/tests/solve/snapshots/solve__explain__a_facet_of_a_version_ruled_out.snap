@@ -1,0 +1,7 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"app\", \"tool[doc] >= 2\"])"
+---
+the request requires app
+  app 1 requires tool < 2
+    nothing matches tool < 2: there is only tool 2

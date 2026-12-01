@@ -1,0 +1,8 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"postfix\", \"exim\"])"
+---
+the request requires postfix
+  postfix 3 matches
+the request requires exim
+  exim 4 conflicts with cap:mta, which rules out postfix 3

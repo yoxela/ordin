@@ -1,0 +1,8 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"lib\", \"app\"])"
+---
+the request requires lib
+  lib 1 matches
+the request requires app
+  app 1 conflicts with lib < 2, which rules out lib 1
