@@ -6,6 +6,8 @@
 #[cfg(test)]
 mod common;
 #[cfg(test)]
+mod explain;
+#[cfg(test)]
 mod grammar;
 #[cfg(test)]
 mod policy;

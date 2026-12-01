@@ -1,0 +1,9 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"nginx\", \"libssl = 1.1\"])"
+---
+the request requires nginx
+  nginx 1.26 requires libssl >= 3
+    libssl 3.5 matches
+the request requires libssl = 1.1
+  libssl 1.1 can't be installed with libssl 3.5: only one version of libssl can be installed

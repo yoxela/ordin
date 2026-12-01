@@ -10,6 +10,10 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-211: explanations. A request that can't be met is explained by Ordin, not by resolvo's own text: `ordin-solve` walks resolvo's conflict graph and writes it as an indented chain, one step a line, from the request through each requirement as written (with its `if`, and `or` rather than `|`) to what stops it.
+  - Each dead end says why: nothing provides an atom; nothing matches a version, naming the versions there are (and the machine of any built for another); two versions of one package; a `conflicts` or `not` and what it rules out; or why a package is excluded.
+  - The model's facet and condition proxies never appear. A package reached twice is explained once ("as above"), each conflict is told once, at the step where the chain stops, and an explanation is cut after 12 steps and 40 lines, since a repository may be hostile.
+  - `ordin resolve` prints it. Snapshot tests cover the common failures, and the `solve` fuzz target now fails if Ordin's explanation panics or runs long.
 - ORD-212: a directory of `.ordin` files as a source, and `ordin resolve`.
   - `ordin_install::LocalDir` reads every `*.ordin` file directly in a directory, in name order, never below it and never through a symbolic link (each is opened with `O_NOFOLLOW` and must be a regular file; a FIFO doesn't block). Each must open as a package (its layout, OCI JSON, manifest, and signatures that are for it) and be trusted as an import requires: a trusted key, a pinned sigstore identity whose bundle verifies, or `Trust::Unchecked` by name. Anything else is skipped and reported with why, as is a second copy of a package and a name that isn't UTF-8; a directory with more than 100,000 `.ordin` files is refused. Its packages become the solver's candidates.
   - `LocalDir::import` imports a package found there through the directory opened at the start, and refuses before writing anything if its file now holds another package.

@@ -1,0 +1,7 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"app\"])"
+---
+the request requires app
+  app 1 requires lib >= 2
+    nothing matches lib >= 2: there are only lib 1.4, lib 1.3, lib 1.2 and 2 more

@@ -1,0 +1,8 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"aa or (bb and cc)\"])"
+---
+the request requires aa or (bb and cc)
+  the alternative bb and cc requires cc
+    nothing provides cc
+  nothing provides aa

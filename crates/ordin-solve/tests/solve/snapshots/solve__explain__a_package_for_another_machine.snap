@@ -1,0 +1,7 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"tool\"])"
+---
+the request requires tool
+  tool 2 is built for aarch64
+  tool 1 is built for aarch64

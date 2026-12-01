@@ -1,0 +1,6 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"tool[gui]\"])"
+---
+the request requires tool[gui]
+  nothing matches tool[gui]: there are only tool 2 and tool 1

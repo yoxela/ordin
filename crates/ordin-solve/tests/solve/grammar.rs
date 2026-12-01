@@ -523,10 +523,7 @@ fn explanations_name_versions_and_constraints() {
     assert!(why.contains("lib >= 2"), "{why}");
     let cands = [c("app", "1", &[("requires", "pz")])];
     let why = unsolvable(&cands, &["app"]);
-    assert!(
-        why.contains("app any version") || why.contains("app 1"),
-        "{why}"
-    );
+    assert!(why.contains("app 1 requires pz"), "{why}");
 }
 
 #[test]

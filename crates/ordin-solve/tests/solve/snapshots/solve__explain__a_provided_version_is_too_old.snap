@@ -1,0 +1,7 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"app\"])"
+---
+the request requires app
+  app 1 requires cap:go >= 1.21
+    nothing matches cap:go >= 1.21: there is only go 1.20

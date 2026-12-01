@@ -1650,6 +1650,7 @@ dependencies = [
  "ordin-manifest",
  "ordin-plan",
  "ordin-version",
+ "petgraph",
  "proptest",
  "resolvo",
  "serde_json",

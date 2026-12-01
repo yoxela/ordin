@@ -1,0 +1,10 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"mid\"])"
+---
+the request requires mid
+  mid 2 requires base
+    base 1 requires gone
+      nothing provides gone
+  mid 1 requires base
+    base 1, as above

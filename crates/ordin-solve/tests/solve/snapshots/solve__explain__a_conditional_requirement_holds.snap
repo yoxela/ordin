@@ -1,0 +1,11 @@
+---
+source: crates/ordin-solve/tests/solve/explain.rs
+expression: "explain(&cands, &[\"cc\", \"aa\", \"bb\"])"
+---
+the request requires cc
+  cc 1 requires dd if aa and (bb or ee)
+    nothing provides dd
+the request requires aa
+  aa 1 matches
+the request requires bb
+  bb 1 matches

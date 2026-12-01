@@ -17,6 +17,7 @@ ordin-depexpr = { path = "../ordin-depexpr" }
 ordin-manifest = { path = "../ordin-manifest" }
 ordin-plan = { path = "../ordin-plan" }
 ordin-version = { path = "../ordin-version" }
+petgraph.workspace = true
 resolvo.workspace = true
 thiserror.workspace = true
 

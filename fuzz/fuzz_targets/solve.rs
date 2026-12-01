@@ -91,6 +91,18 @@ fuzz_target!(|data: &[u8]| {
     let lock = match solved {
         Ok(lock) => lock,
         Err(Error::Internal(e)) => panic!("the solver failed: {e}"),
+        Err(Error::Unsolvable(why)) => {
+            // Only resolvo's own assertion may stop an explanation; one
+            // that Ordin writes never fails, and stays short.
+            if let Some(panic) = why.strip_prefix("the solver couldn't explain it: ") {
+                assert!(
+                    panic.contains("assertion `left != right` failed"),
+                    "the explanation failed: {panic}"
+                );
+            }
+            assert!(why.lines().count() <= 40, "{why}");
+            return;
+        }
         Err(_) => return,
     };
     let bytes = lock.to_canonical_bytes().expect("a lock in its format");
