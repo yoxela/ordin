@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+//! A directory of `.ordin` files as a source of packages, with no
+//! repository metadata (ORD-212).
+//!
+//! [`LocalDir::open`] reads every `*.ordin` file directly in the directory,
+//! in name order: not below it, and never through a symbolic link. Each is
+//! read as far as its manifest and signatures (the archive's layout, its
+//! OCI JSON, the manifest, and that every signature is for the package),
+//! and must be trusted as an import would require. A file that fails
+//! either is left out and reported, so the solver is offered only packages
+//! an import would take.
+//!
+//! Every byte of a package is verified only when it is imported
+//! ([`LocalDir::import`]), from the directory opened at the start, and
+//! only if it is still the package that was found.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ffi::CStr;
+use std::fs::File;
+use std::io::BufReader;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+
+use ordin_archive::Reader;
+use ordin_core::{Digest, Facet};
+use ordin_manifest::Manifest;
+use ordin_solve::Candidate;
+use ordin_store::Store;
+use rustix::fs::{self as sys, FileType, Mode, OFlags};
+use rustix::io::Errno;
+
+use crate::{Error, Imported, Trust, import_as, trusted};
+
+/// The most `.ordin` files a directory may hold.
+pub const MAX_FILES: usize = 100_000;
+
+/// What a package file's name ends with.
+const SUFFIX: &str = ".ordin";
+
+/// How the directory is opened.
+const DIR_OPEN: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+
+/// How a package file is opened: read-only, not inherited, never through a
+/// symbolic link, and never blocking on a FIFO.
+const FILE_OPEN: OFlags = OFlags::RDONLY
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK);
+
+/// A package found in the directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Its file's name in the directory.
+    pub name: String,
+    /// Its identity.
+    pub package: Digest,
+    /// Its manifest.
+    pub manifest: Manifest,
+    /// Who it is trusted for: a key, or an identity and issuer. `None`
+    /// with [`Trust::Unchecked`].
+    pub trusted_by: Option<String>,
+}
+
+/// A file left out, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    /// Its name in the directory; a name that isn't UTF-8 is shown with
+    /// replacement characters.
+    pub name: String,
+    /// Why it was left out.
+    pub why: String,
+}
+
+/// A directory of packages, read.
+#[derive(Debug)]
+pub struct LocalDir {
+    path: PathBuf,
+    dir: OwnedFd,
+    packages: Vec<Found>,
+    skipped: Vec<Skipped>,
+}
+
+/// Opens `name` in `dir`, which must be a regular file reached without a
+/// symbolic link.
+fn open_file(dir: &OwnedFd, name: &str) -> Result<File, String> {
+    let fd = sys::openat(dir, name, FILE_OPEN, Mode::empty()).map_err(|e| match e {
+        Errno::LOOP => "it is a symbolic link".to_owned(),
+        other => format!("it can't be opened: {other}"),
+    })?;
+    let stat = sys::fstat(&fd).map_err(|e| format!("it can't be checked: {e}"))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err("it isn't a regular file".to_owned());
+    }
+    Ok(File::from(fd))
+}
+
+/// The `.ordin` names in `dir`, sorted; those that aren't UTF-8 are
+/// reported in `skipped`.
+fn package_names(
+    dir: &OwnedFd,
+    shown: &str,
+    skipped: &mut Vec<Skipped>,
+) -> Result<Vec<String>, Error> {
+    let listing = |e: Errno| Error::Source(format!("reading {shown}: {e}"));
+    let mut names = Vec::new();
+    let mut count = 0usize;
+    for entry in sys::Dir::read_from(dir).map_err(listing)? {
+        let entry = entry.map_err(listing)?;
+        let name: &CStr = entry.file_name();
+        if !name.to_bytes().ends_with(SUFFIX.as_bytes()) {
+            continue;
+        }
+        count += 1;
+        if count > MAX_FILES {
+            return Err(Error::Source(format!(
+                "{shown} holds more than {MAX_FILES} {SUFFIX} files"
+            )));
+        }
+        match name.to_str() {
+            Ok(name) => names.push(name.to_owned()),
+            Err(_) => skipped.push(Skipped {
+                name: name.to_string_lossy().into_owned(),
+                why: "its name isn't UTF-8".to_owned(),
+            }),
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// One package: its identity, manifest and who trusts it, or why not.
+fn read(
+    dir: &OwnedFd,
+    name: &str,
+    trust: &Trust<'_>,
+) -> Result<(Digest, Manifest, Option<String>), String> {
+    let file = open_file(dir, name)?;
+    let reader = Reader::open(BufReader::new(file))
+        .map_err(|e| format!("it can't be read as a package: {e}"))?;
+    let trusted_by = trusted(&reader, trust).map_err(|e| e.to_string())?;
+    Ok((reader.package(), reader.manifest().clone(), trusted_by))
+}
+
+impl LocalDir {
+    /// Reads the packages in `path`, keeping those `trust` trusts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `path` can't be opened as a directory or
+    /// listed, or holds more than [`MAX_FILES`] `.ordin` files. A file
+    /// that can't be read, or isn't trusted, is skipped instead.
+    pub fn open(path: &Path, trust: &Trust<'_>) -> Result<Self, Error> {
+        let shown = path.display().to_string();
+        let dir = sys::open(path, DIR_OPEN, Mode::empty())
+            .map_err(|e| Error::Source(format!("opening {shown}: {e}")))?;
+        let mut skipped = Vec::new();
+        let names = package_names(&dir, &shown, &mut skipped)?;
+        let mut packages: Vec<Found> = Vec::new();
+        let mut first: BTreeMap<Digest, String> = BTreeMap::new();
+        for name in names {
+            match read(&dir, &name, trust) {
+                Ok((package, manifest, trusted_by)) => {
+                    if let Some(earlier) = first.get(&package) {
+                        let why = format!("it is the same package as {earlier}");
+                        skipped.push(Skipped { name, why });
+                    } else {
+                        first.insert(package, name.clone());
+                        packages.push(Found {
+                            name,
+                            package,
+                            manifest,
+                            trusted_by,
+                        });
+                    }
+                }
+                Err(why) => skipped.push(Skipped { name, why }),
+            }
+        }
+        skipped.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Self {
+            path: path.to_path_buf(),
+            dir,
+            packages,
+            skipped,
+        })
+    }
+
+    /// The directory, as it was given.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The packages found, in name order.
+    #[must_use]
+    pub fn packages(&self) -> &[Found] {
+        &self.packages
+    }
+
+    /// The files left out, in name order, and why.
+    #[must_use]
+    pub fn skipped(&self) -> &[Skipped] {
+        &self.skipped
+    }
+
+    /// The packages as the solver's candidates, all from a source of
+    /// `priority`.
+    #[must_use]
+    pub fn candidates(&self, priority: i64) -> Vec<Candidate> {
+        self.packages
+            .iter()
+            .map(|p| Candidate::from_manifest(&p.manifest, p.package, priority))
+            .collect()
+    }
+
+    /// Imports the package `package` found here into `store`, with the
+    /// files of `facets`, as [`crate::import`] does. Its file is opened
+    /// again from the directory opened at the start, and must still hold
+    /// that package: if it was replaced meanwhile, nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no package found here is `package`, its file
+    /// can't be opened as it was, holds another package now, or anything
+    /// [`crate::import`] refuses.
+    pub fn import(
+        &self,
+        store: &Store,
+        package: &Digest,
+        facets: &BTreeSet<Facet>,
+        trust: &Trust<'_>,
+    ) -> Result<Imported, Error> {
+        let found = self
+            .packages
+            .iter()
+            .find(|p| p.package == *package)
+            .ok_or_else(|| {
+                Error::Source(format!("{} has no package {package}", self.path.display()))
+            })?;
+        let file = open_file(&self.dir, &found.name).map_err(|why| {
+            Error::Source(format!("{}: {why}", self.path.join(&found.name).display()))
+        })?;
+        import_as(store, BufReader::new(file), facets, trust, Some(package))
+    }
+}
