@@ -1,0 +1,14 @@
+---
+source: crates/ordin-composefs/tests/golden.rs
+---
+/ 0 40755 4 0 0 0 0.0 - - -
+/a 0 40755 2 0 0 0 0.0 - - -
+/a/big 100000 100644 3 0 0 0 0.0 7c/838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e55 - 7c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e55
+/a/l2 6 120777 2 0 0 0 0.0 target - -
+/a/x 3 100644 2 0 0 0 0.0 - one -
+/a/y 3 @100644 2 0 0 0 0.0 /a/x one -
+/b 0 40755 3 0 0 0 0.0 - - -
+/b/big 100000 @100644 3 0 0 0 0.0 /a/big - 7c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e55
+/b/c 0 40755 2 0 0 0 0.0 - - -
+/b/c/big 100000 @100644 3 0 0 0 0.0 /a/big - 7c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e55
+/b/c/l1 6 @120777 2 0 0 0 0.0 /a/l2 - -

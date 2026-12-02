@@ -1,0 +1,15 @@
+---
+source: crates/ordin-composefs/tests/golden.rs
+---
+/ 0 40755 5 0 0 0 0.0 - - -
+/bin 0 40755 2 0 0 0 0.0 - - -
+/bin/big 65 100644 1 0 0 0 0.0 1f/262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8 - 1f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8
+/bin/hello 21 100644 1 0 0 0 0.0 - #!/bin/sh\x0aecho\x20hello\x0a -
+/bin/sh 13 120777 1 0 0 0 0.0 /usr/bin/dash - -
+/lib 0 40755 2 0 0 0 0.0 - - -
+/lib/libc.so 9 120777 1 0 0 0 0.0 libc.so.6 - -
+/lib/libc.so.6 2000000 100644 1 0 0 0 0.0 3e/454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb02091017 - 3e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb02091017
+/share 0 40755 3 0 0 0 0.0 - - -
+/share/doc 0 40755 2 0 0 0 0.0 - - -
+/share/doc/empty 0 100644 1 0 0 0 0.0 - - -
+/share/doc/max 64 100644 1 0 0 0 0.0 - xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -

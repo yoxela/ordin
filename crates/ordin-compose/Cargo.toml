@@ -1,6 +1,6 @@
 [package]
 name = "ordin-compose"
-description = "Composing a generation: the /usr image, the /etc merge and boot entries"
+description = "Composing a generation: the /usr image, and later its boot entries"
 license = "GPL-3.0-or-later"
 version.workspace = true
 edition.workspace = true
@@ -10,6 +10,19 @@ publish.workspace = true
 
 [package.metadata.ordin]
 layer = 2
+
+[dependencies]
+ordin-composefs = { path = "../ordin-composefs" }
+ordin-core = { path = "../ordin-core" }
+ordin-manifest = { path = "../ordin-manifest" }
+ordin-plan = { path = "../ordin-plan" }
+ordin-store = { path = "../ordin-store" }
+ordin-tree = { path = "../ordin-tree" }
+thiserror.workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

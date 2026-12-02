@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use ordin_core::{Algorithm, Arch, Digest};
+use ordin_core::Arch;
 use ordin_plan::{Lock, Policy, Ref, Usr};
 use rustix::fs::{self as sys, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
@@ -87,13 +87,20 @@ fn generations_are_numbered_and_name_their_parent() {
     let stored = s.store.read_meta(&first.lock, 1 << 20).unwrap();
     assert_eq!(Lock::from_bytes(&stored).unwrap().0, lock(Arch::X86_64));
     assert_eq!(s.store.add_lock(&lock(Arch::X86_64)).unwrap(), first.lock);
+    let image = b"an image of /usr".repeat(500);
     let usr = Usr {
-        image: Digest::new(Algorithm::Sha256, [3; 32]),
+        image: ordin_tree::file_digests(image.as_slice()).unwrap().fsverity,
     };
     let (second, _) = s
         .store
-        .new_generation(&lock(Arch::Aarch64), Some(1), Some(usr))
+        .new_generation(&lock(Arch::Aarch64), Some(1), Some(&image))
         .unwrap();
+    // The image is beside the record, read-only, and recorded by its
+    // fs-verity digest.
+    let written = s.path.join("generations/2/usr.erofs");
+    assert_eq!(fs::read(&written).unwrap(), image);
+    assert_eq!(fs::metadata(&written).unwrap().mode() & 0o777, 0o444);
+    assert!(!s.path.join("generations/1/usr.erofs").exists());
     assert_eq!(second.number, 2);
     assert_eq!(
         second.parent,
@@ -119,6 +126,7 @@ fn what_an_interrupted_write_left_is_cleared() {
     let new = s.path.join("generations/.new");
     fs::create_dir(&new).unwrap();
     fs::write(new.join("generation.json"), b"half").unwrap();
+    fs::write(new.join("usr.erofs"), b"half").unwrap();
     assert!(s.store.generations().unwrap().is_empty());
     let (g, _) = s
         .store
