@@ -1,6 +1,6 @@
 [package]
 name = "ordin-compose"
-description = "Composing a generation: the /usr image, and later its boot entries"
+description = "Composing a generation: the /usr image, the initial /etc, and later its boot entries"
 license = "GPL-3.0-or-later"
 version.workspace = true
 edition.workspace = true
@@ -18,10 +18,11 @@ ordin-manifest = { path = "../ordin-manifest" }
 ordin-plan = { path = "../ordin-plan" }
 ordin-store = { path = "../ordin-store" }
 ordin-tree = { path = "../ordin-tree" }
+rustix = { workspace = true, features = ["fs"] }
 thiserror.workspace = true
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
 
 [lints]

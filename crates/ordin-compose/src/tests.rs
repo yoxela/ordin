@@ -11,22 +11,22 @@ use ordin_tree::{Capabilities, Dir, Entry, File, Symlink, file_digests};
 
 use super::*;
 
-struct Setup {
+pub(crate) struct Setup {
     _dir: tempfile::TempDir,
-    store: Store,
+    pub(crate) store: Store,
 }
 
-fn setup() -> Setup {
+pub(crate) fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::create(&dir.path().join("store"), Verity::WhereSupported).unwrap();
     Setup { _dir: dir, store }
 }
 
-fn account(name: &str) -> Account {
+pub(crate) fn account(name: &str) -> Account {
     name.parse().unwrap()
 }
 
-fn dir(path: &str, mode: u16) -> Entry {
+pub(crate) fn dir(path: &str, mode: u16) -> Entry {
     Entry {
         path: path.parse().unwrap(),
         kind: Kind::Dir(Dir {
@@ -39,7 +39,7 @@ fn dir(path: &str, mode: u16) -> Entry {
 }
 
 /// A file entry, and its content to put in the store.
-fn file(path: &str, bytes: &[u8], mode: u16) -> (Entry, Vec<u8>) {
+pub(crate) fn file(path: &str, bytes: &[u8], mode: u16) -> (Entry, Vec<u8>) {
     let d = file_digests(bytes).unwrap();
     (
         Entry {
@@ -59,7 +59,7 @@ fn file(path: &str, bytes: &[u8], mode: u16) -> (Entry, Vec<u8>) {
     )
 }
 
-fn symlink(path: &str, target: &str) -> Entry {
+pub(crate) fn symlink(path: &str, target: &str) -> Entry {
     Entry {
         path: path.parse().unwrap(),
         kind: Kind::Symlink(Symlink {
@@ -70,7 +70,7 @@ fn symlink(path: &str, target: &str) -> Entry {
     }
 }
 
-fn link(path: &str, target: &str) -> Entry {
+pub(crate) fn link(path: &str, target: &str) -> Entry {
     Entry {
         path: path.parse().unwrap(),
         kind: Kind::HardLink(target.parse().unwrap()),
@@ -84,6 +84,18 @@ fn package(
     name: &str,
     facets: &[(&str, Vec<Entry>)],
     contents: &[Vec<u8>],
+) -> Digest {
+    package_declaring(store, name, facets, contents, "")
+}
+
+/// As [`package`], with `declares`, a JSON object's members (or nothing),
+/// as the manifest's `declares`.
+pub(crate) fn package_declaring(
+    store: &Store,
+    name: &str,
+    facets: &[(&str, Vec<Entry>)],
+    contents: &[Vec<u8>],
+    declares: &str,
 ) -> Digest {
     for bytes in contents {
         let d = file_digests(bytes.as_slice()).unwrap();
@@ -99,8 +111,13 @@ fn package(
         listed.push(format!(r#""{facet}":{{"tree":"{digest}","size":0}}"#));
     }
     let m = Manifest::from_json(&format!(
-        r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"1","release":"1"}},"kind":"base","arch":"x86_64","summary":"A test package","license":{{"spdx":"NONE"}},"facets":{{{}}}}}"#,
-        listed.join(",")
+        r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"1","release":"1"}},"kind":"base","arch":"x86_64","summary":"A test package","license":{{"spdx":"NONE"}},"facets":{{{}}}{}}}"#,
+        listed.join(","),
+        if declares.is_empty() {
+            String::new()
+        } else {
+            format!(r#","declares":{{{declares}}}"#)
+        }
     ))
     .unwrap();
     let digest = m.digest().unwrap();
@@ -110,7 +127,7 @@ fn package(
     digest
 }
 
-fn lock(packages: &[(&str, Digest, &[&str])]) -> Lock {
+pub(crate) fn lock(packages: &[(&str, Digest, &[&str])]) -> Lock {
     Lock {
         arch: Arch::X86_64,
         request: Vec::new(),
