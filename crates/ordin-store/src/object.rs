@@ -131,7 +131,7 @@ fn digests_of(fd: BorrowedFd<'_>, size: u64, label: &str) -> Result<FileDigests,
 /// written, that refuses more bytes than expected.
 pub struct Content {
     file: File,
-    hasher: FileHasher,
+    pub(crate) hasher: FileHasher,
     written: u64,
     limit: u64,
 }
@@ -170,7 +170,7 @@ pub(crate) fn same(a: &Stat, b: &Stat) -> bool {
 
 impl Store {
     /// A new anonymous file in `dir`, for content to be added there.
-    fn anonymous(dir: &OwnedFd, limit: u64, label: &str) -> Result<Content, Error> {
+    pub(crate) fn anonymous(dir: &OwnedFd, limit: u64, label: &str) -> Result<Content, Error> {
         let fd = sys::openat(dir, ".", ANONYMOUS, Mode::from_raw_mode(ENABLING_MODE))
             .map_err(|e| Error::io(format!("making an anonymous file for {label}"), e))?;
         // The umask may have taken the owner's write permission, which
@@ -187,7 +187,7 @@ impl Store {
 
     /// Syncs a written anonymous file, and reopens it read-only and checks
     /// it is the same inode.
-    fn reopen(content: Content, label: &str) -> Result<(OwnedFd, Stat), Error> {
+    pub(crate) fn reopen(content: Content, label: &str) -> Result<(OwnedFd, Stat), Error> {
         let file = content.file;
         file.sync_all()
             .map_err(|e| Error::io(format!("syncing {label}"), e))?;
@@ -204,7 +204,7 @@ impl Store {
     }
 
     /// Gives an object its mode.
-    fn seal(fd: &OwnedFd, label: &str) -> Result<(), Error> {
+    pub(crate) fn seal(fd: &OwnedFd, label: &str) -> Result<(), Error> {
         sys::fchmod(fd, Mode::from_raw_mode(OBJECT_MODE))
             .map_err(|e| Error::io(format!("setting {label}'s mode"), e))
     }
@@ -212,7 +212,7 @@ impl Store {
     /// Links the anonymous file `fd` into `dir` as `name`, and checks the
     /// object there is that file. False if an object of that name was
     /// there already.
-    fn link(
+    pub(crate) fn link(
         dir: &OwnedFd,
         name: &str,
         fd: &OwnedFd,
@@ -298,7 +298,12 @@ impl Store {
 
     /// Enables fs-verity on a file object, where the store requires it or
     /// the file system supports it, and checks the kernel's measurement.
-    fn enable(&self, fd: &OwnedFd, expected: &FileDigests, label: &str) -> Result<bool, Error> {
+    pub(crate) fn enable(
+        &self,
+        fd: &OwnedFd,
+        expected: &FileDigests,
+        label: &str,
+    ) -> Result<bool, Error> {
         let enabled = self
             .fsverity
             .enable(fd.as_fd())
@@ -347,6 +352,36 @@ impl Store {
             verity = enabled?;
         }
         Ok(Added { new: false, verity })
+    }
+
+    /// Checks that the file `fd` has the fs-verity digest `expected`: by
+    /// the kernel's measurement if it has fs-verity, else by reading it.
+    pub(crate) fn check_image(
+        &self,
+        fd: &OwnedFd,
+        expected: &Digest,
+        label: &str,
+    ) -> Result<(), Error> {
+        let stat = regular(fd.as_fd(), label)?;
+        let measured = self
+            .fsverity
+            .measure(fd.as_fd())
+            .map_err(|e| Error::io(format!("measuring {label}"), e))?;
+        let got = match measured {
+            Some(m) => Digest::new(Algorithm::Sha256, m),
+            None => {
+                let size = u64::try_from(stat.st_size).unwrap_or(0);
+                digests_of(fd.as_fd(), size, label)?.fsverity
+            }
+        };
+        if got == *expected {
+            Ok(())
+        } else {
+            Err(Error::Corrupt {
+                name: label.to_owned(),
+                why: format!("its fs-verity digest is {got}, not {expected}"),
+            })
+        }
     }
 
     /// Checks a file object without changing it: its size, and its
@@ -529,6 +564,55 @@ impl Store {
             return Ok(false);
         };
         Ok(open_object(&dir, &rest, &label)?.is_some())
+    }
+
+    /// The content of the file object `expected` names, which must be at
+    /// most `max` bytes, checked against both its digests: for a file
+    /// small enough to keep elsewhere, such as inline in an image.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the object isn't there or is larger than `max`,
+    /// its content isn't what `expected` says, or it can't be read.
+    pub fn read_file(&self, expected: &FileDigests, max: u64) -> Result<Vec<u8>, Error> {
+        require(&expected.fsverity, Algorithm::Sha256)?;
+        require(&expected.content, Algorithm::Blake3)?;
+        let (prefix, rest) = split(&expected.fsverity);
+        let label = format!("objects/files/{prefix}/{rest}");
+        if expected.size > max {
+            return Err(Error::TooLarge {
+                name: label,
+                size: expected.size,
+                max,
+            });
+        }
+        let fd = Self::existing_dir(&self.files, &prefix, &label)?
+            .map(|dir| open_object(&dir, &rest, &label))
+            .transpose()?
+            .flatten()
+            .ok_or_else(|| Error::io(format!("opening {label}"), Errno::NOENT))?;
+        regular(fd.as_fd(), &label)?;
+        let mut bytes = Vec::new();
+        ReadAt {
+            fd: fd.as_fd(),
+            at: 0,
+        }
+        .take(expected.size.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::io(format!("reading {label}"), e))?;
+        let mut hasher = FileHasher::default();
+        hasher.update(&bytes);
+        let got = hasher.finish();
+        if got != *expected {
+            return Err(Error::Corrupt {
+                name: label,
+                why: format!(
+                    "it is {} bytes with BLAKE3 {} and fs-verity {}",
+                    got.size, got.content, got.fsverity
+                ),
+            });
+        }
+        Ok(bytes)
     }
 
     /// The metadata object `digest`, at most `max` bytes, checked against

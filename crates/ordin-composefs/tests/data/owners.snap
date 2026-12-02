@@ -1,0 +1,10 @@
+---
+source: crates/ordin-composefs/tests/golden.rs
+---
+/ 0 40755 4 0 0 0 0.0 - - -
+/d 0 40755 2 0 0 0 0.0 - - -
+/d/big-gid 10000 100600 1 1000 100000 0 0.0 5d/646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f36 - 5d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f36
+/d/big-uid 1 100644 1 70000 0 0 0.0 - z -
+/d/games 1 102755 1 0 60 0 0.0 - y -
+/d/setuid 1 104755 1 0 0 0 0.0 - x -
+/tmp 0 41777 2 0 0 0 0.0 - - -

@@ -1,0 +1,4 @@
+---
+source: crates/ordin-composefs/tests/golden.rs
+---
+/ 0 40755 2 0 0 0 0.0 - - -

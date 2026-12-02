@@ -190,6 +190,30 @@ impl Capabilities {
         Ok(capabilities)
     }
 
+    /// The kernel's `security.capability` value for these capabilities:
+    /// `struct vfs_cap_data`, version 2, in little-endian, as `setcap`
+    /// writes it. [`Capabilities::from_xattr`] reads it back unchanged.
+    #[must_use]
+    pub fn to_xattr(&self) -> Vec<u8> {
+        // A set holds each capability once, so adding sets its bit.
+        let bits =
+            |set: &BTreeSet<LinuxCap>| -> u64 { set.iter().map(|cap| 1u64 << cap.number()).sum() };
+        let (permitted, inheritable) = (bits(&self.permitted), bits(&self.inheritable));
+        // Version 2 in the top byte, the effective flag in bit 0.
+        let magic = (2u32 << 24) + u32::from(self.effective);
+        let mut out = Vec::with_capacity(20);
+        for word in [
+            magic,
+            permitted as u32,
+            inheritable as u32,
+            (permitted >> 32) as u32,
+            (inheritable >> 32) as u32,
+        ] {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out
+    }
+
     /// Whether both sets are empty, which a tree refuses.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -200,6 +224,42 @@ impl Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capabilities_are_written_as_setcap_writes_them() {
+        let caps = Capabilities {
+            permitted: ["cap_net_raw", "cap_checkpoint_restore"]
+                .iter()
+                .map(|n| n.parse().unwrap())
+                .collect(),
+            inheritable: ["cap_chown", "cap_bpf"]
+                .iter()
+                .map(|n| n.parse().unwrap())
+                .collect(),
+            effective: true,
+        };
+        let value = caps.to_xattr();
+        // cap_net_raw is 13, cap_checkpoint_restore 40, cap_chown 0,
+        // cap_bpf 39.
+        assert_eq!(
+            value,
+            [
+                [1, 0, 0, 2],
+                (1u32 << 13).to_le_bytes(),
+                1u32.to_le_bytes(),
+                (1u32 << 8).to_le_bytes(),
+                (1u32 << 7).to_le_bytes(),
+            ]
+            .concat()
+        );
+        assert_eq!(Capabilities::from_xattr(&value).unwrap(), caps);
+        let plain = Capabilities {
+            effective: false,
+            ..caps
+        };
+        assert_eq!(&plain.to_xattr()[..4], &[0, 0, 0, 2]);
+        assert_eq!(Capabilities::from_xattr(&plain.to_xattr()).unwrap(), plain);
+    }
 
     #[test]
     fn names_and_numbers_match_the_kernel() {

@@ -94,3 +94,30 @@ fn an_object_placed_without_fs_verity_is_checked_and_given_it() {
         }
     }
 }
+
+#[test]
+fn a_generations_image_gets_fs_verity_and_is_checked_by_it() {
+    let Some(base) = dir() else { return };
+    let tmp = tempfile::tempdir_in(base).unwrap();
+    let root = tmp.path().join("store");
+    let store = Store::create(&root, Verity::Require).unwrap();
+    let lock = ordin_plan::Lock {
+        arch: ordin_core::Arch::X86_64,
+        request: Vec::new(),
+        policy: ordin_plan::Policy::default(),
+        packages: Vec::new(),
+        choices: Vec::new(),
+        soft: Vec::new(),
+    };
+    let image = b"an erofs image".repeat(1000);
+    let (record, _) = store.new_generation(&lock, None, Some(&image)).unwrap();
+    assert_eq!(
+        record.usr.map(|u| u.image),
+        Some(file_digests(image.as_slice()).unwrap().fsverity)
+    );
+    let path = root.join("generations/1/usr.erofs");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+    // Checked by the kernel's measurement.
+    assert!(store.verify().unwrap().findings.is_empty());
+}

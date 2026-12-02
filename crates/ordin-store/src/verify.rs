@@ -35,7 +35,7 @@ use rustix::io::Errno;
 
 use crate::error::Error;
 use crate::gc::{names, object_digest};
-use crate::generation::{RefName, parse_number};
+use crate::generation::{IMAGE, RefName, parse_number};
 use crate::object::OBJECT_OPEN;
 use crate::{RESOLVE, Store, open_dir};
 
@@ -63,6 +63,8 @@ pub enum Object {
     Signatures(Digest),
     /// A file object, by its fs-verity digest.
     File(Digest),
+    /// A generation's composed `/usr` image.
+    Image(u64),
     /// Anything else in the store, by its path in it.
     Path(String),
 }
@@ -78,6 +80,7 @@ impl fmt::Display for Object {
             Self::License(d) => write!(f, "license text {d}"),
             Self::Signatures(d) => write!(f, "signatures of manifest {d}"),
             Self::File(d) => write!(f, "file {d}"),
+            Self::Image(n) => write!(f, "the /usr image of generation {n}"),
             Self::Path(p) => f.write_str(p),
         }
     }
@@ -218,6 +221,9 @@ impl Store {
             match self.record(n) {
                 Ok((record, _)) => {
                     locks.entry(record.lock).or_default().insert(n);
+                    if let Some(usr) = record.usr {
+                        self.verify_image(n, &usr.image, &mut w)?;
+                    }
                 }
                 Err(Error::Io { source, .. }) if source.kind() != std::io::ErrorKind::NotFound => {
                     return Err(Error::io(format!("reading generation {n}"), source));
@@ -385,6 +391,30 @@ impl Store {
             &mut w,
         )?;
         Ok(w.out)
+    }
+
+    /// Checks generation `n`'s image against the digest its record has.
+    fn verify_image(&self, n: u64, expected: &Digest, w: &mut Walk) -> Result<(), Error> {
+        let generation = BTreeSet::from([n]);
+        let label = format!("generations/{n}/{IMAGE}");
+        let dir = open_dir(&self.generations, &n.to_string())
+            .map_err(|e| Error::io(format!("opening generations/{n}/"), e))?;
+        let fd = match sys::openat2(&dir, IMAGE, OBJECT_OPEN, Mode::empty(), RESOLVE) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                w.add(Object::Image(n), Problem::Missing, &generation);
+                return Ok(());
+            }
+            Err(e) => return Err(Error::io(format!("opening {label}"), e)),
+        };
+        match self.check_image(&fd, expected, &label) {
+            Ok(()) => Ok(()),
+            Err(Error::Corrupt { why, .. }) => {
+                w.add(Object::Image(n), Problem::Corrupt(why), &generation);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Checks each ref against its generation's record.

@@ -1,0 +1,40 @@
+---
+source: crates/ordin-composefs/tests/golden.rs
+---
+/ 0 40755 3 0 0 0 0.0 - - -
+/p 0 40755 2 0 0 0 0.0 - - -
+/p/e000 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e001 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e002 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e003 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e004 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e005 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e006 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e007 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e008 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e009 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e010 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e011 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e012 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e013 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e014 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e015 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e016 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e017 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e018 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e019 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e020 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e021 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e022 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e023 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e024 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e025 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e026 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e027 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e028 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e029 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e030 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e031 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e032 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e033 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -
+/p/e034 32 100644 1 0 0 0 0.0 - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -

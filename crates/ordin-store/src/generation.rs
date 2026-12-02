@@ -7,6 +7,8 @@
 //! lock                          taken shared to add objects, exclusive to number
 //!                               generations, move refs and collect garbage
 //! generations/<n>/generation.json   each generation's record, never changed
+//! generations/<n>/usr.erofs     its composed /usr image, if it has one,
+//!                               with fs-verity where the file system has it
 //! refs/current, staged, committed, booted
 //!                               which generation each is: number and digest
 //! ```
@@ -22,6 +24,7 @@ use std::os::fd::OwnedFd;
 
 use ordin_core::Digest;
 use ordin_plan::{Generation, Lock, MAX_RECORD_SIZE, Parent, Ref, Usr};
+use ordin_tree::FileHasher;
 use rustix::fs::{self as sys, AtFlags, FlockOperation, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 
@@ -32,6 +35,8 @@ use crate::{RESOLVE, Store, open_dir};
 const NEW: &str = ".new";
 /// A record's file name in its generation's directory.
 const RECORD: &str = "generation.json";
+/// A generation's composed `/usr`.
+pub(crate) const IMAGE: &str = "usr.erofs";
 
 /// How a file is made: write-only, not inherited, never through a symbolic
 /// link, and only if it isn't there.
@@ -248,18 +253,22 @@ impl Store {
     }
 
     /// Makes a new generation of `lock`, from generation `parent` if there
-    /// is one, with the composed `/usr` if there is one. It is numbered one
-    /// more than the last.
+    /// is one, with its composed `/usr` image if there is one. It is
+    /// numbered one more than the last. The image is written beside the
+    /// record as `usr.erofs`, read-only, with fs-verity where the store
+    /// has it (and the store's mode requires it), and its fs-verity digest
+    /// is recorded.
     ///
     /// # Errors
     ///
     /// Returns an error if `parent` isn't a generation, the lock or record
-    /// breaks a rule of its format, or the store can't write them.
+    /// breaks a rule of its format, fs-verity is required and can't be
+    /// enabled, or the store can't write them.
     pub fn new_generation(
         &self,
         lock: &Lock,
         parent: Option<u64>,
-        usr: Option<Usr>,
+        image: Option<&[u8]>,
     ) -> Result<(Generation, Digest), Error> {
         let _locked = self.lock_exclusive()?;
         let parent = match parent {
@@ -274,22 +283,16 @@ impl Store {
             .last()
             .map_or(Some(1), |n| n.checked_add(1))
             .ok_or_else(|| Error::Unsafe("no generation number is left".to_owned()))?;
-        let record = Generation {
-            number,
-            lock: self.add_lock(lock)?,
-            parent,
-            usr,
-        };
-        let bytes = record
-            .to_canonical_bytes()
-            .map_err(|e| Error::Mismatch(format!("generation {number}: {e}")))?;
+        let lock = self.add_lock(lock)?;
         // Whatever an earlier attempt left is cleared first.
-        remove(
-            &self.generations,
-            &format!("{NEW}/{RECORD}"),
-            AtFlags::empty(),
-            "generations/.new/",
-        )?;
+        for name in [RECORD, IMAGE] {
+            remove(
+                &self.generations,
+                &format!("{NEW}/{name}"),
+                AtFlags::empty(),
+                "generations/.new/",
+            )?;
+        }
         remove(
             &self.generations,
             NEW,
@@ -300,6 +303,21 @@ impl Store {
             .map_err(|e| Error::io("making generations/.new/", e))?;
         let new = open_dir(&self.generations, NEW)
             .map_err(|e| Error::io("opening generations/.new/", e))?;
+        let usr = match image {
+            Some(bytes) => Some(Usr {
+                image: self.write_image(&new, bytes)?,
+            }),
+            None => None,
+        };
+        let record = Generation {
+            number,
+            lock,
+            parent,
+            usr,
+        };
+        let bytes = record
+            .to_canonical_bytes()
+            .map_err(|e| Error::Mismatch(format!("generation {number}: {e}")))?;
         write_new(
             &new,
             RECORD,
@@ -318,6 +336,31 @@ impl Store {
         .map_err(|e| Error::io(format!("placing generations/{number}/"), e))?;
         sys::fsync(&self.generations).map_err(|e| Error::io("syncing generations/", e))?;
         Ok((record, Digest::blake3(&bytes)))
+    }
+
+    /// Writes `bytes` as `usr.erofs` in `dir`, as a file object is
+    /// written: hashed as it is written, reopened read-only, given
+    /// fs-verity and measured, then made read-only and linked into place.
+    /// Returns its fs-verity digest.
+    fn write_image(&self, dir: &OwnedFd, bytes: &[u8]) -> Result<Digest, Error> {
+        let label = "generations/.new/usr.erofs";
+        let mut hasher = FileHasher::default();
+        hasher.update(bytes);
+        let expected = hasher.finish();
+        let mut content = Self::anonymous(dir, expected.size, label)?;
+        content
+            .write_all(bytes)
+            .map_err(|e| Error::io(format!("writing {label}"), e))?;
+        if std::mem::take(&mut content.hasher).finish() != expected {
+            return Err(Error::Unsafe(format!("{label} changed as it was written")));
+        }
+        let (fd, stat) = Self::reopen(content, label)?;
+        self.enable(&fd, &expected, label)?;
+        Self::seal(&fd, label)?;
+        if !Self::link(dir, IMAGE, &fd, &stat, label)? {
+            return Err(Error::Unsafe(format!("{label} was there already")));
+        }
+        Ok(expected.fsverity)
     }
 
     /// Points `name` at generation `number`.

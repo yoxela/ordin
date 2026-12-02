@@ -1473,6 +1473,25 @@ version = "0.1.1"
 [[package]]
 name = "ordin-compose"
 version = "0.1.1"
+dependencies = [
+ "ordin-composefs",
+ "ordin-core",
+ "ordin-manifest",
+ "ordin-plan",
+ "ordin-store",
+ "ordin-tree",
+ "rustix",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "ordin-composefs"
+version = "0.1.1"
+dependencies = [
+ "insta",
+ "thiserror",
+]
 
 [[package]]
 name = "ordin-core"

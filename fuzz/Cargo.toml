@@ -19,6 +19,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4.13"
 object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
 ordin-archive = { path = "../crates/ordin-archive" }
+ordin-composefs = { path = "../crates/ordin-composefs" }
 ordin-core = { path = "../crates/ordin-core" }
 ordin-depexpr = { path = "../crates/ordin-depexpr" }
 ordin-manifest = { path = "../crates/ordin-manifest" }
@@ -151,3 +152,9 @@ path = "fuzz_targets/recipe_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "composefs_write"
+path = "fuzz_targets/composefs_write.rs"
+test = false
+doc = false

@@ -390,3 +390,77 @@ fn a_signature_name_among_file_objects_is_an_orphan() {
         Object::Path(format!("objects/files/ab/{name}"))
     );
 }
+
+#[test]
+fn a_generations_image_is_checked_against_its_record() {
+    let s = setup();
+    let image = b"composed /usr".repeat(400);
+    s.store
+        .new_generation(&lock(&[]), None, Some(&image))
+        .unwrap();
+    s.store.new_generation(&lock(&[]), None, None).unwrap();
+    assert!(s.store.verify().unwrap().findings.is_empty());
+    let path = s.path.join("generations/1/usr.erofs");
+    // Changed: corrupt, unless fs-verity stopped the write.
+    writable(&path);
+    if fs::write(&path, b"another image").is_ok() {
+        let found = s.store.verify().unwrap().findings;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].object, Object::Image(1));
+        assert!(
+            matches!(&found[0].problem, Problem::Corrupt(why) if why.starts_with("its fs-verity digest is sha256:")),
+            "{found:?}"
+        );
+        assert_eq!(found[0].generations, [1]);
+    }
+    fs::remove_file(&path).unwrap();
+    let found = s.store.verify().unwrap().findings;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].object, Object::Image(1));
+    assert_eq!(found[0].problem, Problem::Missing);
+    assert_eq!(
+        Object::Image(1).to_string(),
+        "the /usr image of generation 1"
+    );
+}
+
+#[test]
+fn small_files_are_read_and_checked() {
+    let s = setup();
+    let content = b"#!/bin/sh\n";
+    let d = file_digests(content.as_slice()).unwrap();
+    s.store.add_file(&d, |c| c.write_all(content)).unwrap();
+    assert_eq!(s.store.read_file(&d, 64).unwrap(), content);
+    assert_eq!(s.store.read_file(&d, 10).unwrap(), content);
+    assert!(matches!(
+        s.store.read_file(&d, 9),
+        Err(Error::TooLarge {
+            size: 10,
+            max: 9,
+            ..
+        })
+    ));
+    let other = file_digests(b"not stored".as_slice()).unwrap();
+    assert!(matches!(
+        s.store.read_file(&other, 64),
+        Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
+    ));
+    // Its BLAKE3 must match too, not only the name it is found by.
+    let wrong = ordin_tree::FileDigests {
+        content: Digest::blake3(b"x"),
+        ..d
+    };
+    assert!(matches!(
+        s.store.read_file(&wrong, 64),
+        Err(Error::Corrupt { why, .. }) if why.starts_with("it is 10 bytes with BLAKE3 ")
+    ));
+    // Damaged: refused.
+    let path = file_path(&s.path, content);
+    writable(&path);
+    if fs::write(&path, b"#!/bin/xx\n").is_ok() {
+        assert!(matches!(
+            s.store.read_file(&d, 64),
+            Err(Error::Corrupt { .. })
+        ));
+    }
+}

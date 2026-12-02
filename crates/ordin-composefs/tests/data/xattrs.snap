@@ -1,0 +1,11 @@
+---
+source: crates/ordin-composefs/tests/golden.rs
+---
+/ 0 40755 4 0 0 0 0.0 - - - security.selinux=system_u:object_r:usr_t:s0\x00
+/a 0 40755 2 0 0 0 0.0 - - -
+/a/acl 3 100755 1 0 0 0 0.0 - acl - system.posix_acl_access=\x02\x00\x00\x00\x01\x00\x07\x00\xff\xff\xff\xff\x04\x00\x05\x00\xff\xff\xff\xff\x20\x00\x05\x00\xff\xff\xff\xff
+/a/escaped 1 100644 1 0 0 0 0.0 - e - trusted.overlay.redirect=/nowhere
+/a/one 1 100644 1 0 0 0 0.0 - 1 - user.mime=text/plain user.only=1
+/a/ping 70000 100755 1 0 0 0 0.0 17/1e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0 - 171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0 security.capability=\x01\x00\x00\x02\x00\x20\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00
+/a/two 1 100644 1 0 0 0 0.0 - 2 - user.mime=text/plain user.x\x3dy=a\x20b
+/b 0 40755 2 0 0 0 0.0 - - - user.mime=text/plain

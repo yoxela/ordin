@@ -151,6 +151,25 @@ jobs:
         env:
           ORDIN_TEST_VERITY_REQUIRED: "1"
         run: cargo test --locked --no-fail-fast -p ordin-store -p ordin-install
+      # A composed /usr (ORD-220), mounted as the initramfs will mount it:
+      # erofs for the image, overlayfs with verity=require over the store.
+      # Mounting needs root, so only the test binary, built as the runner's
+      # user, runs with sudo.
+      - name: Install erofs-utils and load erofs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends erofs-utils
+          sudo modprobe erofs || {
+            sudo apt-get install -y -q --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe erofs
+          }
+      - name: Mount a composed /usr
+        run: |
+          set -euo pipefail
+          bin=$(cargo test --locked -p ordin-compose --test mount --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "mount") | .executable')
+          sudo env ORDIN_TEST_MOUNT_DIR="$ORDIN_TEST_VERITY_DIR" ORDIN_TEST_MOUNT_REQUIRED=1 "$bin" --nocapture
 
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with
