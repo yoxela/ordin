@@ -271,6 +271,67 @@ fn a_recommend_may_add_a_facet_and_records_its_choice() {
     assert_eq!(Lock::from_bytes(&bytes).unwrap().0, lock);
 }
 
+/// `addon` alone would take over `cap:web` from `lib`, a hard choice, so it
+/// is skipped. `zz` needs both, and brings it in after all. `gone` makes the
+/// trial of every wish at once fail.
+fn skipped_then_installed(fields: &[(&str, &str)], addon: &[(&str, &str)]) -> Vec<Candidate> {
+    let mut app = vec![("requires", "cap:web")];
+    app.extend(fields);
+    let mut extra = vec![("provides", "cap:web")];
+    extra.extend(addon);
+    vec![
+        c("app", "1", &app),
+        c("addon", "1", &extra),
+        c("lib", "1", &[("provides", "cap:web"), ("priority", "10")]),
+        c("zz", "1", &[("requires", "lib; addon")]),
+    ]
+}
+
+#[test]
+fn a_skipped_recommend_another_wish_meets_is_recorded_as_installed() {
+    let cands = skipped_then_installed(&[("recommends", "addon; gone; zz")], &[]);
+    let lock = resolve(&cands, &["app"]);
+    assert_eq!(installed(&lock), ["addon 1", "app 1", "lib 1", "zz 1"]);
+    assert_eq!(
+        lock.soft,
+        [
+            soft("app", Recommends, "addon", Installed),
+            soft("app", Recommends, "gone", Missing),
+            soft("app", Recommends, "zz", Installed),
+        ]
+    );
+}
+
+#[test]
+fn a_skipped_supplement_another_wish_installs_is_recorded_as_installed() {
+    let cands = skipped_then_installed(&[("recommends", "gone; zz")], &[("supplements", "app")]);
+    let lock = resolve(&cands, &["app"]);
+    assert_eq!(installed(&lock), ["addon 1", "app 1", "lib 1", "zz 1"]);
+    assert_eq!(
+        lock.soft,
+        [
+            soft("addon", Supplements, "app", Installed),
+            soft("app", Recommends, "gone", Missing),
+            soft("app", Recommends, "zz", Installed),
+        ]
+    );
+}
+
+#[test]
+fn a_wish_nothing_else_meets_stays_skipped() {
+    // As above, without `zz`: `addon` stays out, and its record says why.
+    let cands = skipped_then_installed(&[("recommends", "addon; gone")], &[]);
+    let lock = resolve(&cands, &["app"]);
+    assert_eq!(installed(&lock), ["app 1", "lib 1"]);
+    assert_eq!(
+        lock.soft,
+        [
+            soft("app", Recommends, "addon", Conflicts),
+            soft("app", Recommends, "gone", Missing),
+        ]
+    );
+}
+
 #[test]
 fn soft_dependencies_can_be_turned_off() {
     let cands = [

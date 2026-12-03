@@ -75,14 +75,14 @@ The preference policy ranks the alternatives of a choice by these rules, in this
 
 ### Soft
 
-Recommends and supplements are resolved after the hard requirements, and never change what those chose: a recommend, or a package that supplements what is installed, is installed only if every package already chosen stays, the same one, with at least its facets. Each one tried is recorded here; one that what is installed already meets is not. A recommend taken is a requirement its package wrote, so an `or` in it is recorded under Choices with that package as `by`. Entries are sorted by `by`, then `kind` (`recommends` first), then the text of `requires`, one each.
+Recommends and supplements are resolved after the hard requirements, and never change what those chose: a recommend, or a package that supplements what is installed, is installed only if every package already chosen stays, the same one, with at least its facets. Each one tried is recorded here; one that what is installed already meets is not. A recommend taken is a requirement its package wrote, so an `or` in it is recorded under Choices with that package as `by`; one skipped at first and then met by what another installed is `installed` too, but adds no choice. Entries are sorted by `by`, then `kind` (`recommends` first), then the text of `requires`, one each.
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `by` | *name* | yes | The package that wrote it: the recommending package, which is one of `packages`; or the supplementing package, which is one of `packages` exactly when `result` is `installed` |
 | `kind` | string | yes | `recommends` or `supplements` |
 | `requires` | *expr* | yes | The expression as written: what is recommended, or what the package supplements |
-| `result` | string | yes | `installed`: it was installed, with what it needs. `missing`: nothing that meets it can be installed at all, even on its own. `conflicts`: it can't be installed without breaking or changing what the hard requirements chose |
+| `result` | string | yes | `installed`: it was installed, with what it needs, or what was installed for another one meets it. `missing`: nothing that meets it can be installed at all, even on its own. `conflicts`: it can't be installed without breaking or changing what the hard requirements chose |
 
 ### Policy
 

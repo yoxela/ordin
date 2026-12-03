@@ -117,7 +117,7 @@ pub fn sample() -> (Vec<Candidate>, Vec<String>) {
 
 /// What the lock installs, as provides, by the package that provides
 /// them.
-fn provides_of(lock: &Lock, candidates: &[Candidate]) -> Vec<(PackageName, Provide)> {
+pub fn provides_of(lock: &Lock, candidates: &[Candidate]) -> Vec<(PackageName, Provide)> {
     let mut out = Vec::new();
     for p in &lock.packages {
         let c = candidates
