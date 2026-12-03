@@ -57,6 +57,10 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 - ORD-210: the lock, in `ordin-plan`: canonical JSON with a strict reader and its identity, documented in `crates/ordin-plan/LOCK.md`, with a `lock_parse` fuzz target.
 - ORD-210: `cargo xtask solve-sample [--update]` converts a pinned Debian trixie index (checked by SHA-256, decompressed with `xz`) into the solver's real test data, `crates/ordin-solve/tests/data/trixie-server.jsonl`. CI checks the committed file on every pull request.
 
+### Fixed
+
+- ORD-210: the solver could return a lock that broke the request. resolvo 0.12.2 can drop a conditional requirement (`a if b`) after it backtracks (resolvo#316, not fixed in any release). `ordin-solve` now checks every lock, without the solver's model, against the request, the recommends and supplements being tried, and each package's requirements and conflicts as written, with one version of each package and each for the machine. A lock that breaks a rule is solved again with every condition written as `a or not b`, which doesn't use resolvo's conditional requirements, and checked again; if that breaks a rule too, `solve` returns an error naming it. Other results don't change.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added

@@ -17,6 +17,8 @@ The solver is [resolvo](https://github.com/mamba-org/resolvo), a CDCL SAT solver
 
 The preference policy, in order: the policy's `prefer` for the atom, installed, named in the level, the repository's priority, needed by the solution anyway, written first in the `or` group, then by name. Within a package, the installed version comes first, then the newest.
 
-The solver stops after the request's budget, and a panic inside resolvo is caught and returned as an error. Recommends and supplements aren't resolved yet (ORD-213).
+The solver stops after the request's budget, and a panic inside resolvo is caught and returned as an error. Recommends and supplements are a second pass over the hard solution, which never changes what it chose (ORD-213).
+
+resolvo's answer isn't taken on trust. Version 0.12.2 can drop a conditional requirement and return a solution that breaks it ([resolvo#316](https://github.com/mamba-org/resolvo/issues/316)), so every lock is checked against the request, the wishes and each package's requirements and conflicts as written, without the solver's model. One that breaks a rule is solved again with every `a if b` written as `a or not b`, which doesn't use resolvo's conditions, and checked again. If that breaks a rule too, the result is an error, never the lock.
 
 The tests include the real dependencies of 24 Debian server packages, in `tests/data/trixie-server.jsonl`, written by `cargo xtask solve-sample --update`.
