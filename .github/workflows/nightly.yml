@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-# Scheduled checks (ORD-003): fuzzing, a whole-workspace mutation run and
-# branch coverage. The pinned nightly lives in fuzz/rust-toolchain.toml.
+# Scheduled checks (ORD-003): fuzzing, one job per target; a whole-workspace
+# mutation run in eight shards; and branch coverage. The jobs run side by
+# side, and one that fails or runs out of time opens an issue. The pinned
+# nightly lives in fuzz/rust-toolchain.toml.
 name: Nightly
 
 on:
@@ -26,13 +28,14 @@ env:
   FUZZ_SECONDS: "600"
 
 jobs:
-  fuzz:
-    name: fuzz
+  # Each fuzz target is its own job, so the targets run side by side and a
+  # new target never pushes the others past the time limit.
+  targets:
+    name: fuzz targets
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    permissions:
-      contents: read
-      issues: write
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.targets.outputs.list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,88 +46,111 @@ jobs:
           shopt -s nullglob
           targets=()
           for f in fuzz/fuzz_targets/*.rs; do
-            targets+=("$(basename "$f" .rs)")
+            t="$(basename "$f" .rs)"
+            if [[ ! "$t" =~ ^[a-z0-9_]+$ ]]; then
+              echo "fuzz target name '$t' isn't lowercase letters, digits and underscores"
+              exit 1
+            fi
+            targets+=("$t")
           done
           if [ "${#targets[@]}" -eq 0 ]; then
             echo "No fuzz targets yet; the first arrives with ORD-011." >> "$GITHUB_STEP_SUMMARY"
+            echo "list=[]" >> "$GITHUB_OUTPUT"
+          else
+            echo "list=$(printf '%s\n' "${targets[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
           fi
-          echo "list=${targets[*]}" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    needs: targets
+    if: needs.targets.outputs.list != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install the pinned nightly (fuzz/rust-toolchain.toml)
-        if: steps.targets.outputs.list != ''
         working-directory: fuzz
         run: rustup install
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.targets.outputs.list != ''
         id: tool-cache
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-${{ runner.os }}-${{ env.CARGO_FUZZ_VERSION }}-${{ hashFiles('fuzz/rust-toolchain.toml') }}
       - name: Install cargo-fuzz
-        if: steps.targets.outputs.list != '' && steps.tool-cache.outputs.cache-hit != 'true'
+        if: steps.tool-cache.outputs.cache-hit != 'true'
         working-directory: fuzz
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$toolchain"
           cargo "+$toolchain" install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
-      - name: Fuzz each target
-        if: steps.targets.outputs.list != ''
+      - name: Fuzz the target
         id: run
         working-directory: fuzz
         env:
-          TARGETS: ${{ steps.targets.outputs.list }}
+          TARGET: ${{ matrix.target }}
         run: |
-          crashed=()
-          for t in $TARGETS; do
-            if ! cargo fuzz run "$t" -- -max_total_time="$FUZZ_SECONDS"; then
-              if compgen -G "artifacts/$t/*" > /dev/null; then
-                crashed+=("$t")
-              else
-                echo "cargo fuzz run failed for $t without leaving a crashing input"
-                exit 1
-              fi
-            fi
-          done
-          echo "crashed=${crashed[*]}" >> "$GITHUB_OUTPUT"
-      - name: Keep the crashing inputs
-        if: steps.run.outputs.crashed != ''
+          if cargo fuzz run "$TARGET" -- -max_total_time="$FUZZ_SECONDS"; then
+            exit 0
+          fi
+          if compgen -G "artifacts/$TARGET/*" > /dev/null; then
+            echo "crashed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cargo fuzz run failed for $TARGET without leaving a crashing input"
+            exit 1
+          fi
+      - name: Keep the crashing input
+        if: steps.run.outputs.crashed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts
-          path: fuzz/artifacts
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
           retention-days: 14
       # A crash in a parser can be a security bug, so the issue names only
       # the target. The reproducer stays in the run's artifact.
-      - name: Open or update an issue per crashed target
-        if: steps.run.outputs.crashed != ''
+      - name: Open or update the target's issue
+        if: steps.run.outputs.crashed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          CRASHED: ${{ steps.run.outputs.crashed }}
+          TARGET: ${{ matrix.target }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh label create fuzz-crash --repo "$GITHUB_REPOSITORY" --force \
             --color B60205 --description "A nightly fuzz run crashed"
-          for t in $CRASHED; do
-            title="Fuzz crash in target $t"
-            body="$(printf '%s\n' \
-              "The nightly fuzz run crashed in the \`$t\` target: $RUN_URL" \
-              "" \
-              "The crashing input is in that run's \`fuzz-artifacts\` artifact (kept 14 days), not in this issue." \
-              "To reproduce, download it and run \`cargo fuzz run $t <input>\` from \`fuzz/\`.")"
-            existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --label fuzz-crash --state open \
-              --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
-            if [ -n "$existing" ]; then
-              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
-            else
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label fuzz-crash --body "$body"
-            fi
-          done
-          echo "Crashed: $CRASHED" >> "$GITHUB_STEP_SUMMARY"
+          title="Fuzz crash in target $TARGET"
+          body="$(printf '%s\n' \
+            "The nightly fuzz run crashed in the \`$TARGET\` target: $RUN_URL" \
+            "" \
+            "The crashing input is in that run's \`fuzz-artifacts-$TARGET\` artifact (kept 14 days), not in this issue." \
+            "To reproduce, download it and run \`cargo fuzz run $TARGET <input>\` from \`fuzz/\`.")"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --label fuzz-crash --state open \
+            --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label fuzz-crash --body "$body"
+          fi
+          echo "Crashed: $TARGET" >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
+  # The workspace's mutants, split round-robin into shards that run side by
+  # side, so slow mutants that sit together in one file are spread out.
   mutants:
-    name: mutants (whole workspace)
+    name: mutants (shard ${{ matrix.shard }} of 8)
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,14 +177,16 @@ jobs:
           cargo "+$toolchain" install cargo-mutants --locked --version "$CARGO_MUTANTS_VERSION"
       # Report only: 0, 2 (missed) and 3 (timeouts) are results, anything
       # else is a failure to run.
-      - name: Test every mutant in the workspace
+      - name: Test this shard's mutants
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set +e
-          cargo mutants --workspace --jobs 2 --no-shuffle
+          cargo mutants --workspace --jobs 2 --no-shuffle --shard "$SHARD/8" --sharding round-robin
           rc=$?
           set -e
           {
-            echo "### Whole-workspace mutation run"
+            echo "### Whole-workspace mutation run, shard $SHARD of 8"
             for kind in caught missed timeout unviable; do
               n=0
               [ -f "mutants.out/$kind.txt" ] && n="$(wc -l < "mutants.out/$kind.txt")"
@@ -173,7 +201,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.shard }}
           path: mutants.out
           retention-days: 14
 
@@ -217,3 +245,40 @@ jobs:
           cargo "+$NIGHTLY" llvm-cov --workspace --locked --branch --summary-only
           branches="$(cargo "+$NIGHTLY" llvm-cov report --branch --summary-only --json | jq -r '.data[0].totals.branches.percent')"
           printf '### Branch coverage: %.2f%% (nightly, reported only)\n' "$branches" >> "$GITHUB_STEP_SUMMARY"
+
+  # A job that runs out of time is cancelled, and nothing else would say so.
+  report:
+    name: report an unfinished run
+    needs: [targets, fuzz, mutants, branch-coverage]
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TARGETS: ${{ needs.targets.result }}
+          FUZZ: ${{ needs.fuzz.result }}
+          MUTANTS: ${{ needs.mutants.result }}
+          COVERAGE: ${{ needs.branch-coverage.result }}
+        run: |
+          gh label create nightly-unfinished --repo "$GITHUB_REPOSITORY" --force \
+            --color D93F0B --description "A nightly job failed or ran out of time"
+          title="Nightly run didn't finish"
+          body="$(printf '%s\n' \
+            "A nightly job failed or was cancelled, for example by running out of time: $RUN_URL" \
+            "" \
+            "- fuzz targets: $TARGETS" \
+            "- fuzz: $FUZZ (a crash also has its own fuzz-crash issue)" \
+            "- mutants: $MUTANTS" \
+            "- branch coverage: $COVERAGE")"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --label nightly-unfinished --state open \
+            --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label nightly-unfinished --body "$body"
+          fi
