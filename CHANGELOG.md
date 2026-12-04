@@ -7,6 +7,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 ### Security
 
 - curve25519-dalek 5.1.0, for RUSTSEC-2026-0620: its AVX-512 backend could compute a scalar multiplication on an attacker-chosen point wrongly. Ordin never builds that backend (no `curve25519_dalek_backend` setting, AVX-512 target features or `target-cpu=native`), so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
+- pin-project-lite 0.2.19, in the workspace and the fuzz targets: 0.2.7 to 0.2.18 were yanked because the macro accepted `project_replace` together with `PinnedDrop`, which is unsound (pin-project-lite#100). No source file of a locked dependency uses both; `cargo deny` refuses the yanked versions.
 
 ### Added
 
@@ -60,6 +61,11 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
   - Tests: every construct and rule; the real dependency data of 24 Debian server packages (517 packages), each lock checked independently of the solver and the choices snapshot-tested; and a property test that compares the solver with a search through every possible installation on small random universes. A `solve` fuzz target checks that every lock is valid.
 - ORD-210: the lock, in `ordin-plan`: canonical JSON with a strict reader and its identity, documented in `crates/ordin-plan/LOCK.md`, with a `lock_parse` fuzz target.
 - ORD-210: `cargo xtask solve-sample [--update]` converts a pinned Debian trixie index (checked by SHA-256, decompressed with `xz`) into the solver's real test data, `crates/ordin-solve/tests/data/trixie-server.jsonl`. CI checks the committed file on every pull request.
+
+### Fixed
+
+- ORD-213: a recommend or supplement that was skipped, and then met by what a later one installed, stayed in the lock as `missing` or `conflicts`. For a supplement the lock's own format refuses that, so the lock couldn't be read back. Each skipped one is now checked against the final lock, and recorded as `installed` if it is met. The packages chosen don't change.
+- ORD-210: the solver could return a lock that broke the request. resolvo 0.12.2 can drop a conditional requirement (`a if b`) after it backtracks (resolvo#316, not fixed in any release). `ordin-solve` now checks every lock, without the solver's model, against the request, the recommends and supplements being tried, and each package's requirements and conflicts as written, with one version of each package and each for the machine. A lock that breaks a rule is solved again with every condition written as `a or not b`, which doesn't use resolvo's conditional requirements, and checked again; if that breaks a rule too, `solve` returns an error naming it. Other results don't change.
 
 ## [0.1.1] - 2026-11-28
 

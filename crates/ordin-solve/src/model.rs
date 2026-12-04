@@ -29,7 +29,8 @@
 //!   expands a condition into an `or` of `and`s, which grows
 //!   exponentially, so a condition larger than [`MAX_CONDITION`] in that
 //!   form, counting the conditions around it, is written as `a or not b`
-//!   instead, which grows linearly.
+//!   instead, which grows linearly. With [`Conditions::Written`] every
+//!   condition is written that way.
 //!
 //! Facets under `not` can't be expressed, so a package that has them is
 //! excluded, with that as the reason.
@@ -50,6 +51,16 @@ use crate::input::{Candidate, Request};
 /// The most `and` groups a condition may expand to, counting the
 /// conditions it is nested in.
 pub(crate) const MAX_CONDITION: u64 = 64;
+
+/// How `a if b` is given to resolvo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Conditions {
+    /// As a conditional requirement, where it can be.
+    Native,
+    /// Always as `a or not b`, for when resolvo drops a conditional
+    /// requirement (resolvo#316).
+    Written,
+}
 
 /// What a name stands for.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -202,6 +213,8 @@ pub(crate) struct Universe<'c> {
     /// Requirements to add once every candidate is lowered: a solvable on
     /// its condition proxy.
     pending: Vec<(SolvableId, VersionSetId)>,
+    /// How `a if b` is written.
+    how: Conditions,
     /// How many `and` groups the conditions around the requirement being
     /// lowered expand to.
     scale: u64,
@@ -222,8 +235,13 @@ struct Owner {
 impl<'c> Universe<'c> {
     /// Builds the universe: `candidates` must be sorted and without
     /// duplicate identities. `wishes` are required with the request, each
-    /// written by its package.
-    pub(crate) fn new(candidates: &'c [Candidate], request: &Request, wishes: &[Wish]) -> Self {
+    /// written by its package. `how` is how conditions are written.
+    pub(crate) fn new(
+        candidates: &'c [Candidate],
+        request: &Request,
+        wishes: &[Wish],
+        how: Conditions,
+    ) -> Self {
         let mut u = Universe {
             candidates,
             names: Vec::new(),
@@ -241,6 +259,7 @@ impl<'c> Universe<'c> {
             by_set: BTreeMap::new(),
             by_condition: BTreeMap::new(),
             pending: Vec::new(),
+            how,
             scale: 1,
             providers: BTreeMap::new(),
             level: request.level.clone(),
@@ -611,7 +630,7 @@ impl<'c> Universe<'c> {
             }
             (Expr::If { then, cond }, true) => {
                 // A condition with `not` or `if` has no positive form.
-                let c = if constrains(then, true) {
+                let c = if self.how == Conditions::Written || constrains(then, true) {
                     None
                 } else {
                     self.positive_condition(cond, owner.by.as_ref())

@@ -8,11 +8,12 @@
 use std::collections::BTreeSet;
 
 use ordin_core::{Arch, Facet};
-use ordin_depexpr::Expr;
+use ordin_depexpr::{Expr, Provide};
+use ordin_plan::{Lock, Soft, SoftKind, SoftResult};
 use ordin_solve::{Candidate, Error, Request, solve};
 use proptest::prelude::*;
 
-use crate::common::{c, check, valid};
+use crate::common::{c, check, holds, provides_of, valid};
 
 const NAMES: &[&str] = &["pa", "pb", "pc", "pd"];
 const CAPS: &[&str] = &["cap:xa", "cap:xb"];
@@ -151,6 +152,22 @@ fn some_solution(cands: &[Candidate], request: &[Expr]) -> bool {
     }
 }
 
+/// Whether what `s` wishes for is in `lock`: what it recommends, or the
+/// supplementing package.
+fn met(s: &Soft, lock: &Lock, cands: &[Candidate]) -> bool {
+    if s.kind == SoftKind::Supplements {
+        return lock.packages.iter().any(|p| p.name == s.by);
+    }
+    let all = provides_of(lock, cands);
+    let everything: Vec<Provide> = all.iter().map(|(_, p)| p.clone()).collect();
+    let others: Vec<Provide> = all
+        .iter()
+        .filter(|(by, _)| *by != s.by)
+        .map(|(_, p)| p.clone())
+        .collect();
+    holds(&s.requires, &everything, &others, true)
+}
+
 /// A universe whose packages also recommend and supplement.
 fn soft_universe() -> impl Strategy<Value = Vec<Candidate>> {
     (
@@ -197,8 +214,14 @@ proptest! {
                         "{} changed:\n{}", h.name, text
                     );
                 }
+                for s in soft.soft.iter().filter(|s| s.result != SoftResult::Installed) {
+                    prop_assert!(
+                        !met(s, &soft, &cands),
+                        "{} {:?} '{}' was skipped, but it is met:\n{}", s.by, s.kind, s.requires, text
+                    );
+                }
                 let bytes = soft.to_canonical_bytes().unwrap();
-                prop_assert_eq!(ordin_plan::Lock::from_bytes(&bytes).unwrap().0, soft);
+                prop_assert_eq!(Lock::from_bytes(&bytes).unwrap().0, soft);
             }
             (Err(Error::Unsolvable(_)), Err(Error::Unsolvable(_))) => {}
             (hard, soft) => prop_assert!(false, "{:?} but {:?}\n{}", hard, soft, text),

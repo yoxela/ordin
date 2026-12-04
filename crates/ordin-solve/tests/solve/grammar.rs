@@ -4,7 +4,7 @@
 //! Every part of the dependency language, mapped onto the solver.
 
 use ordin_core::Arch;
-use ordin_plan::Lock;
+use ordin_plan::{Lock, SoftResult};
 use ordin_solve::{Candidate, Error, Request, solve};
 
 use crate::common::{c, check, exprs, facet};
@@ -551,4 +551,66 @@ fn a_condition_over_many_providers_stays_shallow() {
     // Too many groups for a condition, so it is `extra or not cap:many`.
     let lock = run(&cands, &["app"]);
     assert_eq!(installed(&lock), ["app 1", "extra 1"]);
+}
+
+/// The packages on which resolvo 0.12.2 drops a conditional requirement
+/// and returns an invalid solution (resolvo#316), as proptest shrank them.
+/// `cap:xb` can't be met: only `pd` provides it, `pd` needs `pa`, and `pa`
+/// conflicts with `cap:xb`.
+fn dropped() -> Vec<Candidate> {
+    vec![
+        c("pa", "1", &[("conflicts", "not (not (cap:xb))")]),
+        c("pb", "1", &[]),
+        c("pc", "1", &[("provides", "cap:xa")]),
+        c(
+            "pc",
+            "2",
+            &[
+                ("conflicts", "(pa) if ((pa) and (pa))"),
+                ("supplements", "not ((pa) and (pa))"),
+            ],
+        ),
+        c(
+            "pd",
+            "1",
+            &[
+                ("provides", "cap:xb"),
+                ("requires", "((pa) or (pa)) and (pa)"),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn a_condition_resolvo_drops_is_caught() {
+    // `pc` is required, so `cap:xb` is too, and nothing can meet it.
+    let mut r = Request::new(
+        Arch::X86_64,
+        exprs(&["(cap:xb) if (pc)", "((pa) if (pa)) or (pa < 2)", "pc"]),
+    );
+    r.soft = false;
+    let got = solve(&dropped(), &r);
+    assert!(matches!(got, Err(Error::Unsolvable(_))), "{got:?}");
+}
+
+#[test]
+fn a_supplement_never_breaks_the_request() {
+    // Without `pc` the request holds, so `pc`, which supplements, must
+    // stay out.
+    let lock = solve(
+        &dropped(),
+        &Request::new(
+            Arch::X86_64,
+            exprs(&["(cap:xb) if (pc)", "((pa) if (pa)) or (pa < 2)"]),
+        ),
+    )
+    .unwrap();
+    check(&lock, &dropped());
+    assert!(lock.packages.is_empty(), "{:?}", lock.packages);
+    let results: Vec<_> = lock
+        .soft
+        .iter()
+        .map(|s| (s.by.as_str(), s.result))
+        .collect();
+    assert_eq!(results, [("pc", SoftResult::Conflicts)]);
 }

@@ -176,7 +176,7 @@ mod tests {
 
     use super::Provider;
     use crate::input::{Candidate, Request};
-    use crate::model::{SolvableKind, Universe};
+    use crate::model::{Conditions, SolvableKind, Universe};
 
     fn candidate(name: &str, version: &str, requires: &[&str]) -> Candidate {
         Candidate {
@@ -205,7 +205,12 @@ mod tests {
             candidate("cc", "1", &["dd if aa"]),
         ];
         let p = Provider {
-            universe: Universe::new(&cands, &Request::new(Arch::X86_64, Vec::new()), &[]),
+            universe: Universe::new(
+                &cands,
+                &Request::new(Arch::X86_64, Vec::new()),
+                &[],
+                Conditions::Native,
+            ),
             deadline: None,
         };
         let (one, two) = (SolvableId::from_index(0), SolvableId::from_index(1));

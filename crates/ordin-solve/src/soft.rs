@@ -22,6 +22,9 @@
 //!
 //! Each wish tried is recorded in the lock: installed, or skipped as
 //! missing (it can't be installed at all, even alone) or as conflicting.
+//! What a later wish installs can meet one skipped before it, so at the end
+//! each skipped wish is checked against the lock, and one it meets is
+//! recorded as installed. That changes the record, never the packages.
 //! Every step is deterministic, so the lock is too; the request's budget
 //! bounds the whole.
 
@@ -32,6 +35,7 @@ use ordin_core::{Arch, Atom, Digest, PackageName};
 use ordin_depexpr::{Expr, Provide};
 use ordin_plan::{Lock, Package, Soft, SoftKind, SoftResult};
 
+use crate::check::broken;
 use crate::input::{Candidate, Error, Request};
 use crate::model::{Wants, Wish};
 use crate::run;
@@ -64,6 +68,7 @@ pub(crate) fn resolve(
     let mut taken: Vec<Wish> = Vec::new();
     let mut tried: BTreeSet<Key> = BTreeSet::new();
     let mut outcomes: BTreeMap<Key, Soft> = BTreeMap::new();
+    let mut skipped: Vec<(Key, Wish)> = Vec::new();
     loop {
         let pending: Vec<Pending> = wishes(candidates, request.arch, &current)
             .into_iter()
@@ -95,7 +100,19 @@ pub(crate) fn resolve(
                 None if alone(candidates, request, &p.wish, deadline)? => SoftResult::Conflicts,
                 None => SoftResult::Missing,
             };
+            if result != SoftResult::Installed {
+                skipped.push((p.key.clone(), p.wish.clone()));
+            }
             outcomes.insert(p.key.clone(), entry(p, result));
+        }
+    }
+    // The lock was checked when it was solved, so the wish is all that can
+    // be broken here.
+    for (key, wish) in skipped {
+        if broken(candidates, request, std::slice::from_ref(&wish), &current).is_none() {
+            outcomes
+                .entry(key)
+                .and_modify(|s| s.result = SoftResult::Installed);
         }
     }
     current.soft = outcomes.into_values().collect();
