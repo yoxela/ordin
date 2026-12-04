@@ -955,3 +955,6 @@ fn installed(lock: Option<&Lock>) -> BTreeMap<PackageName, ordin_core::Digest> {
     })
     .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests;
