@@ -111,6 +111,18 @@ impl Read for ReadAt<'_> {
 /// Every byte of a file of `size` bytes, hashed both ways. A file that
 /// ends early, or goes on, has other digests.
 fn digests_of(fd: BorrowedFd<'_>, size: u64, label: &str) -> Result<FileDigests, Error> {
+    copy_digests(fd, size, label, &mut io::sink())
+}
+
+/// Every byte of a file of `size` bytes, hashed both ways and written to
+/// `to`. One byte more than `size` is read, so a file that goes on has
+/// other digests.
+fn copy_digests(
+    fd: BorrowedFd<'_>,
+    size: u64,
+    label: &str,
+    to: &mut dyn Write,
+) -> Result<FileDigests, Error> {
     let mut hasher = FileHasher::default();
     let mut bytes = Vec::with_capacity(READ_SIZE);
     let mut reader = ReadAt { fd, at: 0 }.take(size.saturating_add(1));
@@ -124,7 +136,15 @@ fn digests_of(fd: BorrowedFd<'_>, size: u64, label: &str) -> Result<FileDigests,
             return Ok(hasher.finish());
         }
         hasher.update(&bytes);
+        to.write_all(&bytes)
+            .map_err(|e| Error::io(format!("copying {label}"), e))?;
     }
+}
+
+/// How a file object is named in errors.
+fn file_label(digests: &FileDigests) -> String {
+    let (prefix, rest) = split(&digests.fsverity);
+    format!("objects/files/{prefix}/{rest}")
 }
 
 /// Where content being added goes: an anonymous file, hashed as it is
@@ -575,34 +595,41 @@ impl Store {
     /// Returns an error if the object isn't there or is larger than `max`,
     /// its content isn't what `expected` says, or it can't be read.
     pub fn read_file(&self, expected: &FileDigests, max: u64) -> Result<Vec<u8>, Error> {
-        require(&expected.fsverity, Algorithm::Sha256)?;
-        require(&expected.content, Algorithm::Blake3)?;
-        let (prefix, rest) = split(&expected.fsverity);
-        let label = format!("objects/files/{prefix}/{rest}");
         if expected.size > max {
             return Err(Error::TooLarge {
-                name: label,
+                name: file_label(expected),
                 size: expected.size,
                 max,
             });
         }
+        let mut bytes = Vec::new();
+        self.copy_file(expected, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Copies the file object `expected` names into `to`, checking it
+    /// against both its digests as it goes. Whatever its size, it is never
+    /// held in memory whole.
+    ///
+    /// On an error `to` may already hold some or all of the bytes, which
+    /// mustn't be used: the caller writes somewhere it can throw away.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the object isn't there, its content isn't what
+    /// `expected` says, or it can't be read or `to` can't be written.
+    pub fn copy_file(&self, expected: &FileDigests, to: &mut dyn Write) -> Result<(), Error> {
+        require(&expected.fsverity, Algorithm::Sha256)?;
+        require(&expected.content, Algorithm::Blake3)?;
+        let label = file_label(expected);
+        let (prefix, rest) = split(&expected.fsverity);
         let fd = Self::existing_dir(&self.files, &prefix, &label)?
             .map(|dir| open_object(&dir, &rest, &label))
             .transpose()?
             .flatten()
             .ok_or_else(|| Error::io(format!("opening {label}"), Errno::NOENT))?;
         regular(fd.as_fd(), &label)?;
-        let mut bytes = Vec::new();
-        ReadAt {
-            fd: fd.as_fd(),
-            at: 0,
-        }
-        .take(expected.size.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| Error::io(format!("reading {label}"), e))?;
-        let mut hasher = FileHasher::default();
-        hasher.update(&bytes);
-        let got = hasher.finish();
+        let got = copy_digests(fd.as_fd(), expected.size, &label, to)?;
         if got != *expected {
             return Err(Error::Corrupt {
                 name: label,
@@ -612,7 +639,7 @@ impl Store {
                 ),
             });
         }
-        Ok(bytes)
+        Ok(())
     }
 
     /// The metadata object `digest`, at most `max` bytes, checked against

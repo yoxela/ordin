@@ -464,3 +464,60 @@ fn small_files_are_read_and_checked() {
         ));
     }
 }
+
+/// A writer that fails, as a full disk would.
+struct Full;
+
+impl std::io::Write for Full {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn files_of_any_size_are_copied_and_checked() {
+    let s = setup();
+    // Several reads' worth, and not a whole number of them.
+    let content: Vec<u8> = (0..200_000u32).map(|i| (i * 13) as u8).collect();
+    let d = file_digests(content.as_slice()).unwrap();
+    s.store.add_file(&d, |c| c.write_all(&content)).unwrap();
+    let mut copy = Vec::new();
+    s.store.copy_file(&d, &mut copy).unwrap();
+    assert_eq!(copy, content);
+    assert!(matches!(
+        s.store.copy_file(&d, &mut Full),
+        Err(Error::Io { what, source }) if what.starts_with("copying objects/files/")
+            && source.kind() == std::io::ErrorKind::StorageFull
+    ));
+    // The wrong algorithms are refused before anything is read.
+    let wrong = ordin_tree::FileDigests {
+        content: d.fsverity,
+        ..d
+    };
+    assert!(matches!(
+        s.store.copy_file(&wrong, &mut Vec::new()),
+        Err(Error::WrongAlgorithm(..))
+    ));
+    let wrong = ordin_tree::FileDigests {
+        fsverity: d.content,
+        ..d
+    };
+    assert!(matches!(
+        s.store.copy_file(&wrong, &mut Vec::new()),
+        Err(Error::WrongAlgorithm(..))
+    ));
+    // Longer than its record says: refused, though the first bytes match.
+    let short = file_digests(&content[..100_000]).unwrap();
+    let path = file_path(&s.path, &content);
+    let renamed = file_path(&s.path, &content[..100_000]);
+    fs::create_dir_all(renamed.parent().unwrap()).unwrap();
+    fs::copy(&path, &renamed).unwrap();
+    assert!(matches!(
+        s.store.copy_file(&short, &mut Vec::new()),
+        Err(Error::Corrupt { why, .. }) if why.starts_with("it is 100001 bytes ")
+    ));
+}

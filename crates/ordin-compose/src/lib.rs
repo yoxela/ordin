@@ -32,9 +32,13 @@ use std::collections::BTreeMap;
 use ordin_composefs::{Content, FileSystem, LeafId, MAX_INLINE, Stat};
 use ordin_core::{Account, Digest, Facet, PackageName};
 use ordin_manifest::Manifest;
-use ordin_plan::Lock;
+use ordin_plan::{Lock, Package};
 use ordin_store::Store;
 use ordin_tree::{FileDigests, Kind, Tree, TreePath, Xattrs};
+
+mod etc;
+
+pub use etc::{EtcEntry, EtcKind, EtcPlan, Owners, STAGING, initial_etc, write_etc};
 
 /// The mount point the image is composed for.
 const USR: &str = "/usr";
@@ -127,6 +131,36 @@ pub enum Error {
     /// The image can't hold the tree.
     #[error("the image: {0}")]
     Image(#[from] ordin_composefs::Error),
+    /// A config default isn't what its `config` entry says, or can't go
+    /// into `/etc`.
+    #[error("the config default {path} of {package} {why}")]
+    Default {
+        /// The package.
+        package: PackageName,
+        /// The default's path, or its target's.
+        path: String,
+        /// What is wrong.
+        why: String,
+    },
+    /// The root already has an `/etc` with something in it, or one that
+    /// isn't a directory.
+    #[error(
+        "{0} is there already; the initial /etc goes only where there is none, or an empty one"
+    )]
+    EtcExists(String),
+    /// An earlier attempt's staging directory is there.
+    #[error(
+        "{0} is left from an earlier attempt to write /etc; check what it holds, and remove it"
+    )]
+    Staging(String),
+    /// Writing `/etc` failed.
+    #[error("{what}: {source}")]
+    Write {
+        /// What was being done.
+        what: String,
+        /// Why it failed.
+        source: std::io::Error,
+    },
 }
 
 /// One path of the merged tree, and the package it was taken from.
@@ -135,29 +169,40 @@ struct Merged {
     package: PackageName,
 }
 
+/// A package's manifest, and the trees of the facets the lock selects.
+fn read_package(store: &Store, package: &Package) -> Result<(Manifest, Vec<Tree>), Error> {
+    let name = &package.name;
+    let bytes = store.read_meta(&package.manifest, ordin_manifest::MAX_SIZE as u64)?;
+    let (manifest, _) = Manifest::from_signed_bytes(&bytes).map_err(|e| Error::Manifest {
+        package: name.clone(),
+        digest: package.manifest,
+        why: e.to_string(),
+    })?;
+    let mut trees = Vec::with_capacity(package.facets.len());
+    for facet in &package.facets {
+        let entry = manifest.facets.get(facet).ok_or_else(|| Error::NoFacet {
+            package: name.clone(),
+            facet: facet.clone(),
+        })?;
+        let bytes = store.read_meta(&entry.tree, ordin_tree::MAX_SIZE as u64)?;
+        let (tree, _) = Tree::from_canonical_bytes(&bytes).map_err(|e| Error::Tree {
+            package: name.clone(),
+            facet: facet.clone(),
+            digest: entry.tree,
+            why: e.to_string(),
+        })?;
+        trees.push(tree);
+    }
+    Ok((manifest, trees))
+}
+
 /// The trees of the facets `lock` selects, merged by path.
 fn merge(store: &Store, lock: &Lock) -> Result<BTreeMap<TreePath, Merged>, Error> {
     let mut merged: BTreeMap<TreePath, Merged> = BTreeMap::new();
     for package in &lock.packages {
         let name = &package.name;
-        let bytes = store.read_meta(&package.manifest, ordin_manifest::MAX_SIZE as u64)?;
-        let (manifest, _) = Manifest::from_signed_bytes(&bytes).map_err(|e| Error::Manifest {
-            package: name.clone(),
-            digest: package.manifest,
-            why: e.to_string(),
-        })?;
-        for facet in &package.facets {
-            let entry = manifest.facets.get(facet).ok_or_else(|| Error::NoFacet {
-                package: name.clone(),
-                facet: facet.clone(),
-            })?;
-            let bytes = store.read_meta(&entry.tree, ordin_tree::MAX_SIZE as u64)?;
-            let (tree, _) = Tree::from_canonical_bytes(&bytes).map_err(|e| Error::Tree {
-                package: name.clone(),
-                facet: facet.clone(),
-                digest: entry.tree,
-                why: e.to_string(),
-            })?;
+        let (_, trees) = read_package(store, package)?;
+        for tree in &trees {
             for e in tree.entries() {
                 let path = e.path.as_str();
                 if path != USR && !path.starts_with("/usr/") {
@@ -195,7 +240,7 @@ fn merge(store: &Store, lock: &Lock) -> Result<BTreeMap<TreePath, Merged>, Error
 /// its `user.*` ones, and its capabilities as `security.capability`.
 fn stat(
     accounts: &Accounts,
-    path: &TreePath,
+    path: &str,
     package: &PackageName,
     (owner, group): (&Account, &Account),
     mode: u16,
@@ -203,7 +248,7 @@ fn stat(
     capabilities: Option<Vec<u8>>,
 ) -> Result<Stat, Error> {
     let missing = |kind, name: &Account| Error::NoAccount {
-        path: path.as_str().to_owned(),
+        path: path.to_owned(),
         package: package.clone(),
         kind,
         name: name.as_str().to_owned(),
@@ -246,7 +291,7 @@ pub fn compose(store: &Store, lock: &Lock, accounts: &Accounts) -> Result<Vec<u8
             },
         )) => stat(
             accounts,
-            path,
+            path.as_str(),
             package,
             (&d.owner, &d.group),
             d.mode.value(),
@@ -270,7 +315,7 @@ pub fn compose(store: &Store, lock: &Lock, accounts: &Accounts) -> Result<Vec<u8
             Kind::Dir(d) => {
                 let s = stat(
                     accounts,
-                    path,
+                    path.as_str(),
                     package,
                     (&d.owner, &d.group),
                     d.mode.value(),
@@ -282,7 +327,7 @@ pub fn compose(store: &Store, lock: &Lock, accounts: &Accounts) -> Result<Vec<u8
             Kind::File(f) => {
                 let s = stat(
                     accounts,
-                    path,
+                    path.as_str(),
                     package,
                     (&f.owner, &f.group),
                     f.mode.value(),
@@ -310,7 +355,7 @@ pub fn compose(store: &Store, lock: &Lock, accounts: &Accounts) -> Result<Vec<u8
                 // Linux gives a symbolic link no mode of its own.
                 let s = stat(
                     accounts,
-                    path,
+                    path.as_str(),
                     package,
                     (&l.owner, &l.group),
                     0o777,
