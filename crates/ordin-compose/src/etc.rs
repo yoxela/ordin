@@ -446,18 +446,34 @@ fn clean(root: &OwnedFd, staging: &OwnedFd, plan: &EtcPlan) {
 /// the plan says, or a system call fails, such as setting an owner
 /// without root.
 pub fn write_etc(root: &Path, plan: &EtcPlan, store: &Store, owners: Owners) -> Result<(), Error> {
-    let shown = root.display();
+    let shown = root.display().to_string();
     let root = sys::open(root, DIR_OPEN, Mode::empty())
         .map_err(|e| failed(format!("opening {shown}"), e))?;
-    match sys::mkdirat(&root, STAGING, Mode::from_raw_mode(WORKING_DIR)) {
+    write_etc_at(&root, &shown, plan, store, owners)
+}
+
+/// [`write_etc`], into the directory open as `root`, which `shown` names
+/// in errors.
+///
+/// # Errors
+///
+/// As [`write_etc`].
+pub fn write_etc_at(
+    root: &OwnedFd,
+    shown: &str,
+    plan: &EtcPlan,
+    store: &Store,
+    owners: Owners,
+) -> Result<(), Error> {
+    match sys::mkdirat(root, STAGING, Mode::from_raw_mode(WORKING_DIR)) {
         Ok(()) => {}
         Err(Errno::EXIST) => return Err(Error::Staging(format!("{shown}/{STAGING}"))),
         Err(e) => return Err(failed(format!("creating {shown}/{STAGING}"), e)),
     }
-    let staging = sys::openat2(&root, STAGING, DIR_OPEN, Mode::empty(), RESOLVE)
+    let staging = sys::openat2(root, STAGING, DIR_OPEN, Mode::empty(), RESOLVE)
         .map_err(|e| failed(format!("opening {shown}/{STAGING}"), e))?;
     let renamed = fill(&staging, plan, store, owners).and_then(|()| {
-        sys::renameat(&root, STAGING, &root, "etc").map_err(|e| match e {
+        sys::renameat(root, STAGING, root, "etc").map_err(|e| match e {
             Errno::NOTEMPTY | Errno::EXIST | Errno::NOTDIR => {
                 Error::EtcExists(format!("{shown}/etc"))
             }
@@ -465,10 +481,10 @@ pub fn write_etc(root: &Path, plan: &EtcPlan, store: &Store, owners: Owners) -> 
         })
     });
     if let Err(e) = renamed {
-        clean(&root, &staging, plan);
+        clean(root, &staging, plan);
         return Err(e);
     }
-    sys::fsync(&root).map_err(|e| failed(format!("syncing {shown}"), e))
+    sys::fsync(root).map_err(|e| failed(format!("syncing {shown}"), e))
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ use ordin_tree::{FileDigests, Kind, Tree, TreePath, Xattrs};
 
 mod etc;
 
-pub use etc::{EtcEntry, EtcKind, EtcPlan, Owners, STAGING, initial_etc, write_etc};
+pub use etc::{EtcEntry, EtcKind, EtcPlan, Owners, STAGING, initial_etc, write_etc, write_etc_at};
 
 /// The mount point the image is composed for.
 const USR: &str = "/usr";

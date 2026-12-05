@@ -28,11 +28,11 @@ use ordin_archive::Reader;
 use ordin_core::{Digest, Facet};
 use ordin_manifest::Manifest;
 use ordin_solve::Candidate;
-use ordin_store::Store;
+use ordin_store::{Exclusive, Store};
 use rustix::fs::{self as sys, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::{Error, Imported, Trust, import_as, trusted};
+use crate::{Error, Imported, Target, Trust, import_as, trusted};
 
 /// The most `.ordin` files a directory may hold.
 pub const MAX_FILES: usize = 100_000;
@@ -235,6 +235,34 @@ impl LocalDir {
         facets: &BTreeSet<Facet>,
         trust: &Trust<'_>,
     ) -> Result<Imported, Error> {
+        self.import_into(Target::Store(store), package, facets, trust)
+    }
+
+    /// [`import`](Self::import), into a store whose lock the caller holds
+    /// exclusive ([`Store::exclusive`]), so that what it imports stays
+    /// until the caller has referred to it: no garbage collection runs
+    /// until the caller lets the lock go.
+    ///
+    /// # Errors
+    ///
+    /// As [`import`](Self::import).
+    pub fn import_held(
+        &self,
+        held: &Exclusive<'_>,
+        package: &Digest,
+        facets: &BTreeSet<Facet>,
+        trust: &Trust<'_>,
+    ) -> Result<Imported, Error> {
+        self.import_into(Target::Held(held), package, facets, trust)
+    }
+
+    fn import_into(
+        &self,
+        into: Target<'_>,
+        package: &Digest,
+        facets: &BTreeSet<Facet>,
+        trust: &Trust<'_>,
+    ) -> Result<Imported, Error> {
         let found = self
             .packages
             .iter()
@@ -245,6 +273,6 @@ impl LocalDir {
         let file = open_file(&self.dir, &found.name).map_err(|why| {
             Error::Source(format!("{}: {why}", self.path.join(&found.name).display()))
         })?;
-        import_as(store, BufReader::new(file), facets, trust, Some(package))
+        import_as(into, BufReader::new(file), facets, trust, Some(package))
     }
 }
