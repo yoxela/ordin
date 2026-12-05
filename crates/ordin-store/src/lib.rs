@@ -51,7 +51,7 @@ mod object;
 mod verify;
 mod verity;
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{self as sys, Mode, OFlags, ResolveFlags};
@@ -59,7 +59,7 @@ use rustix::io::Errno;
 
 pub use error::Error;
 pub use gc::{Collected, DEFAULT_KEEP};
-pub use generation::{Locked, RefName};
+pub use generation::{Exclusive, Locked, RefName};
 pub use object::Added;
 pub use verify::{Finding, Object, Problem, Verification};
 pub use verity::Verity;
@@ -166,13 +166,41 @@ impl Store {
             .map_err(|e| Error::io(format!("making the store {what}"), e))?;
         let root = sys::open(path, DIR_OPEN, Mode::empty())
             .map_err(|e| Error::io(format!("opening the store {what}"), e))?;
-        let objects = make_dir(&root, "objects", "objects/")?;
+        Self::fill(&root)?;
+        Self::open(path, verity)
+    }
+
+    /// Creates a store as `name` in the directory `dir`, which must not
+    /// have it yet; `what` names it in errors. Nothing is reached through
+    /// a path: the store is made and opened relative to `dir`, and never
+    /// through a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `name` is in `dir` already or can't be made, or
+    /// anything [`open`](Self::open) refuses.
+    pub fn create_at(
+        dir: BorrowedFd<'_>,
+        name: &str,
+        what: &str,
+        verity: Verity,
+    ) -> Result<Self, Error> {
+        sys::mkdirat(dir, name, Mode::from_raw_mode(DIR_MODE))
+            .map_err(|e| Error::io(format!("making the store {what}"), e))?;
+        let root = sys::openat2(dir, name, DIR_OPEN, Mode::empty(), RESOLVE)
+            .map_err(|e| Error::io(format!("opening the store {what}"), e))?;
+        Self::fill(&root)?;
+        Self::from_root(root, what, verity, Box::new(Kernel))
+    }
+
+    /// Makes a new store's directories and lock in `root`.
+    fn fill(root: &OwnedFd) -> Result<(), Error> {
+        let objects = make_dir(root, "objects", "objects/")?;
         make_dir(&objects, "files", "objects/files/")?;
         make_dir(&objects, "meta", "objects/meta/")?;
-        make_dir(&root, "generations", "generations/")?;
-        make_dir(&root, "refs", "refs/")?;
-        generation::make_lock(&root)?;
-        Self::open(path, verity)
+        make_dir(root, "generations", "generations/")?;
+        make_dir(root, "refs", "refs/")?;
+        generation::make_lock(root)
     }
 
     /// Opens the store at `path`.
@@ -190,7 +218,17 @@ impl Store {
         let what = path.display().to_string();
         let root = sys::open(path, DIR_OPEN, Mode::empty())
             .map_err(|e| Error::io(format!("opening the store {what}"), e))?;
-        check_dir(&root, &what)?;
+        Self::from_root(root, &what, verity, fsverity)
+    }
+
+    /// The store whose directory is open as `root`.
+    fn from_root(
+        root: OwnedFd,
+        what: &str,
+        verity: Verity,
+        fsverity: Box<dyn Fsverity>,
+    ) -> Result<Self, Error> {
+        check_dir(&root, what)?;
         let open = |dir: &OwnedFd, name: &str, label: &str| -> Result<OwnedFd, Error> {
             let fd = open_dir(dir, name).map_err(|e| Error::io(format!("opening {label}"), e))?;
             check_dir(&fd, label)?;

@@ -57,6 +57,53 @@ pub struct Locked {
     _fd: OwnedFd,
 }
 
+/// A store with its lock held exclusive until this is dropped, so that a
+/// caller can add objects, number a generation and move refs as one step:
+/// no garbage collection runs between them, and no other process adds or
+/// numbers anything. Made by [`Store::exclusive`], so it can only be this
+/// store's lock.
+///
+/// While it is held, this process must not take the store's lock again
+/// (with [`Store::lock_shared`], or a method that takes it, such as
+/// [`Store::new_generation`]): that waits for itself. Use the methods
+/// here instead.
+#[derive(Debug)]
+pub struct Exclusive<'a> {
+    store: &'a Store,
+    _locked: Locked,
+}
+
+impl Exclusive<'_> {
+    /// The store.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        self.store
+    }
+
+    /// [`Store::new_generation`], under this lock.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::new_generation`].
+    pub fn new_generation(
+        &self,
+        lock: &Lock,
+        parent: Option<u64>,
+        image: Option<&[u8]>,
+    ) -> Result<(Generation, Digest), Error> {
+        self.store.write_generation(lock, parent, image)
+    }
+
+    /// [`Store::set_ref`], under this lock.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::set_ref`].
+    pub fn set_ref(&self, name: RefName, number: u64) -> Result<Ref, Error> {
+        self.store.write_ref(name, number)
+    }
+}
+
 /// One of the refs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RefName {
@@ -167,6 +214,19 @@ impl Store {
         self.lock(FlockOperation::LockExclusive)
     }
 
+    /// Takes the store's lock exclusive, waiting while anyone holds it,
+    /// and returns the store under it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lock file can't be opened or locked.
+    pub fn exclusive(&self) -> Result<Exclusive<'_>, Error> {
+        Ok(Exclusive {
+            store: self,
+            _locked: self.lock_exclusive()?,
+        })
+    }
+
     /// Adds a lock to the store as a metadata object, and returns its
     /// identity.
     ///
@@ -270,7 +330,17 @@ impl Store {
         parent: Option<u64>,
         image: Option<&[u8]>,
     ) -> Result<(Generation, Digest), Error> {
-        let _locked = self.lock_exclusive()?;
+        self.exclusive()?.new_generation(lock, parent, image)
+    }
+
+    /// [`new_generation`](Self::new_generation), with the lock held
+    /// exclusive by the caller.
+    fn write_generation(
+        &self,
+        lock: &Lock,
+        parent: Option<u64>,
+        image: Option<&[u8]>,
+    ) -> Result<(Generation, Digest), Error> {
         let parent = match parent {
             None => None,
             Some(n) => Some(Parent {
@@ -370,7 +440,12 @@ impl Store {
     /// Returns an error if there is no such generation, or the ref can't be
     /// written.
     pub fn set_ref(&self, name: RefName, number: u64) -> Result<Ref, Error> {
-        let _locked = self.lock_exclusive()?;
+        self.exclusive()?.set_ref(name, number)
+    }
+
+    /// [`set_ref`](Self::set_ref), with the lock held exclusive by the
+    /// caller.
+    fn write_ref(&self, name: RefName, number: u64) -> Result<Ref, Error> {
         let (_, digest) = self.generation(number)?;
         let r = Ref {
             generation: number,

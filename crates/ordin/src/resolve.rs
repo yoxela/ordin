@@ -18,10 +18,10 @@ use ordin_core::Arch;
 use ordin_core::json::{self, Value};
 use ordin_install::{LocalDir, Skipped, Trust};
 use ordin_plan::Lock;
-use ordin_sign::{Pin, PublicKey};
+use ordin_sign::{Pin, PublicKey, TrustedRoot};
 use ordin_solve::{Error as SolveError, Request, solve};
 
-use crate::cli::ResolveArgs;
+use crate::cli::{RequestArgs, ResolveArgs};
 use crate::verify::{trusted_key, trusted_root};
 
 /// The exit code for a request that can't be met.
@@ -64,6 +64,85 @@ fn machine(arch: &str) -> Result<Arch> {
     }
 }
 
+/// Who `args` trusts: the keys, identities and trusted root to check
+/// signatures with, or nobody's signature checked with `--unchecked`.
+pub struct Trusted {
+    keys: BTreeSet<PublicKey>,
+    pins: Vec<Pin>,
+    root: Option<TrustedRoot>,
+}
+
+impl Trusted {
+    /// Reads what `args` names.
+    ///
+    /// # Errors
+    ///
+    /// A `--trust` file isn't a public key file, or the `--trusted-root`
+    /// file isn't a trusted root.
+    pub fn from_args(args: &RequestArgs) -> Result<Self> {
+        let keys = args
+            .trust
+            .iter()
+            .map(|p| trusted_key(p))
+            .collect::<Result<BTreeSet<PublicKey>>>()?;
+        let pins: Vec<Pin> = match (&args.identity, &args.issuer) {
+            (Some(identity), Some(issuer)) => vec![Pin {
+                identity: identity.clone(),
+                issuer: issuer.clone(),
+            }],
+            _ => Vec::new(),
+        };
+        let root = if args.unchecked {
+            None
+        } else {
+            Some(trusted_root(args.trusted_root.as_deref())?)
+        };
+        Ok(Self { keys, pins, root })
+    }
+
+    /// The trust to open and import packages with.
+    #[must_use]
+    pub fn trust(&self) -> Trust<'_> {
+        match &self.root {
+            Some(root) => Trust::Signers {
+                keys: &self.keys,
+                pins: &self.pins,
+                root,
+            },
+            None => Trust::Unchecked,
+        }
+    }
+}
+
+/// The directory `args` names, read with `trust`, and the request.
+///
+/// # Errors
+///
+/// The machine isn't one Ordin supports and `--arch` isn't given, or the
+/// directory can't be read.
+pub fn source(args: &RequestArgs, trust: &Trust<'_>) -> Result<(LocalDir, Request)> {
+    let arch = match args.arch {
+        Some(arch) => arch,
+        None => machine(std::env::consts::ARCH)?,
+    };
+    let dir = LocalDir::open(&args.from, trust)
+        .with_context(|| format!("reading packages from {}", args.from.display()))?;
+    let mut request = Request::new(arch, args.requires.clone());
+    request.soft = !args.no_recommends;
+    Ok((dir, request))
+}
+
+/// A lock and its canonical JSON.
+///
+/// # Errors
+///
+/// The lock breaks a rule of its format.
+pub fn resolved(lock: Lock) -> Result<Outcome> {
+    let bytes = lock.to_canonical_bytes()?;
+    let json = json::parse(std::str::from_utf8(&bytes)?)?;
+    Ok(Outcome::Resolved { lock, json })
+}
+
 /// Runs `ordin resolve`.
 ///
 /// # Errors
@@ -72,45 +151,11 @@ fn machine(arch: &str) -> Result<Arch> {
 /// isn't a trusted root, the directory can't be read, or the solver fails
 /// other than by finding the request can't be met.
 pub fn run(args: &ResolveArgs) -> Result<Resolution> {
-    let arch = match args.arch {
-        Some(arch) => arch,
-        None => machine(std::env::consts::ARCH)?,
-    };
-    let keys = args
-        .trust
-        .iter()
-        .map(|p| trusted_key(p))
-        .collect::<Result<BTreeSet<PublicKey>>>()?;
-    let pins: Vec<Pin> = match (&args.identity, &args.issuer) {
-        (Some(identity), Some(issuer)) => vec![Pin {
-            identity: identity.clone(),
-            issuer: issuer.clone(),
-        }],
-        _ => Vec::new(),
-    };
-    let root = if args.unchecked {
-        None
-    } else {
-        Some(trusted_root(args.trusted_root.as_deref())?)
-    };
-    let trust = match &root {
-        Some(root) => Trust::Signers {
-            keys: &keys,
-            pins: &pins,
-            root,
-        },
-        None => Trust::Unchecked,
-    };
-    let dir = LocalDir::open(&args.from, &trust)
-        .with_context(|| format!("reading packages from {}", args.from.display()))?;
-    let mut request = Request::new(arch, args.requires.clone());
-    request.soft = !args.no_recommends;
+    let args = &args.request;
+    let trusted = Trusted::from_args(args)?;
+    let (dir, request) = source(args, &trusted.trust())?;
     let outcome = match solve(&dir.candidates(0), &request) {
-        Ok(lock) => {
-            let bytes = lock.to_canonical_bytes()?;
-            let json = json::parse(std::str::from_utf8(&bytes)?)?;
-            Outcome::Resolved { lock, json }
-        }
+        Ok(lock) => resolved(lock)?,
         Err(SolveError::Unsolvable(why)) => Outcome::Unsolvable(why),
         Err(e) => return Err(e.into()),
     };

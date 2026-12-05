@@ -19,10 +19,15 @@
 //! early leaves only objects that nothing refers to yet. The store's lock
 //! is held shared throughout, so garbage collection, which holds it
 //! exclusive, never sees those objects before their manifest.
+//! [`LocalDir::import_held`] imports under a lock the caller holds
+//! exclusive already, so that what it imports stays until the caller
+//! refers to it.
 //!
 //! Packages come from a [`source`]: so far a directory of `.ordin` files
 //! ([`LocalDir`]), which offers the solver only the packages an import
 //! would take.
+//!
+//! [`install()`] installs a root's first generation from one (ORD-230).
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek};
@@ -30,11 +35,15 @@ use std::io::{Read, Seek};
 use ordin_archive::{ReadError, Reader};
 use ordin_core::{Digest, Facet};
 use ordin_sign::{Pin, PublicKey, TrustedRoot};
-use ordin_store::Store;
+use ordin_store::{Exclusive, Store};
 use ordin_tree::{FileDigests, Kind};
 
+pub mod install;
 pub mod source;
 
+pub use install::{Installed, Options, STORE, install};
+pub use ordin_compose::Owners;
+pub use ordin_store::Verity;
 pub use source::{Found, LocalDir, MAX_FILES, Skipped};
 
 /// Whose packages to take.
@@ -100,6 +109,23 @@ pub enum Error {
     /// A source of packages couldn't be read.
     #[error("{0}")]
     Source(String),
+    /// The root can't be installed into as it is, or couldn't be written.
+    #[error("{0}")]
+    Root(String),
+    /// The request can't be met, or the solver failed.
+    #[error(transparent)]
+    Solve(#[from] ordin_solve::Error),
+    /// `/usr` or `/etc` couldn't be composed or written.
+    #[error(transparent)]
+    Compose(#[from] ordin_compose::Error),
+    /// An install failed, and what it wrote couldn't all be removed.
+    #[error("{error}; {left} is left, and must be removed by hand")]
+    Unfinished {
+        /// Why the install failed.
+        error: Box<Error>,
+        /// What is left, and why it couldn't be removed.
+        left: String,
+    },
     /// The package isn't the one expected: its file changed since it was
     /// found.
     #[error("the package is now {found}, not {expected}")]
@@ -164,21 +190,34 @@ pub fn import<R: Read + Seek>(
     facets: &BTreeSet<Facet>,
     trust: &Trust<'_>,
 ) -> Result<Imported, Error> {
-    import_as(store, input, facets, trust, None)
+    import_as(Target::Store(store), input, facets, trust, None)
+}
+
+/// The store an import writes to: one whose lock the import takes shared
+/// for itself, or one the caller holds exclusive already.
+#[derive(Clone, Copy)]
+pub(crate) enum Target<'a> {
+    /// Take the lock shared.
+    Store(&'a Store),
+    /// The caller holds it.
+    Held(&'a Exclusive<'a>),
 }
 
 /// [`import`], requiring the package to be `expected`, if given, before
 /// anything else is checked or written.
 pub(crate) fn import_as<R: Read + Seek>(
-    store: &Store,
+    into: Target<'_>,
     input: R,
     facets: &BTreeSet<Facet>,
     trust: &Trust<'_>,
     expected: Option<&Digest>,
 ) -> Result<Imported, Error> {
-    // Held shared throughout, so a garbage collection waits: the file
-    // objects written first are referred to only once the manifest is.
-    let _shared = store.lock_shared()?;
+    // Held throughout, so a garbage collection waits: the file objects
+    // written first are referred to only once the manifest is.
+    let (store, _shared) = match into {
+        Target::Store(store) => (store, Some(store.lock_shared()?)),
+        Target::Held(held) => (held.store(), None),
+    };
     let mut reader = Reader::open(input)?;
     if let Some(expected) = expected
         && *expected != reader.package()

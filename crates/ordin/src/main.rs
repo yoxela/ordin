@@ -7,11 +7,12 @@
 //! couldn't (the error says why), and 2 when the command line itself is
 //! wrong. `ordin verify` adds 3 for a corrupt package, 4 for an intact one
 //! that isn't signed, and 5 for one signed by no trusted key. `ordin
-//! resolve` adds 6 for a request that can't be met.
+//! resolve` and `ordin install` add 6 for a request that can't be met.
 
 mod cli;
 mod files;
 mod gc;
+mod install;
 mod keys;
 mod lint;
 mod output;
@@ -155,6 +156,25 @@ fn main() -> ExitCode {
                 match &resolution.outcome {
                     resolve::Outcome::Resolved { .. } => ExitCode::SUCCESS,
                     resolve::Outcome::Unsolvable(why) => {
+                        if !args.json {
+                            output::print_unsolvable(why);
+                        }
+                        ExitCode::from(resolve::UNSOLVABLE)
+                    }
+                }
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Install(args) => match install::run(&args) {
+            Ok(done) => {
+                if args.json {
+                    output::print(&output::install_json(&done), &[]);
+                } else {
+                    output::print(&output::install_text(&done), &[]);
+                }
+                match &done.outcome {
+                    install::Outcome::Installed { .. } => ExitCode::SUCCESS,
+                    install::Outcome::Unsolvable(why) => {
                         if !args.json {
                             output::print_unsolvable(why);
                         }

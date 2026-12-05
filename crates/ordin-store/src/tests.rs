@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -123,6 +123,38 @@ fn a_store_is_created_with_its_directories() {
     // It can't be created twice, nor opened where there is none.
     assert!(Store::create(&s.path, Verity::Require).is_err());
     assert!(Store::open(&s.path.join("nope"), Verity::Require).is_err());
+}
+
+#[test]
+fn a_store_is_created_relative_to_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let fd = sys::open(dir.path(), DIR_OPEN, Mode::empty()).unwrap();
+    let store = Store::create_at(fd.as_fd(), "made", "the made store", Verity::Require).unwrap();
+    assert_eq!(store.verity(), Verity::Require);
+    for sub in [
+        "",
+        "objects",
+        "objects/files",
+        "objects/meta",
+        "generations",
+        "refs",
+    ] {
+        let meta = fs::symlink_metadata(dir.path().join("made").join(sub)).unwrap();
+        assert!(meta.is_dir(), "{sub}");
+        assert_eq!(meta.mode() & 0o777, 0o755, "{sub}");
+    }
+    assert!(dir.path().join("made/lock").is_file());
+    assert!(Store::open(&dir.path().join("made"), Verity::Require).is_ok());
+    // Not twice, and never through a symbolic link: the name must be new.
+    let e = Store::create_at(fd.as_fd(), "made", "the made store", Verity::Require).unwrap_err();
+    assert!(
+        e.to_string().contains("making the store the made store"),
+        "{e}"
+    );
+    std::os::unix::fs::symlink(dir.path().join("made"), dir.path().join("link")).unwrap();
+    assert!(Store::create_at(fd.as_fd(), "link", "link", Verity::Require).is_err());
+    assert!(Store::create_at(fd.as_fd(), "a/b", "a/b", Verity::Require).is_err());
+    assert!(!dir.path().join("a").exists());
 }
 
 #[test]

@@ -324,6 +324,52 @@ fn the_lock_is_shared_or_exclusive() {
 }
 
 #[test]
+fn an_exclusive_store_numbers_and_moves_refs_under_one_lock() {
+    let s = setup();
+    let probe = sys::open(
+        s.path.join("lock"),
+        OFlags::RDWR | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap();
+    {
+        let held = s.store.exclusive().unwrap();
+        assert!(std::ptr::eq(held.store(), &s.store));
+        // Nobody else can take the lock, shared or exclusive, while it is
+        // held: not an import, not a garbage collection.
+        assert_eq!(
+            sys::flock(&probe, FlockOperation::NonBlockingLockShared),
+            Err(Errno::WOULDBLOCK)
+        );
+        // Under it, a generation is numbered and refs move without taking
+        // the lock again, which would wait for itself.
+        let (record, digest) = held
+            .new_generation(&lock(Arch::X86_64), None, Some(b"image"))
+            .unwrap();
+        assert_eq!(record.number, 1);
+        let r = held.set_ref(RefName::Current, 1).unwrap();
+        assert_eq!(r.digest, digest);
+        let (second, _) = held
+            .new_generation(&lock(Arch::Aarch64), Some(1), None)
+            .unwrap();
+        assert_eq!(second.number, 2);
+        assert!(held.set_ref(RefName::Staged, 3).is_err());
+        assert_eq!(
+            sys::flock(&probe, FlockOperation::NonBlockingLockExclusive),
+            Err(Errno::WOULDBLOCK)
+        );
+    }
+    // Dropped, the lock is free again, and what was done under it stays.
+    sys::flock(&probe, FlockOperation::NonBlockingLockExclusive).unwrap();
+    sys::flock(&probe, FlockOperation::Unlock).unwrap();
+    assert_eq!(s.store.generations().unwrap(), vec![1, 2]);
+    let (r, record) = s.store.read_ref(RefName::Current).unwrap().unwrap();
+    assert_eq!((r.generation, record.number), (1, 1));
+    assert!(record.usr.is_some());
+    assert!(s.store.read_ref(RefName::Staged).unwrap().is_none());
+}
+
+#[test]
 fn generation_numbers_are_plain_decimals() {
     assert_eq!(parse_number("1"), Some(1));
     assert_eq!(parse_number("42"), Some(42));
