@@ -176,6 +176,14 @@ jobs:
           bin=$(cargo test --locked -p ordin-compose --test root --no-run --message-format=json \
             | jq -r 'select(.executable != null and .target.name == "root") | .executable')
           sudo env ORDIN_TEST_ROOT_DIR="$ORDIN_TEST_VERITY_DIR" ORDIN_TEST_ROOT_REQUIRED=1 "$bin" --nocapture
+      # ORD-230: an install as root sets /etc's owners.
+      - name: Install a root as root
+        run: |
+          set -euo pipefail
+          bin=$(cargo test --locked -p ordin-install --test install --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "install") | .executable')
+          sudo env ORDIN_TEST_ROOT_DIR="$ORDIN_TEST_VERITY_DIR" ORDIN_TEST_ROOT_REQUIRED=1 "$bin" \
+            --exact install::as_root_etc_gets_its_owners --nocapture
 
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with

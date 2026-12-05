@@ -1,6 +1,6 @@
 [package]
 name = "ordin-install"
-description = "Installing packages: where they come from, and importing a verified, trusted .ordin into the object store"
+description = "Installing packages: where they come from, importing a verified, trusted .ordin into the object store, and installing a root's first generation"
 license = "GPL-3.0-or-later"
 version.workspace = true
 edition.workspace = true
@@ -13,16 +13,21 @@ layer = 2
 
 [dependencies]
 ordin-archive = { path = "../ordin-archive" }
+ordin-compose = { path = "../ordin-compose" }
 ordin-core = { path = "../ordin-core" }
 ordin-manifest = { path = "../ordin-manifest" }
+ordin-plan = { path = "../ordin-plan" }
 ordin-sign = { path = "../ordin-sign" }
 ordin-solve = { path = "../ordin-solve" }
 ordin-store = { path = "../ordin-store" }
 ordin-tree = { path = "../ordin-tree" }
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+ordin-depexpr = { path = "../ordin-depexpr" }
+ordin-plan = { path = "../ordin-plan" }
+rustix = { workspace = true, features = ["fs", "process"] }
 # Only for its staging trusted root, which a bundle must fail against.
 sigstore-verify.workspace = true
 tempfile.workspace = true

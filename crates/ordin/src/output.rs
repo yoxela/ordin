@@ -21,8 +21,10 @@ use std::io::Write;
 
 use ordin_core::json::{self, MAX_INT, Value};
 
+use ordin_install::{Owners, Verity};
 use ordin_pack::Finding;
 
+use crate::install::{Install, Outcome as InstallOutcome};
 use crate::keys::Generated;
 use crate::lint::Linted;
 use crate::pack::Report;
@@ -412,28 +414,159 @@ pub fn resolve_text(r: &Resolution) -> String {
             )));
         }
     }
-    if !r.skipped.is_empty() {
-        lines.push("skipped:".to_owned());
-    }
-    for s in &r.skipped {
-        lines.push(show::safe(&format!("  {}: {}", s.name, s.why)));
-    }
+    lines.extend(skipped_lines(&r.skipped));
     lines.join("\n") + "\n"
 }
 
 /// `ordin resolve`'s result as JSON: the lock, or why there is none, and
 /// what was skipped.
 pub fn resolve_json(r: &Resolution) -> String {
-    let skipped = r
-        .skipped
-        .iter()
-        .map(|s| object([("file", text(&s.name)), ("why", text(&s.why))]))
-        .collect();
     let outcome = match &r.outcome {
         Outcome::Resolved { json, .. } => ("lock", json.clone()),
         Outcome::Unsolvable(why) => ("unsolvable", text(why)),
     };
-    json::canonical(&object([outcome, ("skipped", Value::Array(skipped))]))
+    json::canonical(&object([outcome, ("skipped", skipped_json(&r.skipped))]))
+}
+
+/// The lines for files skipped in a package directory.
+fn skipped_lines(skipped: &[ordin_install::Skipped]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !skipped.is_empty() {
+        lines.push("skipped:".to_owned());
+    }
+    for s in skipped {
+        lines.push(show::safe(&format!("  {}: {}", s.name, s.why)));
+    }
+    lines
+}
+
+/// The files skipped in a package directory, as JSON.
+fn skipped_json(skipped: &[ordin_install::Skipped]) -> Value {
+    Value::Array(
+        skipped
+            .iter()
+            .map(|s| object([("file", text(&s.name)), ("why", text(&s.why))]))
+            .collect(),
+    )
+}
+
+/// How `/etc` was owned, in words.
+fn owners_word(owners: Owners) -> &'static str {
+    match owners {
+        Owners::Set => "set",
+        Owners::Leave => "left",
+    }
+}
+
+/// Whether fs-verity was required, in words.
+fn verity_word(verity: Verity) -> &'static str {
+    match verity {
+        Verity::Require => "require",
+        Verity::WhereSupported => "where-supported",
+    }
+}
+
+/// `ordin install`'s result for people. Names come from the directory and
+/// the packages, so every line is made safe for a terminal.
+pub fn install_text(r: &Install) -> String {
+    let mut lines = vec![show::safe(&format!(
+        "from {}: {} offered, {} skipped",
+        r.from.display(),
+        count(r.offered, "package"),
+        count(r.skipped.len(), "file")
+    ))];
+    if let InstallOutcome::Installed { installed, .. } = &r.outcome {
+        let i = installed.as_ref();
+        lines.push(show::safe(&format!(
+            "installed generation {} into {} ({}):",
+            i.generation.number,
+            r.root.display(),
+            count(i.lock.packages.len(), "package")
+        )));
+        for (p, imported) in i.lock.packages.iter().zip(&i.imported) {
+            let facets: Vec<String> = p.facets.iter().map(ToString::to_string).collect();
+            lines.push(show::safe(&format!(
+                "  {} {} ({}) [{}]: {} written, {} there already",
+                p.name,
+                p.version,
+                p.arch,
+                facets.join(", "),
+                count(imported.written, "file object"),
+                imported.present
+            )));
+        }
+        if let Some(usr) = &i.generation.usr {
+            lines.push(format!("/usr image: {}", usr.image));
+        }
+        lines.push(format!("/etc: {}", count(i.etc, "path")));
+        lines.push(match i.options.owners {
+            Owners::Set => "owners: set".to_owned(),
+            Owners::Leave => {
+                "owners: left to this user (run as root to set them, as a root to boot needs)"
+                    .to_owned()
+            }
+        });
+        lines.push(match i.options.verity {
+            Verity::Require => "fs-verity: required".to_owned(),
+            Verity::WhereSupported => "fs-verity: where supported".to_owned(),
+        });
+        lines.push(format!("generation record: {}", i.record));
+        lines.push("refs: current, committed".to_owned());
+    }
+    lines.extend(skipped_lines(&r.skipped));
+    lines.join("\n") + "\n"
+}
+
+/// `ordin install`'s result as JSON: the generation and its lock, or why
+/// the request can't be met, and what was skipped.
+pub fn install_json(r: &Install) -> String {
+    let skipped = ("skipped", skipped_json(&r.skipped));
+    let value = match &r.outcome {
+        InstallOutcome::Installed { installed, lock } => {
+            let i = installed.as_ref();
+            let packages = i
+                .imported
+                .iter()
+                .map(|p| {
+                    object([
+                        ("bytes", int(p.bytes)),
+                        ("manifest", text(p.package)),
+                        ("present", int(p.present as u64)),
+                        (
+                            "trusted_by",
+                            p.trusted_by.as_ref().map_or(Value::Null, text),
+                        ),
+                        ("verity", Value::Bool(p.verity)),
+                        ("written", int(p.written as u64)),
+                    ])
+                })
+                .collect();
+            object([
+                ("etc", int(i.etc as u64)),
+                ("generation", int(i.generation.number)),
+                (
+                    "image",
+                    i.generation
+                        .usr
+                        .as_ref()
+                        .map_or(Value::Null, |u| text(u.image)),
+                ),
+                ("imported", Value::Array(packages)),
+                ("lock", lock.clone()),
+                ("owners", text(owners_word(i.options.owners))),
+                ("record", text(i.record)),
+                (
+                    "refs",
+                    Value::Array(vec![text("committed"), text("current")]),
+                ),
+                ("root", text(r.root.display())),
+                skipped,
+                ("verity", text(verity_word(i.options.verity))),
+            ])
+        }
+        InstallOutcome::Unsolvable(why) => object([skipped, ("unsolvable", text(why))]),
+    };
+    json::canonical(&value)
 }
 
 /// Why a request can't be met, on standard error, a line at a time.

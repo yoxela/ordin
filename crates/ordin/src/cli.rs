@@ -39,6 +39,9 @@ pub enum Command {
     Gc(GcArgs),
     /// Work out what a request installs, from a directory of packages.
     Resolve(ResolveArgs),
+    /// Install a first generation into an empty root, from a directory of
+    /// packages.
+    Install(InstallArgs),
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
@@ -153,7 +156,8 @@ pub struct GcArgs {
     pub json: bool,
 }
 
-/// `ordin resolve`.
+/// What to install and where packages come from: what `ordin resolve`
+/// and `ordin install` share.
 #[derive(Debug, Args)]
 #[command(group(
     ArgGroup::new("trusting")
@@ -161,7 +165,7 @@ pub struct GcArgs {
         .required(true)
         .multiple(true)
 ))]
-pub struct ResolveArgs {
+pub struct RequestArgs {
     /// What must be installed: one requirement each, such as `nginx` or
     /// `openssl >= 3`.
     #[arg(required = true, value_name = "REQ")]
@@ -200,6 +204,43 @@ pub struct ResolveArgs {
     /// the packages that supplement them.
     #[arg(long)]
     pub no_recommends: bool,
+}
+
+/// `ordin resolve`.
+#[derive(Debug, Args)]
+pub struct ResolveArgs {
+    /// What to resolve, and from where.
+    #[command(flatten)]
+    pub request: RequestArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Whether every file object, and the image, must have fs-verity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum VerityMode {
+    /// Every one, or the install fails: what a root whose /usr is to be
+    /// mounted needs.
+    Require,
+    /// Where the file system supports it; others are checked by reading
+    /// them. For test roots, such as on tmpfs.
+    WhereSupported,
+}
+
+/// `ordin install`.
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// The root to install into. It must belong to you or root, have no
+    /// store (DIR/var/lib/ordin), and no etc or an empty one.
+    #[arg(long, value_name = "DIR")]
+    pub root: PathBuf,
+    /// What to install, and from where.
+    #[command(flatten)]
+    pub request: RequestArgs,
+    /// Whether fs-verity is required.
+    #[arg(long, value_name = "MODE", value_enum, default_value_t = VerityMode::Require)]
+    pub verity: VerityMode,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

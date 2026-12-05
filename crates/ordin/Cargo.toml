@@ -32,14 +32,14 @@ ordin-solve = { path = "../ordin-solve" }
 ordin-store = { path = "../ordin-store" }
 ordin-tree = { path = "../ordin-tree" }
 ordin-version = { path = "../ordin-version" }
-rustix = { workspace = true, features = ["termios"] }
+rustix = { workspace = true, features = ["process", "termios"] }
 tempfile.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
 ordin-plan = { path = "../ordin-plan" }
-rustix = { workspace = true, features = ["pty", "thread"] }
+rustix = { workspace = true, features = ["process", "pty", "thread"] }
 serde_json.workspace = true
 sigstore-verify.workspace = true
 

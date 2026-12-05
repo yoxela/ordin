@@ -487,7 +487,13 @@ fn the_real_programs_get_notices_for_what_they_link() {
         let zstd_sys = found.iter().find(|n| n.name == "zstd-sys").unwrap();
         let files: Vec<&str> = zstd_sys.files.iter().map(|(n, _)| n.as_str()).collect();
         assert!(files.contains(&"LICENSE.BSD-3-Clause"), "{files:?}");
-        let text = notices::render("0.1.1", target, &found);
+        // ordin-composefs's notice for the code it ports from
+        // composefs-rs goes with the programs that link it.
+        let derived = notices::derived(&meta).unwrap();
+        let names: Vec<&str> = derived.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ordin-composefs-NOTICE.md"], "{target}");
+        assert!(derived[0].1.ends_with("crates/ordin-composefs/NOTICE.md"));
+        let text = notices::render("0.1.1", target, &found, &[]);
         assert!(!text.contains("/registry/"), "no local paths");
         assert!(!text.contains(env!("CARGO_MANIFEST_DIR")), "no local paths");
     }
@@ -523,6 +529,67 @@ fn only_the_programs_dependencies_need_notices() {
         .find(|m| m.path.ends_with("/THIRD-PARTY-NOTICES.txt"))
         .unwrap();
     assert!(!notices.data.contains("helper"), "{}", notices.data);
+}
+
+#[test]
+fn own_crates_notices_of_derived_code_go_with_the_programs_that_link_them() {
+    // `derived` has a notice and is linked by `ordin`; `unlinked` has one
+    // and isn't linked by any program.
+    let ws = Workspace::new("derived = { path = \"../derived\" }").unwrap();
+    for name in ["derived", "unlinked"] {
+        let dir = ws.root().join("crates").join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            dir.join("NOTICE.md"),
+            format!("{name} derives from elsewhere\n"),
+        )
+        .unwrap();
+    }
+    let fake = ws.fake();
+    ws.dist(&fake, "v0.1.0", Some("1"), "out").unwrap();
+    for target in TARGETS {
+        let archive = ws
+            .root()
+            .join("out")
+            .join(dist::archive_name("0.1.0", target));
+        let members = members(&archive).unwrap();
+        let top = format!("ordin-0.1.0-{target}");
+        let notice = members
+            .iter()
+            .find(|m| m.path == format!("{top}/THIRD-PARTY/derived-NOTICE.md"))
+            .unwrap();
+        assert_eq!(notice.data, "derived derives from elsewhere\n");
+        assert_eq!(notice.mode, 0o644);
+        assert!(
+            !members.iter().any(|m| m.path.contains("unlinked")),
+            "{target}"
+        );
+        let list = members
+            .iter()
+            .find(|m| m.path == format!("{top}/THIRD-PARTY-NOTICES.txt"))
+            .unwrap();
+        assert!(
+            list.data.contains("see THIRD-PARTY/derived-NOTICE.md\n"),
+            "{}",
+            list.data
+        );
+    }
+    // One that isn't a regular file is refused.
+    let notice = ws.root().join("crates/derived/NOTICE.md");
+    fs::remove_file(&notice).unwrap();
+    fs::create_dir(&notice).unwrap();
+    let e = ws.dist(&fake, "v0.1.0", Some("1"), "out2").unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("derived-NOTICE.md in THIRD-PARTY/ ("),
+        "{e}"
+    );
 }
 
 #[test]

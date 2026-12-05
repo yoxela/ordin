@@ -419,10 +419,16 @@ fn third_party(
                 notice_file(root.join(MUSL), "musl's notice")?,
             ));
         }
+        let mut derived = Vec::new();
+        for (name, path) in notices::derived(&meta)? {
+            let what = format!("{name} in {THIRD_PARTY}/");
+            files.push((name.clone(), notice_file(path, &what)?));
+            derived.push(name);
+        }
         all.insert(
             (*target).to_owned(),
             ThirdParty {
-                notices: notices::render(version, target, &notices::collect(&meta)?),
+                notices: notices::render(version, target, &notices::collect(&meta)?, &derived),
                 files,
             },
         );

@@ -12,6 +12,10 @@
 //! - `THIRD-PARTY/musl-COPYRIGHT`, in the musl archives: musl's notice,
 //!   kept in the repository at `release/notices/`, because the toolchain
 //!   links musl statically and ships no notice for it
+//! - `THIRD-PARTY/<crate>-NOTICE.md`: the `NOTICE.md` of each of Ordin's
+//!   own crates the programs link that has one, which says what code in
+//!   it derives from another project and under what terms (such as
+//!   `ordin-composefs`, ported from composefs-rs)
 //!
 //! A crate is linked when a program reaches it through normal
 //! dependencies on that target. Build and dev dependencies, and
@@ -46,6 +50,10 @@ pub const MUSL: &str = "release/notices/musl-COPYRIGHT";
 
 /// That release.
 pub const MUSL_VERSION: &str = "1.2.5";
+
+/// The file in one of Ordin's own crates that says what code in it
+/// derives from another project.
+pub const DERIVED: &str = "NOTICE.md";
 
 /// License files kept in the repository for crates published without one,
 /// each taken from the crate's own repository: `(crate, version, files)`,
@@ -187,14 +195,11 @@ fn is_proc_macro(package: &Package) -> bool {
         .any(|t| t.kind.contains(&TargetKind::ProcMacro))
 }
 
-/// The third-party packages the programs link, as `meta` resolves them
-/// for one target (`cargo metadata --filter-platform`), sorted by name and
+/// The packages the programs link, as `meta` resolves them for one
+/// target (`cargo metadata --filter-platform`): the third-party ones, and
+/// the workspace's own, the programs included, each sorted by name and
 /// version.
-///
-/// # Errors
-///
-/// Returns an error if `meta` has no dependency graph.
-pub fn linked(meta: &Metadata) -> Result<Vec<&Package>, Error> {
+fn reached(meta: &Metadata) -> Result<(Vec<&Package>, Vec<&Package>), Error> {
     let resolve = meta
         .resolve
         .as_ref()
@@ -212,7 +217,8 @@ pub fn linked(meta: &Metadata) -> Result<Vec<&Package>, Error> {
         .map(|p| &p.id)
         .collect();
     let mut seen = BTreeSet::new();
-    let mut found = Vec::new();
+    let mut third = Vec::new();
+    let mut own = Vec::new();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
@@ -220,11 +226,13 @@ pub fn linked(meta: &Metadata) -> Result<Vec<&Package>, Error> {
         let Some(package) = packages.get(id) else {
             continue;
         };
-        if !members.contains(id) {
+        if members.contains(id) {
+            own.push(*package);
+        } else {
             if is_proc_macro(package) {
                 continue;
             }
-            found.push(*package);
+            third.push(*package);
         }
         for dep in nodes.get(id).map_or(&[][..], |n| n.deps.as_slice()) {
             if dep
@@ -236,7 +244,44 @@ pub fn linked(meta: &Metadata) -> Result<Vec<&Package>, Error> {
             }
         }
     }
-    found.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    for list in [&mut third, &mut own] {
+        list.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    }
+    Ok((third, own))
+}
+
+/// The third-party packages the programs link, as `meta` resolves them
+/// for one target (`cargo metadata --filter-platform`), sorted by name and
+/// version.
+///
+/// # Errors
+///
+/// Returns an error if `meta` has no dependency graph.
+pub fn linked(meta: &Metadata) -> Result<Vec<&Package>, Error> {
+    Ok(reached(meta)?.0)
+}
+
+/// The [`DERIVED`] notices of Ordin's own crates the programs link, as
+/// `meta` resolves them for one target: each as its name in
+/// `THIRD-PARTY/` (`<crate>-NOTICE.md`) and its path, sorted by name.
+/// Whether each is a regular file is checked when it is copied.
+///
+/// # Errors
+///
+/// Returns an error if `meta` has no dependency graph, or a crate has no
+/// directory.
+pub fn derived(meta: &Metadata) -> Result<Vec<(String, std::path::PathBuf)>, Error> {
+    let mut found = Vec::new();
+    for package in reached(meta)?.1 {
+        let dir = package
+            .manifest_path
+            .parent()
+            .ok_or_else(|| Error::check(format!("{} has no crate directory", package.name)))?;
+        let path = dir.as_std_path().join(DERIVED);
+        if fs::symlink_metadata(&path).is_ok() {
+            found.push((format!("{}-{DERIVED}", package.name), path));
+        }
+    }
     Ok(found)
 }
 
@@ -379,7 +424,7 @@ const THIN: &str =
 
 /// `THIRD-PARTY-NOTICES.txt` for one target.
 #[must_use]
-pub fn render(version: &str, target: &str, notices: &[Notice]) -> String {
+pub fn render(version: &str, target: &str, notices: &[Notice], derived: &[String]) -> String {
     let mut out = format!(
         "Third-party software in ordin {version} for {target}\n\n\
          The programs in this archive contain the software below. Each crate's\n\
@@ -389,6 +434,11 @@ pub fn render(version: &str, target: &str, notices: &[Notice]) -> String {
     if is_musl(target) {
         out.push_str(&format!(
             "- musl libc {MUSL_VERSION}, linked statically: see {THIRD_PARTY}/musl-COPYRIGHT\n"
+        ));
+    }
+    for name in derived {
+        out.push_str(&format!(
+            "- code that Ordin's own crates derive from other projects: see {THIRD_PARTY}/{name}\n"
         ));
     }
     out.push_str("\nCrates:\n");
@@ -541,7 +591,7 @@ mod tests {
             notice("a", &[("LICENSE", "A text\n")]),
             notice("b", &[("COPYING", "B text")]),
         ];
-        let gnu = render("0.1.1", "x86_64-unknown-linux-gnu", &notices);
+        let gnu = render("0.1.1", "x86_64-unknown-linux-gnu", &notices, &[]);
         assert_eq!(
             gnu,
             format!(
@@ -554,7 +604,16 @@ mod tests {
                  {RULE}b 1.0.0\nLicense: MIT\n\n{THIN}COPYING\n{THIN}B text\n"
             )
         );
-        let musl = render("0.1.1", "aarch64-unknown-linux-musl", &notices);
+        let musl = render(
+            "0.1.1",
+            "aarch64-unknown-linux-musl",
+            &notices,
+            &["x-NOTICE.md".to_owned()],
+        );
+        assert!(musl.contains(
+            "linked statically: see THIRD-PARTY/musl-COPYRIGHT\n\
+             - code that Ordin's own crates derive from other projects: see THIRD-PARTY/x-NOTICE.md\n\nCrates:"
+        ), "{musl}");
         assert!(
             musl.contains("- musl libc 1.2.5, linked statically: see THIRD-PARTY/musl-COPYRIGHT\n")
         );
