@@ -24,6 +24,8 @@ ordin-signature 1 package blake3:<64 hex digits>
 
 The prefix names the format and what is signed, so a signature over a package can't be taken for one over anything else that might be signed later, such as a level. Only BLAKE3 identities are signed. Signing never changes the manifest, so it never changes the package's identity.
 
+The same keys also sign a repository's TUF metadata (ORD-300), as TUF's `ed25519` scheme requires: the canonical JSON of a role's `signed` object, unprefixed. Only a JSON object is signed that way, so that message always starts with `{` and a package signature's never does: neither can be taken for the other. A repository's role keys should still be keys of their own, never a packager's.
+
 Signatures are Ed25519 (RFC 8032), checked with `ed25519-dalek`'s strict verification: a non-canonical signature and a public key of small order are refused. Ed25519 signatures are deterministic, so one key signing one package always gives the same bytes.
 
 ## The signature

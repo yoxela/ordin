@@ -74,6 +74,11 @@ pub const DERIVED: &str = "NOTICE.md";
 ///   `LICENSE-APACHE` and `LICENSE-MIT` from
 ///   <https://github.com/containers/composefs-rs> at the commit it was
 ///   published from, `32ce8cf8579659900b7440d703d37e2e517405de`.
+/// - `typed-path` 0.9.3 (ORD-300, through `tough`): the commit it was
+///   published from in <https://github.com/chipsenkbeil/typed-path>,
+///   `08cae85913d37b862b1d0e1aa2fa9e3857e9312e`, has no license files, so
+///   these are the ones the project added afterwards, in commit
+///   `c0ea3281bccbdd2b97891dcededd4995f0f81400`.
 pub const SUPPLIED: &[Kept] = &[
     Kept::new(
         "cms",
@@ -109,6 +114,17 @@ pub const SUPPLIED: &[Kept] = &[
     Kept::new("sigstore-tuf", "0.17.0", SIGSTORE),
     Kept::new("sigstore-types", "0.17.0", SIGSTORE),
     Kept::new("sigstore-verify", "0.17.0", SIGSTORE),
+    Kept::new(
+        "typed-path",
+        "0.9.3",
+        &[
+            (
+                "LICENSE-APACHE",
+                "release/notices/typed-path/LICENSE-APACHE",
+            ),
+            ("LICENSE-MIT", "release/notices/typed-path/LICENSE-MIT"),
+        ],
+    ),
 ];
 
 /// One crate's kept license files.

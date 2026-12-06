@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+jiff.workspace = true
 ordin-archive = { path = "../ordin-archive" }
 ordin-compose = { path = "../ordin-compose" }
 ordin-keyless = { path = "../ordin-keyless" }
@@ -29,6 +30,7 @@ ordin-manifest = { path = "../ordin-manifest" }
 ordin-pack = { path = "../ordin-pack" }
 ordin-plan = { path = "../ordin-plan" }
 ordin-recipe = { path = "../ordin-recipe" }
+ordin-repo = { path = "../ordin-repo" }
 ordin-sign = { path = "../ordin-sign" }
 ordin-solve = { path = "../ordin-solve" }
 ordin-store = { path = "../ordin-store" }

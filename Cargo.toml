@@ -93,6 +93,13 @@ composefs-ioctls = { version = "=0.10.0", default-features = false }
 crc32fast = "1.5.5"
 # Tests only: reading tar archives as a second opinion on Ordin's own writer.
 tar = { version = "0.4.46", default-features = false }
+# TUF metadata (ORD-300), behind ordin-tuf. No default features: no HTTP
+# client, so it never fetches anything itself. jiff, aws-lc-rs and url are
+# the types its API takes.
+tough = { version = "=0.24.0", default-features = false }
+jiff = { version = "0.2.46", default-features = false, features = ["std"] }
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+url = "2.5.9"
 
 # Every crate inherits these, except ordin-store and ordin-sandbox, which
 # repeat them with unsafe_code = "deny" instead of "forbid".

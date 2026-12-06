@@ -26,10 +26,12 @@ ordin-manifest = { path = "../crates/ordin-manifest" }
 ordin-pack = { path = "../crates/ordin-pack" }
 ordin-plan = { path = "../crates/ordin-plan" }
 ordin-recipe = { path = "../crates/ordin-recipe" }
+ordin-repo = { path = "../crates/ordin-repo" }
 ordin-sign = { path = "../crates/ordin-sign" }
 ordin-solve = { path = "../crates/ordin-solve" }
 ordin-tree = { path = "../crates/ordin-tree" }
 ordin-version = { path = "../crates/ordin-version" }
+zstd = { version = "0.14.4", default-features = false }
 
 [[bin]]
 name = "atom_parse"
@@ -55,6 +57,13 @@ bench = false
 [[bin]]
 name = "lock_parse"
 path = "fuzz_targets/lock_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "repo_index_parse"
+path = "fuzz_targets/repo_index_parse.rs"
 test = false
 doc = false
 bench = false

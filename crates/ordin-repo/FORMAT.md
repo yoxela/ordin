@@ -1,0 +1,183 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- SPDX-FileCopyrightText: 2026 The Ordin Authors -->
+
+# The repository, format 1
+
+A repository is a tree of static files. Any web server, object store or CDN can serve one, with no code running on the server. `ordin repo publish` is its only writer.
+
+This document is the reference for the tree and for the files Ordin defines in it. The parts it stores have their own references:
+- the manifest: `ordin-manifest`'s `SCHEMA.md`
+- signatures: `ordin-sign`'s `FORMAT.md`
+- trees: `ordin-tree`'s `FORMAT.md`
+- the chunk index: `ordin-tree`'s `CHUNK-INDEX.md`
+- the `.ordin` file a package is published from: `ordin-archive`'s `FORMAT.md`
+- the TUF metadata: [The Update Framework specification](https://theupdateframework.github.io/specification/latest/), version 1.0
+
+## Identity
+
+**Publishing never changes a package.** A package's identity is the BLAKE3 digest of its manifest, as everywhere else. The repository stores the manifest, its signatures and every part it refers to byte for byte as the `.ordin` file holds them, so a package fetched from a repository and the same package read from its file are the same.
+
+**Compression stays out of every identity.** A chunk is named by the BLAKE3 digest of its uncompressed bytes, as in the chunk index. Only index shards are named by the digest of their compressed bytes, because they are the repository's own files, not part of any package, and a client checks them before it decompresses them.
+
+## The tree
+
+```
+repo/
+  metadata/
+    1.root.json, 2.root.json, …    TUF root, every version
+    1.targets.json, …              TUF targets: signed offline; delegates the index files to "index"
+    1.index.json, 2.index.json, …  the delegated role "index": names each snapshot's index file
+    1.snapshot.json, …             TUF snapshot: the current versions of targets and index
+    timestamp.json                 TUF timestamp: the current snapshot metadata; short-lived
+  snapshots/
+    <sha256>.<name>.index.json     each snapshot's index: its shards
+  objects/blake3/ab/<digest>       manifests, signatures, license texts, trees, chunk indexes
+                                   and index shards, each named by the BLAKE3 digest of its bytes
+  chunks/blake3/ab/cd/<digest>     one zstd frame per chunk, named by the BLAKE3 digest
+                                   of the chunk's uncompressed bytes
+  .ordin-repo.lock                 the publisher's lock; never served
+```
+
+`<digest>` is 64 lowercase hex digits. `ab` and `cd` are its first two and next two digits.
+
+**Every file but one is written once and never changed.** Only `timestamp.json` is replaced, by each publish. So a mirror or a cache can keep everything else for as long as it likes, and a client that fetched any file under its name once never needs to fetch it again.
+
+**Nothing else is in the tree.** Levels, channels and advisories (`levels/`, `channels/`, `advisories/` in the spec) are later formats; a format 1 repository has none.
+
+## TUF metadata
+
+The metadata follows TUF 1.0 exactly, so any TUF client can check a repository's chain, and the TUF conformance vectors apply (ORD-310). It is TUF's canonical JSON, not RFC 8785, because TUF defines it; every file Ordin defines below is RFC 8785.
+
+**Consistent snapshots** are on (`"consistent_snapshot": true`). Every metadata file but `timestamp.json` carries its version in its name, and the index file carries its SHA-256 digest, as TUF requires. That is what lets every file but one stay unchanged once written.
+
+**Roles and keys.**
+
+| Role | Signs | Key | Default expiry |
+| --- | --- | --- | --- |
+| `root` | The keys of every other role | Offline | 1 year |
+| `targets` | The delegation of the index files to `index`. Nothing else in format 1 | Offline | 1 year |
+| `index` (delegated by `targets`) | Each snapshot's index file, as a target | Online | 30 days |
+| `snapshot` | The versions of `targets.json` and `index.json` | Online | 30 days |
+| `timestamp` | The version and hashes of the current `snapshot.json` | Online | 7 days |
+
+- **Keys are Ed25519**, as TUF's `ed25519` key type, with SHA-256 key IDs. Each role has a threshold of 1 in format 1's tools; threshold signing for `root` arrives with ORD-311, and TUF already allows it.
+- **Role keys are dedicated.** A key that signs packages must not sign a role, and no key signs two roles. Ordin can't always tell, so this is a rule for publishers, and `ordin repo init` refuses the same key for two roles.
+- **Publishing needs only the online keys.** `targets.json` delegates the path pattern `*.index.json` to `index`, so a publish signs a new `index.json`, `snapshot.json` and `timestamp.json`, and never touches `root.json` or `targets.json`. The offline keys are needed only by `ordin repo init` and, later, for rotations.
+- **What TUF protects, and what it doesn't.** TUF makes sure a client sees a current, consistent snapshot: no rollback, no freeze, no mix of two snapshots. Whether a package is genuine is its own signature's business, checked against the namespace grants (ORD-301, ORD-310). An `index` key that leaks can list a package nobody published, but that package still needs a signature from the key or identity its namespace allows.
+
+**The index target.** Each `index.json` version lists exactly one target, the current snapshot's index file:
+- its name is `<name>.index.json`, and the targets' base is `snapshots/`, so consistent snapshots store it at `snapshots/<sha256>.<name>.index.json`
+- target names have no `/`: TUF clients differ on where the hash goes in a name with directories (python-tuf before the last part, `tough` before the whole name), and agree on a name without
+- its `length` and `hashes` (`sha256`) are TUF's
+- its `custom` object holds `{"blake3": "blake3:…", "snapshot": "<name>"}`: the index file's BLAKE3 digest, which a client checks as it checks the SHA-256 one, and the snapshot's name
+
+## Snapshots
+
+A snapshot is the whole set of packages a client can resolve against at one moment. A host records the snapshot each generation was resolved from, so a system can be rebuilt as it was.
+
+**Names.** A snapshot is named by the UTC time it was published, to the second, in ISO 8601's basic format: `20261206T164012Z`. A name has no `:`, so it is safe in a URL path, a target name and an OCI tag. Each name is later than every name before it. A publish whose clock gives a name that isn't later than the current snapshot's is refused, never adjusted.
+
+**Contents.** A new snapshot holds every package of the snapshot before it, and the packages being published. In format 1 nothing is ever removed from a snapshot. Retention (ORD-302) removes whole snapshots, never packages from one.
+
+## The index file
+
+`snapshots/<sha256>.<name>.index.json` is RFC 8785 canonical JSON, at most 1 MiB:
+
+```json
+{"ordin-repo-index":1,"packages":2,"previous":"20261206T163802Z","shards":[{"digest":"blake3:…","length":181,"size":402}, … 256 entries …],"snapshot":"20261206T164012Z"}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ordin-repo-index` | integer | The format version: `1`. |
+| `snapshot` | string | This snapshot's name. It must equal the name in its target's name and `custom`. |
+| `previous` | string or null | The snapshot before it, or null for the first. |
+| `packages` | integer | How many packages the snapshot holds. |
+| `shards` | array | Exactly 256 shards, the first for keys whose shard number is `00`, the last for `ff`. |
+| `shards[].digest` | *digest* | `blake3:` and the digest of the shard's compressed bytes: its name under `objects/`. |
+| `shards[].length` | integer | The compressed length in bytes, 1 to 64 MiB. |
+| `shards[].size` | integer | The uncompressed length in bytes, 1 to 64 MiB. |
+
+## Index shards
+
+A client fetches only the shards it needs, not the whole index.
+
+**Keys.** Everything a request or a requirement can name is a key: a package's own name, and each atom it provides (`so:libc.so.6`, `cap:go`). A provided atom with a version (`cap:go = 1.23`) is keyed by its atom alone.
+
+**Which shard.** A key's shard number is the first byte of the BLAKE3 digest of the key's UTF-8 bytes, as two lowercase hex digits. Hashing spreads keys evenly: a split by name prefix would put most of a distribution in a few shards (in Debian, a "li" shard would hold about 15,000 packages).
+
+**A shard** is RFC 8785 canonical JSON, compressed as a single zstd frame as a chunk is: with its content size recorded, no checksum or dictionary ID, and a window of at most 16 MiB:
+
+```json
+{"keys":{"so:libc.so.6":[entry, …], "zlib":[entry]},"ordin-repo-shard":1,"shard":"3f"}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ordin-repo-shard` | integer | The format version: `1`. |
+| `shard` | string | Its shard number, two lowercase hex digits. Every key in it must hash to this number. |
+| `keys` | object | For each key in the shard, every package in the snapshot that provides it, by manifest digest. An empty shard has no keys. |
+
+**An entry** holds what a client needs to resolve without fetching manifests, and to fetch a package once chosen:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `manifest` | *digest* | The package's identity. Its manifest is `objects/blake3/…/<digest>`. |
+| `manifest-size` | integer | The manifest's length in bytes. |
+| `fields` | object | The manifest's `name`, `version`, `kind`, `arch`, `facets`, `provides`, `requires`, `requires-at`, `conflicts`, `recommends`, `supplements`, `obsoletes` and `updates`, exactly as the manifest has them, each present only if the manifest has it. |
+| `chunk-index` | *digest* | The package's chunk index, and its length as `chunk-index-size`. |
+| `signatures` | array | Each plain signature the package carries: `{"digest", "key", "size"}`, by key. |
+| `keyless` | array | Each sigstore bundle it carries: `{"digest", "identity", "issuer", "size"}`, by identity, then issuer. |
+
+Entries under a key are sorted by manifest digest. A package with ten provides has eleven entries in its snapshot's shards, all the same.
+
+**An entry is a copy; the manifest wins.** The index is signed by an online key, the manifest by its publisher. A client resolves from entries, and once it fetches a chosen package's manifest it checks that the manifest's digest is the entry's, and that the manifest's fields are exactly the entry's `fields`. Anything else is refused.
+
+## Objects
+
+`objects/blake3/ab/<digest>` holds each of these by the BLAKE3 digest of its exact bytes:
+- manifests, as canonical JSON
+- plain signatures and sigstore bundles, as the `.ordin` file carries them
+- license texts
+- trees, one per facet
+- chunk indexes
+- index shards, compressed
+
+Every part a package's manifest names (its trees and license texts), and its chunk index and signatures, are in `objects/` before its manifest is. A client checks every object it fetches against its name, and then against the rules of the object's own format.
+
+## Chunks
+
+`chunks/blake3/ab/cd/<digest>` is a chunk as a single zstd frame, copied byte for byte from the package's chunk pack:
+- the frame records its uncompressed size and has no checksum or dictionary ID
+- it decompresses, with a window of at most 16 MiB, to exactly the chunk's length, and its BLAKE3 digest must be the name
+- a file under its chunk index's whole-file threshold is one chunk, named by the file's own BLAKE3 digest; a larger file's chunks are the ones its chunk index lists
+
+A chunk two packages share is stored once.
+
+## Publishing
+
+`ordin repo publish` writes a new snapshot in this order, so that a client never sees part of one, and a publish interrupted at any point leaves the current snapshot exactly as it was:
+1. **Lock.** It takes `.ordin-repo.lock` exclusive, so two publishes never run at once.
+2. **Read.** It loads the current snapshot through its TUF chain, as a client would, and reads every `.ordin` file to publish, verifying each in full (`ordin verify`'s checks). A package without a signature is refused. A package with the same name, version and architecture as one already in the snapshot, but another manifest, is refused; the same manifest again is skipped.
+3. **Chunks,** then **objects:** for each package, its license texts, trees, chunk index and signatures, then its manifest. Any of these that already exists is checked against its name before it is reused, and a file that doesn't match is reported, never overwritten.
+4. **Shards** that changed, into `objects/`.
+5. **The index file.** No index file for a snapshot of that name may exist yet.
+6. **The metadata:** the new `index.json` version, then the new `snapshot.json` version.
+7. **The timestamp,** last. Until `timestamp.json` is replaced, every client still sees the previous snapshot.
+
+**Every file is written safely.** It is written under a temporary name (`.tmp-` and random letters) in its own directory, flushed to disk, and renamed into place, and then the directory is flushed too. A file that is never changed is renamed only if its name is free; `timestamp.json` is renamed over the old one.
+
+**What an interruption leaves.** Before step 7, only files nobody refers to yet: chunks, objects, and an index file and metadata versions that no timestamp names. They are harmless, a retry reuses the chunks and objects, and repository garbage collection (ORD-302) removes the rest. Temporary files a crash leaves are removed by the next publish.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| An index file | 1 MiB |
+| A shard, compressed or not | 64 MiB |
+| Keys in a shard | 1,048,576 |
+| Entries under one key | 65,536 |
+| Packages in a snapshot | 4,194,304 |
+| A key | 1 to 4,101 bytes: the longest atom a manifest allows, `file:` and a 4,096-byte path |
+
+A reader refuses anything over a limit before reading on.

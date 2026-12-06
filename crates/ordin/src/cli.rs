@@ -57,6 +57,74 @@ pub enum Command {
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
+    /// Make a repository, or publish packages to one.
+    #[command(subcommand)]
+    Repo(RepoCommand),
+}
+
+/// `ordin repo`.
+#[derive(Debug, Subcommand)]
+pub enum RepoCommand {
+    /// Make a repository, with an empty first snapshot, signed with a key
+    /// for each TUF role.
+    Init(RepoInitArgs),
+    /// Publish packages to a repository as a new snapshot, signed with the
+    /// online roles' keys.
+    Publish(RepoPublishArgs),
+}
+
+/// The online roles' keys, which every publish signs with.
+#[derive(Debug, Args)]
+pub struct OnlineKeyArgs {
+    /// The secret key file of the `index` role, which lists each
+    /// snapshot.
+    #[arg(long, value_name = "NAME")]
+    pub index_key: PathBuf,
+    /// The secret key file of the `snapshot` role.
+    #[arg(long, value_name = "NAME")]
+    pub snapshot_key: PathBuf,
+    /// The secret key file of the `timestamp` role.
+    #[arg(long, value_name = "NAME")]
+    pub timestamp_key: PathBuf,
+    /// Read the passphrase of every key from this file instead of asking
+    /// for it. Every key given must then be encrypted.
+    #[arg(long, value_name = "FILE")]
+    pub passphrase_file: Option<PathBuf>,
+}
+
+/// `ordin repo init`.
+#[derive(Debug, Args)]
+pub struct RepoInitArgs {
+    /// The directory to make the repository in: empty, or not there yet.
+    pub dir: PathBuf,
+    /// The secret key file of the `root` role. Keep it offline.
+    #[arg(long, value_name = "NAME")]
+    pub root_key: PathBuf,
+    /// The secret key file of the `targets` role. Keep it offline.
+    #[arg(long, value_name = "NAME")]
+    pub targets_key: PathBuf,
+    /// The online roles' keys.
+    #[command(flatten)]
+    pub online: OnlineKeyArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo publish`.
+#[derive(Debug, Args)]
+pub struct RepoPublishArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The package files to publish. With none, the current snapshot is
+    /// published again under a new name, which renews its metadata.
+    pub files: Vec<PathBuf>,
+    /// The online roles' keys.
+    #[command(flatten)]
+    pub online: OnlineKeyArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Where `--version-from` makes the version from.

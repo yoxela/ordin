@@ -58,6 +58,9 @@ pub enum Error {
     /// Only BLAKE3 package identities are signed.
     #[error("only a BLAKE3 package identity can be signed, not {0}")]
     NotBlake3(String),
+    /// TUF metadata to sign isn't a JSON object.
+    #[error("only TUF metadata, a JSON object, can be signed this way")]
+    NotTuf,
     /// The secret key is encrypted, and no passphrase was given.
     #[error("the secret key is encrypted; a passphrase is needed")]
     NeedsPassphrase,

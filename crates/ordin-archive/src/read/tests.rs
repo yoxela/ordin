@@ -2046,3 +2046,105 @@ fn bundle_layers_are_checked_when_opened() {
         "a package carries at most 64 signatures"
     );
 }
+
+#[test]
+fn every_part_but_a_pack_copies_byte_for_byte() {
+    let s = Sample::new();
+    let key = SecretKey::generate().unwrap();
+    let signature = key.sign(&s.package()).unwrap();
+    let (bytes, _) = s.write_signed(&[signature]).unwrap();
+    let mut r = open(bytes).unwrap();
+    let parts = r.parts().to_vec();
+    assert!(parts.iter().any(|(p, _)| matches!(p, Part::Signature(_))));
+    for (part, id) in &parts {
+        if matches!(part, Part::ChunkPack(_)) {
+            assert!(matches!(
+                part_error(r.part_bytes(part).unwrap_err()),
+                (p, ReadErrorKind::NoSuchPart) if p == *part
+            ));
+            continue;
+        }
+        let copied = r.part_bytes(part).unwrap();
+        assert_eq!(BlobId::of(&copied), *id, "{part:?}");
+    }
+    // The manifest copies as the package's identity.
+    assert_eq!(
+        Digest::blake3(&r.part_bytes(&Part::Manifest).unwrap()),
+        r.package()
+    );
+    for missing in [
+        Part::Archive,
+        Part::Config,
+        Part::License("NOPE".to_owned()),
+        Part::Tree(f("nope")),
+    ] {
+        assert!(matches!(
+            part_error(r.part_bytes(&missing).unwrap_err()),
+            (p, ReadErrorKind::NoSuchPart) if p == missing
+        ));
+    }
+    // A keyless signature's bundle copies too.
+    let mut r = open(KEYLESS.to_vec()).unwrap();
+    let bundles: Vec<_> = r
+        .parts()
+        .iter()
+        .filter(|(p, _)| matches!(p, Part::Bundle { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(bundles.len(), 1);
+    for (part, id) in &bundles {
+        assert_eq!(BlobId::of(&r.part_bytes(part).unwrap()), *id);
+    }
+}
+
+#[test]
+fn a_parts_copy_is_checked_against_its_descriptor() {
+    // The license text changed in the archive, its descriptor as it was:
+    // opening reads only the small parts, so it opens, and the copy is
+    // refused.
+    let mut bytes = sample_file();
+    let at = bytes.windows(MIT.len()).position(|w| w == MIT).unwrap();
+    bytes[at] ^= 1;
+    let mut r = open(bytes).unwrap();
+    assert!(matches!(
+        part_error(r.part_bytes(&Part::License("MIT".to_owned())).unwrap_err()),
+        (Part::License(_), ReadErrorKind::Corrupt { .. })
+    ));
+}
+
+#[test]
+fn a_chunks_frame_is_the_packs_bytes_and_checked_like_the_chunk() {
+    let s = Sample::new();
+    let mut r = open(s.write().0).unwrap();
+    let doc = f("doc");
+    let table = r.pack_table(&doc).unwrap();
+    let readme = &s.files["/usr/share/doc/README"];
+    let readme = ChunkRef {
+        digest: Digest::blake3(readme),
+        length: readme.len() as u64,
+    };
+    let frame = r.frame(&doc, &table, &readme).unwrap();
+    let entry = table.find(&readme.digest).unwrap();
+    let pack = r.blob_offset(&r.packs[&doc]).unwrap();
+    let stored = read_at(
+        &mut r.input,
+        pack + entry.offset,
+        entry.length,
+        &Part::ChunkPack(doc.clone()),
+    )
+    .unwrap();
+    assert_eq!(frame, stored);
+    assert_eq!(
+        zstd::bulk::decompress(&frame, 64).unwrap(),
+        b"Says hello.\n"
+    );
+    // The same checks as for the chunk itself.
+    let wrong = ChunkRef {
+        length: readme.length + 1,
+        ..readme
+    };
+    assert!(matches!(
+        part_error(r.frame(&doc, &table, &wrong).unwrap_err()),
+        (Part::Chunk { .. }, ReadErrorKind::Frame(_))
+    ));
+}

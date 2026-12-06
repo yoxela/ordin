@@ -23,6 +23,7 @@ mod pack;
 mod passphrase;
 mod query;
 mod recipe;
+mod repo;
 mod resolve;
 mod show;
 mod sign;
@@ -33,7 +34,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Command, KeyCommand};
+use crate::cli::{Cli, Command, KeyCommand, RepoCommand};
 use crate::verify::Checked;
 
 fn main() -> ExitCode {
@@ -238,6 +239,28 @@ fn main() -> ExitCode {
             Ok(made) => {
                 let warnings = output::key_warnings(&made);
                 output::print(&output::key_text(&made), &warnings);
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Repo(RepoCommand::Init(args)) => match repo::init(&args) {
+            Ok(made) => {
+                if args.json {
+                    output::print(&output::repo::init_json(&made), &[]);
+                } else {
+                    output::print(&output::repo::init_text(&made), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Repo(RepoCommand::Publish(args)) => match repo::publish(&args) {
+            Ok(done) => {
+                if args.json {
+                    output::print(&output::repo::publish_json(&done), &[]);
+                } else {
+                    output::print(&output::repo::publish_text(&done), &[]);
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => fail(&e, args.json),

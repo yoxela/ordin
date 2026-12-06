@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+//! Making a repository, and publishing packages to it, in the order
+//! `FORMAT.md` gives: chunks, then each package's objects with its
+//! manifest last, then the shards that changed, the index file, the
+//! `index` and `snapshot` metadata, and `timestamp.json` last. Until that
+//! last write, every client sees the snapshot before.
+
+use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::fs::File;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use ordin_archive::{MAX_FRAME, Part, Reader};
+use ordin_core::json::{self, Value};
+use ordin_core::{Digest, Facet};
+use ordin_tree::Kind;
+use ordin_tree::chunk::ChunkRef;
+use ordin_tuf::{IndexTarget, InitKeys, Lifetimes, Location, OnlineKeys};
+
+use crate::error::Error;
+use crate::index::{
+    self, Entry, FIELDS, FormatError, Identity, IndexFile, KeylessRef, MAX_PACKAGES, Shard,
+    ShardRef, SignatureRef, decompress, shard_of,
+};
+use crate::layout::{METADATA, RepoPath, SNAPSHOTS, snapshot_name, snapshot_time};
+use crate::output::{Created, Output};
+
+/// The first root, from which a repository's chain is followed.
+const ROOT: &str = "1.root.json";
+/// The one metadata file that is replaced.
+const TIMESTAMP: &str = "timestamp.json";
+/// The largest root metadata read.
+const MAX_ROOT: u64 = 1 << 20;
+/// How many versions a publish skips at most, past files that interrupted
+/// publishes left.
+const MAX_SKIPPED: u64 = 1024;
+
+/// How many files a publish wrote, and how many it found already there
+/// and checked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Count {
+    /// Written.
+    pub written: usize,
+    /// Already there, and checked against their names.
+    pub reused: usize,
+}
+
+impl Count {
+    fn add(&mut self, created: Created) {
+        match created {
+            Created::Written => self.written += 1,
+            Created::Existed => self.reused += 1,
+        }
+    }
+}
+
+/// What [`init`] made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Initialized {
+    /// The first snapshot, which is empty.
+    pub snapshot: String,
+    /// Its index file, as the `index` role lists it.
+    pub index: IndexTarget,
+}
+
+/// What became of one package given to [`publish`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The file, as it was given.
+    pub file: PathBuf,
+    /// The package's identity.
+    pub package: Digest,
+    /// Its name, version and architecture.
+    pub identity: Identity,
+    /// Whether it is new in this snapshot. A package already in the
+    /// repository, or given twice, is in it once.
+    pub added: bool,
+}
+
+/// What [`publish`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Published {
+    /// The new snapshot.
+    pub snapshot: String,
+    /// The snapshot before it.
+    pub previous: String,
+    /// Each package given, in order.
+    pub packages: Vec<Outcome>,
+    /// How many packages the new snapshot holds.
+    pub total: u64,
+    /// Chunks.
+    pub chunks: Count,
+    /// Objects other than shards.
+    pub objects: Count,
+    /// Shards that changed.
+    pub shards: Count,
+    /// The new versions of the `index`, `snapshot` and `timestamp`
+    /// metadata.
+    pub versions: [u64; 3],
+    /// The new index file, as the `index` role lists it.
+    pub index: IndexTarget,
+}
+
+/// Runs `f` to its end on a runtime of its own.
+fn run<F: Future>(f: F) -> Result<F::Output, Error> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|e| Error::Repo(format!("no async runtime: {e}")))?;
+    Ok(runtime.block_on(f))
+}
+
+/// A new, empty directory for `tough` to write into, removed when dropped.
+fn work_dir() -> Result<tempfile::TempDir, Error> {
+    tempfile::tempdir().map_err(|e| Error::Repo(format!("no temporary directory: {e}")))
+}
+
+fn format_error(path: impl std::fmt::Display) -> impl FnOnce(FormatError) -> Error {
+    move |e| Error::corrupt(path, e.0)
+}
+
+/// Writes the new file `path`, which must not exist yet.
+fn create_new(out: &mut dyn Output, path: &RepoPath, bytes: &[u8]) -> Result<(), Error> {
+    match out.create(path, bytes)? {
+        Created::Written => Ok(()),
+        Created::Existed => Err(Error::Repo(format!(
+            "{path}: already exists, and is never replaced"
+        ))),
+    }
+}
+
+/// Writes `bytes` as an object, or checks the one already there.
+fn put_object(out: &mut dyn Output, bytes: &[u8]) -> Result<Created, Error> {
+    let digest = Digest::blake3(bytes);
+    let path = RepoPath::object(&digest);
+    let created = out.create(&path, bytes)?;
+    if created == Created::Existed {
+        let there = out.read(&path, bytes.len() as u64)?;
+        if there.as_deref().map(Digest::blake3) != Some(digest) {
+            return Err(Error::corrupt(
+                &path,
+                "isn't the object its name says; it is never overwritten",
+            ));
+        }
+    }
+    Ok(created)
+}
+
+/// Writes `frame`, the checked frame of `chunk`, or checks the one
+/// already there: another package may have compressed it otherwise.
+fn put_chunk(out: &mut dyn Output, chunk: &ChunkRef, frame: &[u8]) -> Result<Created, Error> {
+    let path = RepoPath::chunk(&chunk.digest);
+    let created = out.create(&path, frame)?;
+    if created == Created::Existed {
+        let there = out
+            .read(&path, MAX_FRAME)?
+            .ok_or_else(|| Error::corrupt(&path, "disappeared while it was checked"))?;
+        let bytes = decompress(&there, chunk.length).map_err(|e| Error::corrupt(&path, e))?;
+        if Digest::blake3(&bytes) != chunk.digest {
+            return Err(Error::corrupt(
+                &path,
+                "isn't the chunk its name says; it is never overwritten",
+            ));
+        }
+    }
+    Ok(created)
+}
+
+/// Writes the metadata files, in order. Only `timestamp.json` may
+/// replace a file, and only if `replace`.
+fn put_metadata(
+    out: &mut dyn Output,
+    files: &[(String, Vec<u8>)],
+    replace: bool,
+) -> Result<(), Error> {
+    for (name, bytes) in files {
+        let path = RepoPath::metadata(name)?;
+        if replace && name == TIMESTAMP {
+            out.replace(&path, bytes)?;
+        } else {
+            create_new(out, &path, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes a repository in `out`, which must be empty: 256 empty shards, an
+/// empty first snapshot, and the first metadata, signed with every role's
+/// key. `timestamp.json` is written last; until it is, `out` is no
+/// repository.
+///
+/// # Errors
+///
+/// A file couldn't be written, one key is given for two roles, or the
+/// metadata couldn't be signed.
+pub fn init(
+    out: &mut dyn Output,
+    keys: &InitKeys,
+    now: Timestamp,
+    life: &Lifetimes,
+) -> Result<Initialized, Error> {
+    let snapshot = snapshot_name(now);
+    let mut shards = Vec::with_capacity(256);
+    for n in 0..=u8::MAX {
+        let (bytes, record) = Shard::new(n)
+            .compress()
+            .map_err(format_error(format!("shard {n:02x}")))?;
+        put_object(out, &bytes)?;
+        shards.push(record);
+    }
+    let bytes = IndexFile {
+        snapshot: snapshot.clone(),
+        previous: None,
+        packages: 0,
+        shards,
+    }
+    .to_bytes();
+    let index = IndexTarget::of(&snapshot, &bytes);
+    create_new(out, &RepoPath::snapshot(&index.file_name())?, &bytes)?;
+    let work = work_dir()?;
+    let snapshots = out.root().join(SNAPSHOTS);
+    let signed = run(ordin_tuf::init(
+        work.path(),
+        keys,
+        &index,
+        &snapshots,
+        now,
+        life,
+    ))??;
+    put_metadata(out, &signed.files, false)?;
+    Ok(Initialized { snapshot, index })
+}
+
+/// A package read and checked, to be published.
+struct Package {
+    file: PathBuf,
+    image: Digest,
+    entry: Entry,
+    keys: BTreeSet<String>,
+}
+
+/// The shard `n` of the snapshot `index`, read once.
+fn shard<'a>(
+    out: &mut dyn Output,
+    index: &IndexFile,
+    shards: &'a mut BTreeMap<u8, Shard>,
+    n: u8,
+) -> Result<&'a mut Shard, Error> {
+    match shards.entry(n) {
+        btree_map::Entry::Occupied(o) => Ok(o.into_mut()),
+        btree_map::Entry::Vacant(v) => {
+            let record: ShardRef = index.shards[usize::from(n)];
+            let path = RepoPath::object(&record.digest);
+            let bytes = out
+                .read(&path, record.length)?
+                .ok_or_else(|| Error::corrupt(&path, "is missing"))?;
+            let shard = Shard::from_compressed(&bytes, &record, n).map_err(format_error(&path))?;
+            Ok(v.insert(shard))
+        }
+    }
+}
+
+fn package_error(file: &Path) -> impl FnOnce(ordin_archive::ReadError) -> Error + '_ {
+    move |error| Error::Package {
+        file: file.display().to_string(),
+        error,
+    }
+}
+
+fn refused(file: &Path, why: String) -> Error {
+    Error::Refused {
+        file: file.display().to_string(),
+        why,
+    }
+}
+
+/// The package's entry, made from its manifest and its parts'
+/// descriptors, and its keys: its name and each atom it provides.
+fn entry_of(file: &Path, reader: &mut Reader<File>) -> Result<(Entry, BTreeSet<String>), Error> {
+    let bytes = reader
+        .part_bytes(&Part::Manifest)
+        .map_err(package_error(file))?;
+    // The reader checked the manifest: it is canonical JSON, an object.
+    // Anything else leaves no fields, which the entry refuses.
+    let fields: BTreeMap<String, Value> = match std::str::from_utf8(&bytes).map(json::parse) {
+        Ok(Ok(Value::Object(manifest))) => manifest
+            .into_iter()
+            .filter(|(k, _)| FIELDS.contains(&k.as_str()))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    let mut chunk_index = None;
+    let (mut signatures, mut keyless) = (Vec::new(), Vec::new());
+    for (part, id) in reader.parts() {
+        match part {
+            Part::ChunkIndex => chunk_index = Some((id.blake3, id.size)),
+            Part::Signature(key) => signatures.push(SignatureRef {
+                key: key.clone(),
+                digest: id.blake3,
+                size: id.size,
+            }),
+            Part::Bundle { identity, issuer } => keyless.push(KeylessRef {
+                identity: identity.clone(),
+                issuer: issuer.clone(),
+                digest: id.blake3,
+                size: id.size,
+            }),
+            _ => {}
+        }
+    }
+    signatures.sort();
+    keyless.sort();
+    let chunk_index =
+        chunk_index.ok_or_else(|| refused(file, "it has no chunk index".to_owned()))?;
+    let entry = Entry::new(
+        (Digest::blake3(&bytes), bytes.len() as u64),
+        fields,
+        chunk_index,
+        signatures,
+        keyless,
+    )
+    .map_err(|e| refused(file, e.0))?;
+    let mut keys = BTreeSet::from([entry.identity().name.clone()]);
+    if let Some(Value::Array(provides)) = entry.fields.get("provides") {
+        keys.extend(provides.iter().filter_map(|p| {
+            match p {
+                Value::Str(text) => Some(
+                    text.split_once(" = ")
+                        .map_or(text.as_str(), |(a, _)| a)
+                        .to_owned(),
+                ),
+                _ => None,
+            }
+        }));
+    }
+    if let Some(key) = keys.iter().find(|k| !index::key_fits(k)) {
+        return Err(refused(
+            file,
+            format!("{key:?} is too long to be a key of a repository's index"),
+        ));
+    }
+    Ok((entry, keys))
+}
+
+/// Opens the package `file`, reading only what [`Reader::open`] reads.
+fn open_package(file: &Path) -> Result<Reader<File>, Error> {
+    let f = File::open(file).map_err(|e| Error::Io {
+        path: file.display().to_string(),
+        why: e.to_string(),
+    })?;
+    Reader::open(f).map_err(package_error(file))
+}
+
+/// Opens `file` and checks every byte of it.
+fn read_package(file: &Path) -> Result<Reader<File>, Error> {
+    let mut reader = open_package(file)?;
+    reader.verify().map_err(package_error(file))?;
+    Ok(reader)
+}
+
+/// Copies every chunk of the package `reader` reads, each checked as it is
+/// read, in the order its facets' files first use them.
+fn copy_chunks(
+    out: &mut dyn Output,
+    file: &Path,
+    reader: &mut Reader<File>,
+    count: &mut Count,
+) -> Result<(), Error> {
+    let index = reader.chunk_index().map_err(package_error(file))?;
+    let facets: Vec<Facet> = reader.facets().cloned().collect();
+    let mut seen = BTreeSet::new();
+    for facet in &facets {
+        let tree = reader.tree(facet).map_err(package_error(file))?;
+        let table = reader.pack_table(facet).map_err(package_error(file))?;
+        for entry in tree.entries() {
+            let Kind::File(f) = &entry.kind else {
+                continue;
+            };
+            let chunks = index
+                .chunks_of(&f.content, f.size)
+                .map_err(|e| refused(file, e.to_string()))?;
+            for chunk in chunks {
+                if seen.insert(chunk.digest) {
+                    let frame = reader
+                        .frame(facet, &table, &chunk)
+                        .map_err(package_error(file))?;
+                    count.add(put_chunk(out, &chunk, &frame)?);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copies the package's chunks and objects: its license texts, trees,
+/// chunk index and signatures, and then its manifest. The file is opened
+/// again, and must be the one that was checked.
+fn copy_package(
+    out: &mut dyn Output,
+    package: &Package,
+    chunks: &mut Count,
+    objects: &mut Count,
+) -> Result<(), Error> {
+    let file = package.file.as_path();
+    let mut reader = open_package(file)?;
+    if reader.package() != package.entry.manifest || reader.image() != package.image {
+        return Err(refused(
+            file,
+            "it changed while it was being published".to_owned(),
+        ));
+    }
+    copy_chunks(out, file, &mut reader, chunks)?;
+    let parts: Vec<Part> = reader.parts().iter().map(|(p, _)| p.clone()).collect();
+    for part in parts.iter().filter(|p| {
+        matches!(
+            p,
+            Part::License(_)
+                | Part::Tree(_)
+                | Part::ChunkIndex
+                | Part::Signature(_)
+                | Part::Bundle { .. }
+        )
+    }) {
+        let bytes = reader.part_bytes(part).map_err(package_error(file))?;
+        objects.add(put_object(out, &bytes)?);
+    }
+    let manifest = reader
+        .part_bytes(&Part::Manifest)
+        .map_err(package_error(file))?;
+    objects.add(put_object(out, &manifest)?);
+    Ok(())
+}
+
+/// The first version above `current` that no file of `role` has yet.
+fn free_version(out: &mut dyn Output, role: &str, current: u64) -> Result<u64, Error> {
+    for v in current.saturating_add(1)..=current.saturating_add(MAX_SKIPPED) {
+        if !out.exists(&RepoPath::metadata(&format!("{v}.{role}.json"))?)? {
+            return Ok(v);
+        }
+    }
+    Err(Error::Repo(format!(
+        "{METADATA}: the next {MAX_SKIPPED} versions of {role}.json are all taken"
+    )))
+}
+
+/// Publishes the packages `files` to the repository `out` as a new
+/// snapshot, named by `now`, with the online keys.
+///
+/// The new snapshot holds every package of the current one, and each
+/// package given that isn't in it yet. Each is read and checked in full
+/// before anything is written; one that isn't signed, or that has the
+/// name, version and architecture of another package in the snapshot, is
+/// refused, and nothing is published. With no files, the snapshot is
+/// published again under a new name, which renews its metadata.
+///
+/// # Errors
+///
+/// The repository's metadata doesn't load or verify; `now` doesn't give a
+/// name later than the current snapshot's; a package fails its checks or
+/// is refused; a file in the repository isn't what its name says; a file
+/// couldn't be written; or the metadata couldn't be signed.
+pub fn publish(
+    out: &mut dyn Output,
+    files: &[PathBuf],
+    keys: &OnlineKeys,
+    now: Timestamp,
+    life: &Lifetimes,
+) -> Result<Published, Error> {
+    let root = out
+        .read(&RepoPath::metadata(ROOT)?, MAX_ROOT)?
+        .ok_or_else(|| {
+            Error::Repo(format!(
+                "{}: isn't a repository: it has no {METADATA}/{ROOT}",
+                out.root().display()
+            ))
+        })?;
+    let (metadata, snapshots) = (out.root().join(METADATA), out.root().join(SNAPSHOTS));
+    let at = Location {
+        metadata: &metadata,
+        snapshots: &snapshots,
+        root: &root,
+    };
+    let current = run(ordin_tuf::load(&at, now))??;
+    let index_path = RepoPath::snapshot(&current.index.file_name())?;
+    let index = IndexFile::from_bytes(&current.bytes).map_err(format_error(&index_path))?;
+    if index.snapshot != current.index.snapshot {
+        return Err(Error::corrupt(
+            &index_path,
+            format!("is snapshot {}'s index file", index.snapshot),
+        ));
+    }
+    let snapshot = snapshot_name(now);
+    let previous = snapshot_time(&index.snapshot).map_err(Error::Time)?;
+    if snapshot_time(&snapshot).map_err(Error::Time)? <= previous {
+        return Err(Error::Time(format!(
+            "the clock gives the snapshot name {snapshot}, which isn't later than the current snapshot, {}",
+            index.snapshot
+        )));
+    }
+
+    // Read and check every package before anything is written.
+    let mut shards = BTreeMap::new();
+    let mut packages: Vec<Package> = Vec::new();
+    let mut outcomes = Vec::with_capacity(files.len());
+    for file in files {
+        let mut reader = read_package(file)?;
+        if reader.signatures().is_empty() && reader.bundles().is_empty() {
+            return Err(refused(
+                file,
+                "it isn't signed; a repository takes only signed packages".to_owned(),
+            ));
+        }
+        let (entry, keys) = entry_of(file, &mut reader)?;
+        let identity = entry.identity().clone();
+        let name = &identity.name;
+        let there = shard(out, &index, &mut shards, shard_of(name))?
+            .keys
+            .get(name)
+            .into_iter()
+            .flatten()
+            .chain(packages.iter().map(|p| &p.entry))
+            .find(|e| e.identity() == &identity)
+            .map(|e| e.manifest);
+        match there {
+            Some(m) if m != entry.manifest => {
+                return Err(refused(
+                    file,
+                    format!(
+                        "{identity} is already package {m}; a published package is never replaced"
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        outcomes.push(Outcome {
+            file: file.clone(),
+            package: entry.manifest,
+            identity,
+            added: there.is_none(),
+        });
+        if there.is_none() {
+            packages.push(Package {
+                file: file.clone(),
+                image: reader.image(),
+                entry,
+                keys,
+            });
+        }
+    }
+    let total = index.packages.saturating_add(packages.len() as u64);
+    if total > MAX_PACKAGES {
+        return Err(Error::Repo(format!(
+            "the snapshot would hold {total} packages; it may hold at most {MAX_PACKAGES}"
+        )));
+    }
+
+    // The new shards.
+    let mut changed = BTreeSet::new();
+    for package in &packages {
+        for key in &package.keys {
+            let n = shard_of(key);
+            let shard = shard(out, &index, &mut shards, n)?;
+            let entries = shard.keys.entry(key.clone()).or_default();
+            // In order of manifest. Pass 1 refused a package already
+            // there, so the search never finds it.
+            let (Ok(at) | Err(at)) =
+                entries.binary_search_by(|e| e.manifest.cmp(&package.entry.manifest));
+            entries.insert(at, package.entry.clone());
+            let entries = entries.len();
+            index::check_key(key, entries, shard.keys.len())
+                .map_err(|why| refused(&package.file, format!("shard {n:02x} would have {why}")))?;
+            changed.insert(n);
+        }
+    }
+
+    // Chunks and objects, each package's manifest after its other parts.
+    let (mut chunks, mut objects, mut shard_count) =
+        (Count::default(), Count::default(), Count::default());
+    for package in &packages {
+        copy_package(out, package, &mut chunks, &mut objects)?;
+    }
+    let mut records = index.shards.clone();
+    for (n, shard) in shards.iter().filter(|(n, _)| changed.contains(*n)) {
+        let (bytes, record) = shard
+            .compress()
+            .map_err(format_error(format!("shard {n:02x}")))?;
+        shard_count.add(put_object(out, &bytes)?);
+        records[usize::from(*n)] = record;
+    }
+
+    // The index file, then the metadata, the timestamp last.
+    let bytes = IndexFile {
+        snapshot: snapshot.clone(),
+        previous: Some(index.snapshot.clone()),
+        packages: total,
+        shards: records,
+    }
+    .to_bytes();
+    let target = IndexTarget::of(&snapshot, &bytes);
+    create_new(out, &RepoPath::snapshot(&target.file_name())?, &bytes)?;
+    let versions = [
+        free_version(out, "index", current.versions[0])?,
+        free_version(out, "snapshot", current.versions[1])?,
+    ];
+    let work = work_dir()?;
+    let signed = run(ordin_tuf::publish(
+        work.path(),
+        &at,
+        keys,
+        &target,
+        versions,
+        now,
+        life,
+    ))??;
+    put_metadata(out, &signed.files, true)?;
+    Ok(Published {
+        snapshot,
+        previous: index.snapshot,
+        packages: outcomes,
+        total,
+        chunks,
+        objects,
+        shards: shard_count,
+        versions: [
+            versions[0],
+            versions[1],
+            current.versions[2].saturating_add(1),
+        ],
+        index: target,
+    })
+}
