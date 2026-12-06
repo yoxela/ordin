@@ -11,5 +11,20 @@ publish.workspace = true
 [package.metadata.ordin]
 layer = 1
 
+[dependencies]
+aws-lc-rs.workspace = true
+jiff.workspace = true
+ordin-core = { path = "../ordin-core" }
+ordin-sign = { path = "../ordin-sign" }
+serde_json.workspace = true
+thiserror.workspace = true
+tough.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
 [lints]
 workspace = true

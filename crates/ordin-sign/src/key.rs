@@ -142,6 +142,22 @@ impl SecretKey {
         let signature = self.sign_message(message(package).as_bytes());
         Ok(Signature::new(self.public_key(), *package, signature))
     }
+
+    /// Signs TUF metadata: the canonical JSON of a role's `signed` object,
+    /// which TUF's `ed25519` scheme signs as it is. Only a JSON object is
+    /// signed, so the message always starts with `{`, and a package
+    /// signature's message (`ordin-signature 1 …`) never does: neither
+    /// can be taken for the other.
+    ///
+    /// # Errors
+    ///
+    /// The message doesn't start with `{`.
+    pub fn sign_tuf(&self, signed: &[u8]) -> Result<[u8; 64], Error> {
+        if signed.first() != Some(&b'{') {
+            return Err(Error::NotTuf);
+        }
+        Ok(self.sign_message(signed).to_bytes())
+    }
 }
 
 impl fmt::Debug for SecretKey {
@@ -195,6 +211,30 @@ mod tests {
             );
             assert_eq!(*key.seed(), hex::decode::<32>(secret).unwrap());
         }
+    }
+
+    #[test]
+    fn tuf_metadata_is_signed_as_it_is_and_nothing_else_is() {
+        use ed25519_dalek::Verifier;
+        let (secret, _, _, _) = RFC_8032[0];
+        let key = SecretKey::from_seed(&hex::decode::<32>(secret).unwrap());
+        let signed = br#"{"_type":"timestamp","version":1}"#;
+        let signature = key.sign_tuf(signed).unwrap();
+        assert_eq!(signature, key.sign_message(signed).to_bytes());
+        key.public_key()
+            .0
+            .verify(signed, &ed25519_dalek::Signature::from_bytes(&signature))
+            .unwrap();
+        // A package signature's message, or anything else not a JSON
+        // object, is refused.
+        let package = message(&Digest::new(Algorithm::Blake3, [7; 32]));
+        for refused in [package.as_bytes(), b"", b" {}", b"[]"] {
+            assert_eq!(key.sign_tuf(refused), Err(Error::NotTuf));
+        }
+        assert_eq!(
+            Error::NotTuf.to_string(),
+            "only TUF metadata, a JSON object, can be signed this way"
+        );
     }
 
     #[test]

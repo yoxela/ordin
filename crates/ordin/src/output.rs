@@ -16,6 +16,7 @@
 
 pub mod image;
 pub mod query;
+pub mod repo;
 pub mod show;
 
 use std::collections::BTreeMap;

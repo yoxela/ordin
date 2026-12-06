@@ -11,5 +11,23 @@ publish.workspace = true
 [package.metadata.ordin]
 layer = 2
 
+[dependencies]
+getrandom.workspace = true
+jiff.workspace = true
+ordin-archive = { path = "../ordin-archive" }
+ordin-core = { path = "../ordin-core" }
+ordin-tree = { path = "../ordin-tree" }
+ordin-tuf = { path = "../ordin-tuf" }
+ordin-version = { path = "../ordin-version" }
+rustix = { workspace = true, features = ["fs", "process"] }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+ordin-manifest = { path = "../ordin-manifest" }
+ordin-sign = { path = "../ordin-sign" }
+
 [lints]
 workspace = true

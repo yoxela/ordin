@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! The TUF metadata client and publisher.
+//! TUF metadata for Ordin's repositories (ORD-300), on the `tough` crate.
 //!
-//! This crate is a stub created by ORD-001. Its stories fill it in.
+//! `tough` is the only TUF implementation Ordin uses, and only this crate
+//! names it, so it can be replaced. Its HTTP client is left out: this
+//! crate never fetches anything over a network.
+//!
+//! The roles are those of `ordin-repo`'s `FORMAT.md`: `root` and `targets`
+//! signed offline, and `targets` delegating the index files
+//! (`*.index.json`) to the online role `index`, so a publish signs only
+//! `index`, `snapshot` and `timestamp`.
+//!
+//! The functions here are `async`, as `tough` is; the caller owns the
+//! runtime. They never write into a repository: `tough` writes into a
+//! work directory the caller gives, and the caller gets back each file's
+//! name and bytes, to write in the order the format requires.
+
+mod key;
+mod meta;
+
+pub use key::RoleKey;
+pub use meta::{
+    Current, Error, IndexTarget, InitKeys, Lifetimes, Location, OnlineKeys, Signed, init, load,
+    publish,
+};

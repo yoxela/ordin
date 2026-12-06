@@ -868,6 +868,64 @@ impl<R: Read + Seek> Reader<R> {
         table: &PackTable,
         chunk: &ChunkRef,
     ) -> Result<Vec<u8>, ReadError> {
+        self.chunk_and_frame(facet, table, chunk)
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// One chunk of `facet` as its pack stores it: its zstd frame, byte for
+    /// byte, after the checks [`chunk`](Self::chunk) makes, so a repository
+    /// can store the chunk without compressing it again.
+    ///
+    /// # Errors
+    ///
+    /// As for [`chunk`](Self::chunk).
+    pub fn frame(
+        &mut self,
+        facet: &Facet,
+        table: &PackTable,
+        chunk: &ChunkRef,
+    ) -> Result<Vec<u8>, ReadError> {
+        self.chunk_and_frame(facet, table, chunk)
+            .map(|(_, frame)| frame)
+    }
+
+    /// The exact bytes of one of the package's parts other than a chunk
+    /// pack, checked against both digests its descriptor records, so the
+    /// part can be copied unchanged. Each part is limited to the size its
+    /// own reader allows.
+    ///
+    /// # Errors
+    ///
+    /// The package has no such part or it is a chunk pack, it is larger
+    /// than its kind allows, it isn't what its descriptor records, or
+    /// reading failed.
+    pub fn part_bytes(&mut self, part: &Part) -> Result<Vec<u8>, ReadError> {
+        let max = match part {
+            Part::Manifest => ordin_manifest::MAX_SIZE as u64,
+            Part::Signature(_) => MAX_SIGNATURE_SIZE as u64,
+            Part::Bundle { .. } => MAX_BUNDLE_SIZE as u64,
+            Part::License(_) => MAX_LICENSE_TEXT,
+            Part::Tree(_) => ordin_tree::MAX_SIZE as u64,
+            Part::ChunkIndex => ordin_tree::chunk::MAX_SIZE as u64,
+            Part::PackTable(_) => MAX_PACK_TABLE_SIZE as u64,
+            _ => return Err(ReadError::new(part.clone(), ReadErrorKind::NoSuchPart)),
+        };
+        let id = self
+            .parts
+            .iter()
+            .find(|(p, _)| p == part)
+            .map(|(_, id)| *id);
+        let blob = self.blob(id.as_ref(), part)?;
+        read_blob(&mut self.input, blob, max, part)
+    }
+
+    /// One checked chunk, and its frame as the pack stores it.
+    fn chunk_and_frame(
+        &mut self,
+        facet: &Facet,
+        table: &PackTable,
+        chunk: &ChunkRef,
+    ) -> Result<(Vec<u8>, Vec<u8>), ReadError> {
         let part = Part::Chunk {
             facet: facet.clone(),
             digest: chunk.digest,
@@ -918,7 +976,7 @@ impl<R: Read + Seek> Reader<R> {
                 read,
             }));
         }
-        Ok(bytes)
+        Ok((bytes, frame))
     }
 
     /// Writes the content of the file `path` of `facet` to `out`, chunk by
