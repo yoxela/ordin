@@ -31,6 +31,8 @@ use rustix::mount::{
     fsopen,
 };
 
+use ordin_core::json::{self, Value};
+
 use crate::Error;
 use crate::gpt::{Layout, Partition};
 use crate::tools::{Tool, Tools};
@@ -229,16 +231,44 @@ pub(crate) fn is_loop_name(name: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// What `losetup --list` says a loop device is backed by: the backing
-/// file's inode, its device's major and minor numbers, and the offset
-/// and size limit. `None` if it isn't five numbers.
+/// The columns `losetup --list` gives for [`parse_listing`].
+pub(crate) const BACKING: &str = "BACK-INO,BACK-MAJ:MIN,OFFSET,SIZELIMIT";
+
+/// What `losetup --list --json` says one loop device is backed by, from
+/// the columns in [`BACKING`]: the backing file's inode, its device's
+/// major and minor numbers, and the offset and size limit. `None` if it
+/// isn't that.
+///
+/// JSON, because util-linux 2.39 (Ubuntu 24.04) has no separate
+/// `BACK-MAJ` and `BACK-MIN` columns, and pads `BACK-MAJ:MIN` with
+/// blanks (`"%8u:%-3u"`) even in its raw output, which escapes them;
+/// 2.41 doesn't pad it. In JSON both give the inode, offset and size
+/// limit as numbers and the device as a string, trimmed here.
 pub(crate) fn parse_listing(out: &str) -> Option<[u64; 5]> {
-    let mut found = [0; 5];
-    let mut words = out.split_ascii_whitespace();
-    for slot in &mut found {
-        *slot = words.next()?.parse().ok()?;
-    }
-    words.next().is_none().then_some(found)
+    let Value::Object(mut top) = json::parse(out).ok()? else {
+        return None;
+    };
+    let Some(Value::Array(devices)) = top.remove("loopdevices") else {
+        return None;
+    };
+    let [Value::Object(device)] = devices.as_slice() else {
+        return None;
+    };
+    let number = |key: &str| match device.get(key)? {
+        Value::Int(n) => u64::try_from(*n).ok(),
+        _ => None,
+    };
+    let Some(Value::Str(numbers)) = device.get("back-maj:min") else {
+        return None;
+    };
+    let (major, minor) = numbers.trim().split_once(':')?;
+    Some([
+        number("back-ino")?,
+        major.parse().ok()?,
+        minor.parse().ok()?,
+        number("offset")?,
+        number("sizelimit")?,
+    ])
 }
 
 /// A loop device attached to the image's root partition.
@@ -320,15 +350,14 @@ impl<'t> Loop<'t> {
     fn backing(&self) -> Result<[u64; 5], Error> {
         let out = self.tool.run(&[
             OsStr::new("--list"),
-            OsStr::new("--noheadings"),
-            OsStr::new("--raw"),
+            OsStr::new("--json"),
             OsStr::new("--output"),
-            OsStr::new("BACK-INO,BACK-MAJ,BACK-MIN,OFFSET,SIZELIMIT"),
+            OsStr::new(BACKING),
             OsStr::new(&self.dev),
         ])?;
         parse_listing(&out).ok_or_else(|| {
             Error::Mount(format!(
-                "losetup's listing of {} isn't five numbers: {:?}",
+                "losetup's listing of {} isn't an inode, a device and two numbers: {:?}",
                 self.dev,
                 out.trim()
             ))
@@ -451,4 +480,4 @@ pub(crate) fn sync(mounted: &Mounted) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -154,15 +154,56 @@ fn only_a_loop_device_is_one() {
     }
 }
 
+/// What `losetup --list --json` says about a device backed by inode
+/// `inode` of device `device` (`BACK-MAJ:MIN` as losetup formats it), at
+/// `offset` for `size`.
+pub(crate) fn listed(inode: u64, device: &str, offset: u64, size: u64) -> String {
+    format!(
+        "{{\n   \"loopdevices\": [\n      {{\n         \"back-ino\": {inode},\n         \"back-maj:min\": \"{device}\",\n         \"offset\": {offset},\n         \"sizelimit\": {size}\n      }}\n   ]\n}}\n"
+    )
+}
+
 #[test]
 fn a_loop_listing_is_five_numbers() {
+    // util-linux 2.41, and 2.39's padded device.
+    let expected = Some([12, 259, 3, 1_074_790_400, 3_219_128_320]);
     assert_eq!(
-        parse_listing("12 259 3 1074790400 3219128320\n"),
-        Some([12, 259, 3, 1_074_790_400, 3_219_128_320])
+        parse_listing(&listed(12, "259:3", 1_074_790_400, 3_219_128_320)),
+        expected
     );
-    assert_eq!(parse_listing("  1 2 3 4 5  "), Some([1, 2, 3, 4, 5]));
-    for bad in ["", "1 2 3 4", "1 2 3 4 5 6", "1 2 x 4 5", "-1 2 3 4 5"] {
-        assert_eq!(parse_listing(bad), None, "{bad}");
+    assert_eq!(
+        parse_listing(&listed(12, "     259:3  ", 1_074_790_400, 3_219_128_320)),
+        expected
+    );
+    let device = |fields: &str| format!(r#"{{"loopdevices":[{{{fields}}}]}}"#);
+    let good = r#""back-ino":1,"back-maj:min":"2:3","offset":4,"sizelimit":5"#;
+    assert_eq!(parse_listing(&device(good)), Some([1, 2, 3, 4, 5]));
+    for bad in [
+        String::new(),
+        "NAME?".to_owned(),
+        "[]".to_owned(),
+        "{}".to_owned(),
+        r#"{"loopdevices":{}}"#.to_owned(),
+        r#"{"loopdevices":[]}"#.to_owned(),
+        format!(r#"{{"loopdevices":[{{{good}}},{{{good}}}]}}"#),
+        r#"{"loopdevices":[[]]}"#.to_owned(),
+        device(&good.replace("back-ino", "inode")),
+        device(&good.replace("back-maj:min", "device")),
+        device(&good.replace("offset", "start")),
+        device(&good.replace("sizelimit", "size")),
+        device(&good.replace(r#""back-ino":1"#, r#""back-ino":"1""#)),
+        device(&good.replace(r#""back-ino":1"#, r#""back-ino":-1"#)),
+        device(&good.replace(r#""back-ino":1"#, r#""back-ino":null"#)),
+        device(&good.replace(r#""offset":4"#, r#""offset":-4"#)),
+        device(&good.replace(r#""sizelimit":5"#, r#""sizelimit":-5"#)),
+        device(&good.replace(r#""2:3""#, "2")),
+        device(&good.replace("2:3", "2")),
+        device(&good.replace("2:3", "2::3")),
+        device(&good.replace("2:3", "x:3")),
+        device(&good.replace("2:3", "2:x")),
+        device(&good.replace("2:3", "2 :3")),
+    ] {
+        assert_eq!(parse_listing(&bad), None, "{bad}");
     }
 }
 
@@ -287,14 +328,17 @@ fn preparing_sizes_formats_then_partitions() {
 
 /// What `losetup --list` would say about `created`'s `partition`.
 fn listing(created: &Created, partition: &Partition) -> String {
-    format!(
-        "{} {} {} {} {}",
+    listed(
         created.id.1,
-        sys::major(created.id.0),
-        sys::minor(created.id.0),
+        &device(created),
         partition.offset(),
-        partition.size()
+        partition.size(),
     )
+}
+
+/// `created`'s device, as losetup lists it.
+fn device(created: &Created) -> String {
+    format!("{}:{}", sys::major(created.id.0), sys::minor(created.id.0))
 }
 
 /// A fake `losetup` that attaches `/dev/loop7` and lists `list`.
@@ -318,7 +362,8 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
     let path = created.path().display().to_string();
     let attach_line =
         format!("losetup --find --show --offset 68157440 --sizelimit 268435456 {path}");
-    let list_line = "losetup --list --noheadings --raw --output BACK-INO,BACK-MAJ,BACK-MIN,OFFSET,SIZELIMIT /dev/loop7";
+    let list_line =
+        "losetup --list --json --output BACK-INO,BACK-MAJ:MIN,OFFSET,SIZELIMIT /dev/loop7";
 
     losetup(&fakes, "/dev/loop7", &listing(&created, root));
     let attached = Loop::attach(&tools.losetup, &created, root).unwrap();
@@ -336,7 +381,8 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
     // Backed by anything else: detached again, and refused.
     for (i, list) in [
         listing(&created, &layout.esp),
-        format!("1 {}", listing(&created, root).split_once(' ').unwrap().1),
+        listed(1, &device(&created), root.offset(), root.size()),
+        listed(created.id.1, "1:1", root.offset(), root.size()),
     ]
     .iter()
     .enumerate()
@@ -365,7 +411,7 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
     let e = Loop::attach(&fakes.tools().losetup, &created, root).unwrap_err();
     assert_eq!(
         e.to_string(),
-        "losetup's listing of /dev/loop7 isn't five numbers: \"NAME?\""
+        "losetup's listing of /dev/loop7 isn't an inode, a device and two numbers: \"NAME?\""
     );
     assert_eq!(fakes.log().len(), 3);
     // Something that isn't a loop device: nothing to detach.
@@ -605,4 +651,22 @@ fn only_the_loop_device_s_file_system_is_installed_into() {
         e.to_string(),
         "the file system mounted from /dev/loop7 is on another device"
     );
+}
+
+/// With the real `losetup`: it knows every column asked of it, which it
+/// checks before it lists anything, with or without root.
+#[test]
+fn the_real_losetup_lists_the_backing_columns() {
+    let Some(tools) = real_tools() else {
+        return;
+    };
+    tools
+        .losetup
+        .run(&["--list", "--json", "--output", BACKING])
+        .unwrap();
+    let e = tools
+        .losetup
+        .run(&["--list", "--json", "--output", "NO-SUCH-COLUMN"])
+        .unwrap_err();
+    assert!(e.to_string().contains("NO-SUCH-COLUMN"), "{e}");
 }

@@ -202,13 +202,15 @@ fn a_failure_after_attaching_detaches_and_says_why() {
     let meta = created.file.metadata().unwrap();
     let backing = {
         use std::os::unix::fs::MetadataExt;
-        format!(
-            "{} {} {} {} {}",
+        crate::disk::tests::listed(
             meta.ino(),
-            rustix::fs::major(meta.dev()),
-            rustix::fs::minor(meta.dev()),
+            &format!(
+                "{}:{}",
+                rustix::fs::major(meta.dev()),
+                rustix::fs::minor(meta.dev())
+            ),
             layout.root.offset(),
-            layout.root.size()
+            layout.root.size(),
         )
     };
     let never = |_| -> Result<Installed, ordin_install::Error> { panic!("installed") };
