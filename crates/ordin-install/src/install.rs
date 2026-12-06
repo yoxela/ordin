@@ -186,20 +186,22 @@ fn absent(dir: &OwnedFd, name: &str, shown: &str, why: &str) -> Result<(), Error
     }
 }
 
-/// The root, opened and checked: no store, nothing left by an interrupted
-/// install, and no `/etc` or an empty one.
-fn open_root(root: &Path, shown: &str) -> Result<OwnedFd, Error> {
-    let fd = sys::open(root, ROOT_OPEN, Mode::empty())
-        .map_err(|e| Error::Root(format!("opening {shown}: {e}")))?;
-    check_dir(&fd, shown)?;
-    if let Some(etc) = open_checked(&fd, "etc", &format!("{shown}/etc"))?
+/// Checks the root: a directory nobody else may change, with no store,
+/// nothing left by an interrupted install, and no `/etc` or an empty one.
+fn check_root(fd: &OwnedFd, shown: &str) -> Result<(), Error> {
+    let stat = sys::fstat(fd).map_err(|e| Error::Root(format!("checking {shown}: {e}")))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Err(Error::Root(format!("{shown} isn't a directory")));
+    }
+    check_dir(fd, shown)?;
+    if let Some(etc) = open_checked(fd, "etc", &format!("{shown}/etc"))?
         && !is_empty(&etc, &format!("{shown}/etc"))?
     {
         return Err(Error::Root(format!(
             "{shown}/etc isn't empty: a first generation's /etc never replaces one"
         )));
     }
-    let var = open_checked(&fd, "var", &format!("{shown}/var"))?;
+    let var = open_checked(fd, "var", &format!("{shown}/var"))?;
     let lib = match &var {
         Some(var) => open_checked(var, "lib", &format!("{shown}/var/lib"))?,
         None => None,
@@ -213,7 +215,7 @@ fn open_root(root: &Path, shown: &str) -> Result<OwnedFd, Error> {
             ": an earlier install was interrupted, so remove it first",
         )?;
     }
-    Ok(fd)
+    Ok(())
 }
 
 /// Removes `name` in `dir` and everything below it, down to `depth`
@@ -320,7 +322,28 @@ pub fn install(
     options: Options,
 ) -> Result<Installed, Error> {
     let shown = root.display().to_string();
-    let root = open_root(root, &shown)?;
+    let fd = sys::open(root, ROOT_OPEN, Mode::empty())
+        .map_err(|e| Error::Root(format!("opening {shown}: {e}")))?;
+    install_at(fd, &shown, source, request, trust, options)
+}
+
+/// [`install`] into the root `root`, already opened, which errors and
+/// results call `shown`: a directory opened read-only, such as a file
+/// system mounted with `fsmount` that has no path (ORD-231).
+///
+/// # Errors
+///
+/// As [`install`]'s, and if `root` isn't a directory.
+pub fn install_at(
+    root: OwnedFd,
+    shown: &str,
+    source: &LocalDir,
+    request: &Request,
+    trust: &Trust<'_>,
+    options: Options,
+) -> Result<Installed, Error> {
+    check_root(&root, shown)?;
+    let shown = shown.to_owned();
     let lock = solve(&source.candidates(0), request)?;
     let (var, made_var) = make_checked(&root, "var", &format!("{shown}/var"))?;
     let (lib, made_lib) = make_checked(&var, "lib", &format!("{shown}/var/lib")).map_err(|e| {

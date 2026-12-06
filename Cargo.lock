@@ -1420,6 +1420,7 @@ dependencies = [
  "ordin-compose",
  "ordin-core",
  "ordin-depexpr",
+ "ordin-image",
  "ordin-install",
  "ordin-keyless",
  "ordin-manifest",
@@ -1530,6 +1531,20 @@ version = "0.1.1"
 [[package]]
 name = "ordin-hostfile"
 version = "0.1.1"
+
+[[package]]
+name = "ordin-image"
+version = "0.1.1"
+dependencies = [
+ "crc32fast",
+ "getrandom 0.4.3",
+ "ordin-core",
+ "ordin-install",
+ "ordin-solve",
+ "rustix",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "ordin-import"

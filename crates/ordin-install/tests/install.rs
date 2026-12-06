@@ -23,7 +23,7 @@ mod install {
     use ordin_core::{Account, Arch, Digest, Facet, Mode};
     use ordin_depexpr::Expr;
     use ordin_install::{
-        Error, Installed, LocalDir, Options, Owners, STORE, Trust, Verity, install,
+        Error, Installed, LocalDir, Options, Owners, STORE, Trust, Verity, install, install_at,
     };
     use ordin_manifest::Manifest;
     use ordin_sign::{PublicKey, SecretKey, TrustedRoot};
@@ -464,6 +464,48 @@ mod install {
         // With all that put right, it installs.
         let installed = f.run(&root, &["web"], &keys, PLAIN).unwrap();
         check_installed(&root, &installed);
+    }
+
+    #[test]
+    fn a_root_already_opened_is_installed_into() {
+        let f = Fixture::new();
+        let base = tempfile::tempdir().unwrap();
+        let root = root_in(base.path());
+        let keys = f.trusted();
+        let trust = Trust::Signers {
+            keys: &keys,
+            pins: &[],
+            root: &f.trusted_root,
+        };
+        let source = LocalDir::open(&f.packages, &trust).unwrap();
+        let request = Request::new(Arch::X86_64, vec!["web".parse().unwrap()]);
+        let open = |path: &Path| {
+            rustix::fs::open(
+                path,
+                rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .unwrap()
+        };
+        // Not a directory: refused, and named as the caller named it.
+        let file = base.path().join("file");
+        fs::write(&file, "").unwrap();
+        let e = install_at(open(&file), "the image", &source, &request, &trust, PLAIN).unwrap_err();
+        assert!(matches!(e, Error::Root(_)), "{e}");
+        assert_eq!(e.to_string(), "the image isn't a directory");
+        // Its checks are install's, and its errors use the name given.
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        let e = install_at(open(&root), "the image", &source, &request, &trust, PLAIN).unwrap_err();
+        assert!(e.to_string().starts_with("the image can be written"), "{e}");
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let installed =
+            install_at(open(&root), "the image", &source, &request, &trust, PLAIN).unwrap();
+        check_installed(&root, &installed);
+        let e = install_at(open(&root), "the image", &source, &request, &trust, PLAIN).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the image/etc isn't empty: a first generation's /etc never replaces one"
+        );
     }
 
     fn env_dir(dir: &str, required: &str) -> Option<PathBuf> {

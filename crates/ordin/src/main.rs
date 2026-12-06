@@ -7,12 +7,14 @@
 //! couldn't (the error says why), and 2 when the command line itself is
 //! wrong. `ordin verify` adds 3 for a corrupt package, 4 for an intact one
 //! that isn't signed, and 5 for one signed by no trusted key. `ordin
-//! resolve` and `ordin install` add 6 for a request that can't be met.
+//! resolve`, `ordin install` and `ordin image` add 6 for a request that
+//! can't be met.
 //! `ordin owns` adds 7 when a path it is given is from no package.
 
 mod cli;
 mod files;
 mod gc;
+mod image;
 mod install;
 mod keys;
 mod lint;
@@ -176,15 +178,18 @@ fn main() -> ExitCode {
                 } else {
                     output::print(&output::install_text(&done), &[]);
                 }
-                match &done.outcome {
-                    install::Outcome::Installed { .. } => ExitCode::SUCCESS,
-                    install::Outcome::Unsolvable(why) => {
-                        if !args.json {
-                            output::print_unsolvable(why);
-                        }
-                        ExitCode::from(resolve::UNSOLVABLE)
-                    }
+                installed(&done.outcome, args.json)
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Image(args) => match image::run(&args) {
+            Ok(done) => {
+                if args.json {
+                    output::print(&output::image::image_json(&done), &[]);
+                } else {
+                    output::print(&output::image::image_text(&done), &[]);
                 }
+                installed(&done.install.outcome, args.json)
             }
             Err(e) => fail(&e, args.json),
         },
@@ -251,6 +256,21 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+/// The exit code of an install, `ordin install`'s or `ordin image`'s:
+/// 6, with the solver's explanation unless the result is JSON, if the
+/// request can't be met.
+fn installed(outcome: &install::Outcome, json: bool) -> ExitCode {
+    match outcome {
+        install::Outcome::Installed { .. } => ExitCode::SUCCESS,
+        install::Outcome::Unsolvable(why) => {
+            if !json {
+                output::print_unsolvable(why);
+            }
+            ExitCode::from(resolve::UNSOLVABLE)
+        }
     }
 }
 

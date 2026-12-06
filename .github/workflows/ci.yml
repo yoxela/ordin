@@ -119,7 +119,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,11 +155,12 @@ jobs:
       # erofs for the image, overlayfs with verity=require over the store.
       # Mounting needs root, so only the test binary, built as the runner's
       # user, runs with sudo.
-      - name: Install erofs-utils and load erofs
+      # dosfstools for the EFI system partition of a disk image (ORD-231).
+      - name: Install erofs-utils and dosfstools, and load erofs
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends erofs-utils
+          sudo apt-get install -y -q --no-install-recommends erofs-utils dosfstools
           sudo modprobe erofs || {
             sudo apt-get install -y -q --no-install-recommends "linux-modules-extra-$(uname -r)"
             sudo modprobe erofs
@@ -184,6 +185,21 @@ jobs:
             | jq -r 'select(.executable != null and .target.name == "install") | .executable')
           sudo env ORDIN_TEST_ROOT_DIR="$ORDIN_TEST_VERITY_DIR" ORDIN_TEST_ROOT_REQUIRED=1 "$bin" \
             --exact install::as_root_etc_gets_its_owners --nocapture
+      # ORD-231: the image tests with the real mkfs.fat, mke2fs and losetup,
+      # as the runner's user; then an image made as root, its root partition
+      # and /usr mounted, and verified until an object is altered.
+      - name: Test making images with the real programs
+        env:
+          ORDIN_TEST_IMAGE_TOOLS_REQUIRED: "1"
+        run: cargo test --locked -p ordin-image
+      - name: Make a disk image as root
+        run: |
+          set -euo pipefail
+          bin=$(cargo test --locked -p ordin --test image --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "image") | .executable')
+          mkdir -p "$RUNNER_TEMP/image"
+          sudo env ORDIN_TEST_IMAGE_DIR="$RUNNER_TEMP/image" ORDIN_TEST_IMAGE_REQUIRED=1 "$bin" \
+            --exact image::as_root_an_image_mounts_and_verifies_until_an_object_is_altered --nocapture
 
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with

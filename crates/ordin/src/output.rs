@@ -14,6 +14,7 @@
 //! as `\u{…}`. JSON escapes control characters itself, and a program
 //! reading it gets the exact text.
 
+pub mod image;
 pub mod query;
 pub mod show;
 
@@ -529,8 +530,13 @@ pub fn install_text(r: &Install) -> String {
 /// `ordin install`'s result as JSON: the generation and its lock, or why
 /// the request can't be met, and what was skipped.
 pub fn install_json(r: &Install) -> String {
+    json::canonical(&install_value(r))
+}
+
+/// [`install_json`]'s value, which `ordin image` holds too.
+pub(crate) fn install_value(r: &Install) -> Value {
     let skipped = ("skipped", skipped_json(&r.skipped));
-    let value = match &r.outcome {
+    match &r.outcome {
         InstallOutcome::Installed { installed, lock } => {
             let i = installed.as_ref();
             let packages = i
@@ -574,8 +580,7 @@ pub fn install_json(r: &Install) -> String {
             ])
         }
         InstallOutcome::Unsolvable(why) => object([skipped, ("unsolvable", text(why))]),
-    };
-    json::canonical(&value)
+    }
 }
 
 /// Why a request can't be met, on standard error, a line at a time.

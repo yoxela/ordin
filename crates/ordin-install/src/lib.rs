@@ -27,7 +27,8 @@
 //! ([`LocalDir`]), which offers the solver only the packages an import
 //! would take.
 //!
-//! [`install()`] installs a root's first generation from one (ORD-230).
+//! [`install()`] installs a root's first generation from one (ORD-230), and
+//! [`install_at`] into a root already opened (ORD-231).
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek};
@@ -41,7 +42,7 @@ use ordin_tree::{FileDigests, Kind};
 pub mod install;
 pub mod source;
 
-pub use install::{Installed, Options, STORE, install};
+pub use install::{Installed, Options, STORE, install, install_at};
 pub use ordin_compose::Owners;
 pub use ordin_store::Verity;
 pub use source::{Found, LocalDir, MAX_FILES, Skipped};

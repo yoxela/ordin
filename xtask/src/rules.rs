@@ -35,6 +35,7 @@ pub const ORDIND_DENYLIST: &[&str] = &[
     "ordin-pack",
     "ordin-import",
     "ordin-install",
+    "ordin-image",
 ];
 
 /// The license a workspace crate must carry.

@@ -53,6 +53,19 @@ fn owners(root: bool) -> Owners {
     if root { Owners::Set } else { Owners::Leave }
 }
 
+/// An install done, with its lock in canonical JSON.
+///
+/// # Errors
+///
+/// The lock breaks a rule of its format.
+pub fn done(installed: Installed) -> Result<Outcome> {
+    let bytes = installed.lock.to_canonical_bytes()?;
+    Ok(Outcome::Installed {
+        lock: json::parse(std::str::from_utf8(&bytes)?)?,
+        installed: Box::new(installed),
+    })
+}
+
 /// Runs `ordin install`.
 ///
 /// # Errors
@@ -72,13 +85,7 @@ pub fn run(args: &InstallArgs) -> Result<Install> {
         owners: owners(rustix::process::geteuid().is_root()),
     };
     let outcome = match install(&args.root, &dir, &request, &trust, options) {
-        Ok(installed) => {
-            let bytes = installed.lock.to_canonical_bytes()?;
-            Outcome::Installed {
-                lock: json::parse(std::str::from_utf8(&bytes)?)?,
-                installed: Box::new(installed),
-            }
-        }
+        Ok(installed) => done(installed)?,
         Err(InstallError::Solve(SolveError::Unsolvable(why))) => Outcome::Unsolvable(why),
         Err(e) => return Err(e.into()),
     };
