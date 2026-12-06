@@ -44,7 +44,14 @@ mod image {
         serde_json::from_str(&stdout(o)).unwrap()
     }
 
-    const README: &str = "a package for tests, long enough to be kept as an object\n";
+    const README: &str =
+        "a package for tests, long enough to be kept as a file object, not inline in the image\n";
+
+    // Composing keeps a file of at most `ordin_composefs::MAX_INLINE`
+    // (64) bytes inline in the `/usr` image, where altering its object
+    // can't change what `/usr` reads. The shortest README ("app, ...")
+    // must be longer.
+    const _: () = assert!("app, ".len() + README.len() > 64);
 
     /// Packs and signs `pkgs/NAME.ordin`, requiring `requires`, with
     /// alice's key.
@@ -460,12 +467,21 @@ mod image {
         fs::write(&all[0], &bytes).unwrap();
         let o = ordin(d, &["verify", "--root", mnt_s]);
         assert_eq!(o.status.code(), Some(3), "{}", stdout(&o));
+        // The kernel refuses the altered one (EIO), which no longer has
+        // fs-verity, and the other reads as it was.
         let usr = mount_usr(&mut undo, &mnt, d);
-        let read: Vec<bool> = ["app", "lib"]
+        let read: Vec<Result<String, Option<i32>>> = ["app", "lib"]
             .iter()
-            .map(|name| fs::read(usr.join("share").join(name).join("README")).is_ok())
+            .map(|name| {
+                fs::read_to_string(usr.join("share").join(name).join("README"))
+                    .map_err(|e| e.raw_os_error())
+            })
             .collect();
-        assert_eq!(read.iter().filter(|r| **r).count(), 1, "{read:?}");
+        let good = |name: &str| Ok(format!("{name}, {README}"));
+        assert!(
+            read == [Err(Some(5)), good("lib")] || read == [good("app"), Err(Some(5))],
+            "{read:?}"
+        );
         drop(undo);
     }
 }
