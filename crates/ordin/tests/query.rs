@@ -50,7 +50,7 @@ mod query {
         fs::create_dir_all(root.join("usr/share").join(name)).unwrap();
         fs::write(
             root.join("usr/share").join(name).join("README"),
-            format!("{name}, a package for tests, long enough to be kept as an object\n"),
+            format!("{name}, a package for tests, long enough to be kept as a file object, not inline in the image\n"),
         )
         .unwrap();
         let recipe = dir.join(format!("{name}.toml"));
