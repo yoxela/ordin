@@ -37,8 +37,10 @@ use ordin_store::Store;
 use ordin_tree::{FileDigests, Kind, Tree, TreePath, Xattrs};
 
 mod etc;
+mod query;
 
 pub use etc::{EtcEntry, EtcKind, EtcPlan, Owners, STAGING, initial_etc, write_etc, write_etc_at};
+pub use query::{owners, read_lock};
 
 /// The mount point the image is composed for.
 const USR: &str = "/usr";
@@ -85,6 +87,14 @@ pub enum Error {
         package: PackageName,
         /// The facet.
         facet: Facet,
+    },
+    /// A lock in the store isn't one.
+    #[error("the lock {digest}: {why}")]
+    Lock {
+        /// Its identity.
+        digest: Digest,
+        /// What is wrong.
+        why: String,
     },
     /// A tree in the store isn't one.
     #[error("the {facet} tree of {package} ({digest}): {why}")]
@@ -171,13 +181,41 @@ struct Merged {
 
 /// A package's manifest, and the trees of the facets the lock selects.
 fn read_package(store: &Store, package: &Package) -> Result<(Manifest, Vec<Tree>), Error> {
-    let name = &package.name;
+    let manifest = read_manifest(store, package)?;
+    let trees = read_trees(store, package, &manifest)?;
+    Ok((manifest, trees))
+}
+
+/// A locked package's manifest, read from the store and checked against
+/// its identity.
+///
+/// # Errors
+///
+/// Returns an error if the store doesn't have it, or it isn't a manifest.
+pub fn read_manifest(store: &Store, package: &Package) -> Result<Manifest, Error> {
     let bytes = store.read_meta(&package.manifest, ordin_manifest::MAX_SIZE as u64)?;
     let (manifest, _) = Manifest::from_signed_bytes(&bytes).map_err(|e| Error::Manifest {
-        package: name.clone(),
+        package: package.name.clone(),
         digest: package.manifest,
         why: e.to_string(),
     })?;
+    Ok(manifest)
+}
+
+/// The trees of the facets the lock selects for a package whose manifest
+/// is `manifest`, in the lock's order of facets, each read from the store
+/// and checked against the digest the manifest records.
+///
+/// # Errors
+///
+/// Returns an error if the manifest has no such facet, or a tree isn't in
+/// the store or isn't one.
+pub fn read_trees(
+    store: &Store,
+    package: &Package,
+    manifest: &Manifest,
+) -> Result<Vec<Tree>, Error> {
+    let name = &package.name;
     let mut trees = Vec::with_capacity(package.facets.len());
     for facet in &package.facets {
         let entry = manifest.facets.get(facet).ok_or_else(|| Error::NoFacet {
@@ -193,7 +231,7 @@ fn read_package(store: &Store, package: &Package) -> Result<(Manifest, Vec<Tree>
         })?;
         trees.push(tree);
     }
-    Ok((manifest, trees))
+    Ok(trees)
 }
 
 /// The trees of the facets `lock` selects, merged by path.

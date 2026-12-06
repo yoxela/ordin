@@ -21,7 +21,10 @@
 //! Each missing or corrupt object is reported with the generations whose
 //! records lead to it. It holds the store's lock shared, so no collection
 //! runs meanwhile; an import running meanwhile may show its newest objects
-//! as orphans until its manifest is written.
+//! as orphans until its manifest is written. A caller who can't open the
+//! lock for writing (a read-only `/var`, or someone else's store) checks
+//! without it, and the result says so: holding it would let anyone who can
+//! read the store keep a collection waiting.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -129,6 +132,11 @@ pub struct Verification {
     pub files: usize,
     /// Every problem, in the order found.
     pub findings: Vec<Finding>,
+    /// Whether the store's lock was held throughout. It isn't when the
+    /// lock can't be opened for writing (a read-only file system, or
+    /// someone else's store); then a collection running meanwhile could
+    /// make objects it removed show as missing.
+    pub locked: bool,
 }
 
 impl Verification {
@@ -194,8 +202,9 @@ impl Store {
     /// Returns an error if the store can't be read at all; damage it finds
     /// is in the result.
     pub fn verify(&self) -> Result<Verification, Error> {
-        let _shared = self.lock_shared()?;
+        let shared = self.lock_shared_if_writable()?;
         let mut w = Walk::default();
+        w.out.locked = shared.is_some();
         let none = BTreeSet::new();
 
         // Generations, and what an interrupted write left there.

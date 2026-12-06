@@ -1417,6 +1417,7 @@ dependencies = [
  "clap",
  "insta",
  "ordin-archive",
+ "ordin-compose",
  "ordin-core",
  "ordin-depexpr",
  "ordin-install",

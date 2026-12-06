@@ -8,6 +8,7 @@
 //! terminal. JSON is for programs: the manifest exactly as signed, with
 //! what the file adds beside it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Write as _};
 use std::path::Path;
 
@@ -19,17 +20,36 @@ use ordin_manifest::{
 use ordin_sign::{Bundle, Signature};
 use ordin_tree::{Capabilities, Entry, Kind, Tree, Xattrs};
 
+/// Where a package shown was read from.
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// A package file.
+    File {
+        /// The file.
+        path: &'a Path,
+        /// Its OCI image manifest's digest.
+        image: Digest,
+    },
+    /// A system's store, where a generation installs it.
+    Installed {
+        /// The system's root.
+        root: &'a Path,
+        /// The generation.
+        generation: u64,
+        /// The facets it installs.
+        facets: &'a BTreeSet<Facet>,
+    },
+}
+
 /// What is shown about a package besides its manifest.
 #[derive(Clone, Copy, Debug)]
 pub struct Package<'a> {
-    /// The file it was read from.
-    pub file: &'a Path,
+    /// Where it was read from.
+    pub source: Source<'a>,
     /// Its manifest.
     pub manifest: &'a Manifest,
     /// Its identity: the BLAKE3 digest of the manifest.
     pub package: Digest,
-    /// The OCI image manifest's digest.
-    pub image: Digest,
     /// Its signatures, each checked to verify, by key.
     pub signatures: &'a [Signature],
     /// Its keyless signatures, each a bundle that signs this package, by
@@ -265,7 +285,24 @@ fn header(out: &mut Text, p: &Package<'_>, files: Option<&[(Facet, usize)]>) {
         out.line(&line);
     }
     out.line(&format!("package: {}", p.package));
-    out.line(&format!("image: {}", p.image));
+    let unchecked = match p.source {
+        Source::File { image, .. } => {
+            out.line(&format!("image: {image}"));
+            "not yet verified; ordin verify checks it"
+        }
+        Source::Installed {
+            root,
+            generation,
+            facets,
+        } => {
+            out.line(&format!(
+                "installed: in generation {generation} of {}, facets {}",
+                t(root.display()),
+                joined(facets)
+            ));
+            "not verified here"
+        }
+    };
     if p.signatures.is_empty() && p.bundles.is_empty() {
         out.line("signature: not signed");
     }
@@ -274,7 +311,7 @@ fn header(out: &mut Text, p: &Package<'_>, files: Option<&[(Facet, usize)]>) {
     }
     for bundle in p.bundles {
         out.line(&format!(
-            "signed by sigstore identity {} (issuer {}), not yet verified; ordin verify checks it",
+            "signed by sigstore identity {} (issuer {}), {unchecked}",
             t(bundle.identity()),
             t(bundle.issuer())
         ));
@@ -714,23 +751,33 @@ fn string(s: impl Display) -> String {
 /// text a tree's canonical entries array, so the whole is canonical.
 #[must_use]
 pub fn json(p: &Package<'_>, manifest: &str, files: Option<&[(Facet, String)]>) -> String {
-    let mut out = format!("{{\"file\":{}", string(p.file.display()));
-    if let Some(files) = files {
-        out.push_str(",\"files\":{");
-        for (i, (facet, entries)) in files.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "{}:{entries}", string(facet));
+    // Members by name, so they come out in canonical order.
+    let mut members: BTreeMap<&str, String> = BTreeMap::new();
+    match p.source {
+        Source::File { path, image } => {
+            members.insert("file", string(path.display()));
+            members.insert("image", string(image));
         }
-        out.push('}');
+        Source::Installed {
+            root,
+            generation,
+            facets,
+        } => {
+            members.insert("root", string(root.display()));
+            members.insert("generation", generation.to_string());
+            let facets: Vec<String> = facets.iter().map(string).collect();
+            members.insert("installed", format!("[{}]", facets.join(",")));
+        }
     }
-    let _ = write!(
-        out,
-        ",\"image\":{},\"manifest\":{manifest},\"package\":{},\"signatures\":[",
-        string(p.image),
-        string(p.package)
-    );
+    if let Some(files) = files {
+        let listed: Vec<String> = files
+            .iter()
+            .map(|(facet, entries)| format!("{}:{entries}", string(facet)))
+            .collect();
+        members.insert("files", format!("{{{}}}", listed.join(",")));
+    }
+    members.insert("manifest", manifest.to_owned());
+    members.insert("package", string(p.package));
     let keys = p
         .signatures
         .iter()
@@ -742,9 +789,15 @@ pub fn json(p: &Package<'_>, manifest: &str, files: Option<&[(Facet, String)]>) 
             string(b.issuer())
         )
     });
-    out.push_str(&keys.chain(keyless).collect::<Vec<_>>().join(","));
-    out.push_str("]}");
-    out
+    members.insert(
+        "signatures",
+        format!("[{}]", keys.chain(keyless).collect::<Vec<_>>().join(",")),
+    );
+    let all: Vec<String> = members
+        .iter()
+        .map(|(name, value)| format!("{}:{value}", string(name)))
+        .collect();
+    format!("{{{}}}", all.join(","))
 }
 
 #[cfg(test)]
@@ -764,10 +817,12 @@ mod tests {
 
     fn package(m: &Manifest) -> Package<'_> {
         Package {
-            file: Path::new("nginx.ordin"),
+            source: Source::File {
+                path: Path::new("nginx.ordin"),
+                image: Digest::new(Algorithm::Sha256, [2; 32]),
+            },
             manifest: m,
             package: digest(1),
-            image: Digest::new(Algorithm::Sha256, [2; 32]),
             signatures: &[],
             bundles: &[],
         }
@@ -1064,11 +1119,63 @@ mod tests {
             listed["files"],
             json::parse(r#"{"doc":[],"runtime":[{"path":"/usr","type":"dir"}]}"#).unwrap()
         );
+        let path = PathBuf::from("a \"b\"");
         let named = Package {
-            file: &PathBuf::from("a \"b\""),
+            source: Source::File {
+                path: &path,
+                image: Digest::new(Algorithm::Sha256, [2; 32]),
+            },
             ..p
         };
         assert!(json(&named, &signed, None).starts_with(r#"{"file":"a \"b\"","#));
+    }
+
+    #[test]
+    fn an_installed_package_is_shown_with_its_generation_and_facets() {
+        let m = everything();
+        let facets: BTreeSet<Facet> = ["doc", "runtime"]
+            .iter()
+            .map(|f| f.parse().unwrap())
+            .collect();
+        let p = Package {
+            source: Source::Installed {
+                root: Path::new("/mnt"),
+                generation: 3,
+                facets: &facets,
+            },
+            ..package(&m)
+        };
+        let shown = text(&p, None);
+        assert!(
+            shown.contains("\ninstalled: in generation 3 of /mnt, facets doc, runtime\n"),
+            "{shown}"
+        );
+        assert!(!shown.contains("\nimage: "), "{shown}");
+        let signed = String::from_utf8(m.to_canonical_bytes().unwrap()).unwrap();
+        let out = json(&p, &signed, Some(&[]));
+        let Value::Object(members) = json::parse(&out).unwrap() else {
+            panic!("an object");
+        };
+        assert_eq!(json::canonical(&Value::Object(members.clone())), out);
+        assert_eq!(
+            members.keys().collect::<Vec<_>>(),
+            [
+                "files",
+                "generation",
+                "installed",
+                "manifest",
+                "package",
+                "root",
+                "signatures"
+            ]
+        );
+        assert_eq!(members["generation"], Value::Int(3));
+        assert_eq!(members["root"], Value::Str("/mnt".into()));
+        assert_eq!(
+            members["installed"],
+            json::parse(r#"["doc","runtime"]"#).unwrap()
+        );
+        assert_eq!(members["files"], json::parse("{}").unwrap());
     }
 
     #[test]

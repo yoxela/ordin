@@ -182,17 +182,41 @@ fn remove(dir: &OwnedFd, name: &str, flags: AtFlags, label: &str) -> Result<(), 
 }
 
 impl Store {
-    fn lock(&self, operation: FlockOperation) -> Result<Locked, Error> {
-        let fd = sys::openat2(
+    /// Opens the lock file for writing, so that only who may change the
+    /// store can hold its lock and keep a collection waiting.
+    fn open_lock(&self) -> Result<OwnedFd, Errno> {
+        sys::openat2(
             &self.root,
             crate::LOCK,
             OFlags::RDWR.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW),
             Mode::empty(),
             RESOLVE,
         )
-        .map_err(|e| Error::io("opening the store's lock", e))?;
+    }
+
+    fn lock(&self, operation: FlockOperation) -> Result<Locked, Error> {
+        let fd = self
+            .open_lock()
+            .map_err(|e| Error::io("opening the store's lock", e))?;
         sys::flock(&fd, operation).map_err(|e| Error::io("taking the store's lock", e))?;
         Ok(Locked { _fd: fd })
+    }
+
+    /// Takes the store's lock shared, as [`lock_shared`](Self::lock_shared)
+    /// does, if this process may write the store; `None` if it can't
+    /// open the lock for writing: the store is on a read-only file
+    /// system, or belongs to someone else. For checking a store without
+    /// changing it.
+    pub(crate) fn lock_shared_if_writable(&self) -> Result<Option<Locked>, Error> {
+        match self.open_lock() {
+            Ok(fd) => {
+                sys::flock(&fd, FlockOperation::LockShared)
+                    .map_err(|e| Error::io("taking the store's lock", e))?;
+                Ok(Some(Locked { _fd: fd }))
+            }
+            Err(Errno::ROFS | Errno::ACCESS | Errno::PERM) => Ok(None),
+            Err(e) => Err(Error::io("opening the store's lock", e)),
+        }
     }
 
     /// Takes the store's lock shared, waiting while it is held exclusive:

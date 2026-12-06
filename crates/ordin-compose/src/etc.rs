@@ -42,7 +42,7 @@ use ordin_core::PackageName;
 use ordin_manifest::{Config, Merge};
 use ordin_plan::Lock;
 use ordin_store::Store;
-use ordin_tree::{FileDigests, Kind};
+use ordin_tree::{FileDigests, Kind, Tree};
 use rustix::fs::{self as sys, AtFlags, Gid, Mode, OFlags, ResolveFlags, Uid, XattrFlags};
 use rustix::io::Errno;
 
@@ -148,7 +148,7 @@ impl EtcPlan {
 }
 
 /// Whether `path` is `dir` or below it.
-fn within(dir: &str, path: &str) -> bool {
+pub(crate) fn within(dir: &str, path: &str) -> bool {
     path.strip_prefix(dir)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -235,15 +235,22 @@ fn entry(
     })
 }
 
-/// Adds the config entry `config` of `package`, whose installed trees
-/// are `own`, to `plan`.
-fn plan_config(
-    plan: &mut EtcPlan,
-    accounts: &Accounts,
+/// The paths of `trees`, and what each is.
+pub(crate) fn own(trees: &[Tree]) -> BTreeMap<&str, &Kind> {
+    trees
+        .iter()
+        .flat_map(|t| t.entries())
+        .map(|e| (e.path.as_str(), &e.kind))
+        .collect()
+}
+
+/// The config entry `config` of `package`, whose installed trees are
+/// `own`, checked: its default and its target relative to `/etc`.
+fn checked<'c>(
     package: &PackageName,
     own: &BTreeMap<&str, &Kind>,
-    config: &Config,
-) -> Result<(), Error> {
+    config: &'c Config,
+) -> Result<(&'c str, &'c str), Error> {
     let default = config.default.as_str();
     let prefix = format!("{DEFAULTS}/{package}");
     if !within(&prefix, default) {
@@ -273,6 +280,43 @@ fn plan_config(
             return Err(bad(package, default, "a drop-in default is a directory"));
         }
     }
+    Ok((default, relative))
+}
+
+/// Whether the config entry `config` of `package`, whose installed trees
+/// are `own`, puts `path` (absolute) in a first generation's `/etc`, as
+/// [`initial_etc`] plans it: a copy of its default, or of something in it,
+/// or a directory above its target. An entry `initial_etc` refuses puts
+/// nothing there.
+pub(crate) fn gives(
+    package: &PackageName,
+    own: &BTreeMap<&str, &Kind>,
+    config: &Config,
+    path: &str,
+) -> bool {
+    let Ok((default, relative)) = checked(package, own, config) else {
+        return false;
+    };
+    let Some(path) = path.strip_prefix("/etc/") else {
+        return false;
+    };
+    if within(relative, path) {
+        return own.contains_key(format!("{default}{}", &path[relative.len()..]).as_str());
+    }
+    within(path, relative)
+}
+
+/// Adds the config entry `config` of `package`, whose installed trees
+/// are `own`, to `plan`.
+fn plan_config(
+    plan: &mut EtcPlan,
+    accounts: &Accounts,
+    package: &PackageName,
+    own: &BTreeMap<&str, &Kind>,
+    config: &Config,
+) -> Result<(), Error> {
+    let (default, relative) = checked(package, own, config)?;
+    let prefix = format!("{DEFAULTS}/{package}");
     // The default, and whatever a directory holds.
     for (path, kind) in own.iter().filter(|(p, _)| within(default, p)) {
         let at = format!("{relative}{}", &path[default.len()..]);
@@ -313,11 +357,7 @@ pub fn initial_etc(store: &Store, lock: &Lock, accounts: &Accounts) -> Result<Et
     let mut plan = EtcPlan::default();
     for package in &lock.packages {
         let (manifest, trees) = read_package(store, package)?;
-        let own: BTreeMap<&str, &Kind> = trees
-            .iter()
-            .flat_map(|t| t.entries())
-            .map(|e| (e.path.as_str(), &e.kind))
-            .collect();
+        let own = own(&trees);
         for config in &manifest.declares.config {
             plan_config(&mut plan, accounts, &package.name, &own, config)?;
         }
