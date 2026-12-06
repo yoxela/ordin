@@ -8,6 +8,7 @@
 //! wrong. `ordin verify` adds 3 for a corrupt package, 4 for an intact one
 //! that isn't signed, and 5 for one signed by no trusted key. `ordin
 //! resolve` and `ordin install` add 6 for a request that can't be met.
+//! `ordin owns` adds 7 when a path it is given is from no package.
 
 mod cli;
 mod files;
@@ -18,6 +19,7 @@ mod lint;
 mod output;
 mod pack;
 mod passphrase;
+mod query;
 mod recipe;
 mod resolve;
 mod show;
@@ -68,21 +70,23 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(&e, args.json),
         },
-        Command::Verify(args) if args.store => match verify::run_store(&args) {
-            Ok((path, found)) => {
-                if args.json {
-                    output::print(&output::store_json(&path, &found), &[]);
-                } else {
-                    output::print(&output::store_text(&path, &found), &[]);
+        Command::Verify(args) if args.store || args.root.is_some() => {
+            match verify::run_store(&args) {
+                Ok((path, found)) => {
+                    if args.json {
+                        output::print(&output::store_json(&path, &found), &[]);
+                    } else {
+                        output::print(&output::store_text(&path, &found), &[]);
+                    }
+                    if found.damaged() {
+                        ExitCode::from(verify::CORRUPT)
+                    } else {
+                        ExitCode::SUCCESS
+                    }
                 }
-                if found.damaged() {
-                    ExitCode::from(verify::CORRUPT)
-                } else {
-                    ExitCode::SUCCESS
-                }
+                Err(e) => fail(&e, args.json),
             }
-            Err(e) => fail(&e, args.json),
-        },
+        }
         Command::Verify(args) => match verify::run(&args) {
             Ok(Checked::Intact(report)) => {
                 if args.json {
@@ -180,6 +184,43 @@ fn main() -> ExitCode {
                         }
                         ExitCode::from(resolve::UNSOLVABLE)
                     }
+                }
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Status(args) => match query::status(&args) {
+            Ok(status) => {
+                if args.json {
+                    output::print(&output::query::status_json(&status), &[]);
+                } else {
+                    output::print(&output::query::status_text(&status), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::List(args) => match query::list(&args) {
+            Ok(listing) => {
+                if args.json {
+                    output::print(&output::query::list_json(&listing), &[]);
+                } else {
+                    output::print(&output::query::list_text(&listing), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Owns(args) => match query::owns(&args) {
+            Ok(owned) => {
+                if args.json {
+                    output::print(&output::query::owns_json(&owned), &[]);
+                } else {
+                    output::print(&output::query::owns_text(&owned), &[]);
+                }
+                if owned.unowned() {
+                    ExitCode::from(query::UNOWNED)
+                } else {
+                    ExitCode::SUCCESS
                 }
             }
             Err(e) => fail(&e, args.json),

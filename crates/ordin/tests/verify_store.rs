@@ -194,7 +194,9 @@ mod verify_store {
         let root = dir.path().to_str().unwrap();
         for args in [
             &["verify"][..],
-            &["verify", "--root", root],
+            // --root alone checks that root's store (ORD-240), but never
+            // with a package.
+            &["verify", "--root", root, "package.ordin"],
             &["verify", "--store", "package.ordin"],
             &["verify", "--store", "--trust", "k.pub"],
         ] {

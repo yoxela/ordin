@@ -19,6 +19,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 ordin-archive = { path = "../ordin-archive" }
+ordin-compose = { path = "../ordin-compose" }
 ordin-keyless = { path = "../ordin-keyless" }
 ordin-core = { path = "../ordin-core" }
 ordin-depexpr = { path = "../ordin-depexpr" }

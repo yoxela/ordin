@@ -65,6 +65,7 @@ fn an_intact_store_has_no_findings() {
     assert_eq!(v.generations, [1, 2, 3]);
     assert!(v.findings.is_empty(), "{:?}", v.findings);
     assert!(!v.damaged());
+    assert!(v.locked);
     // Three locks, two manifests, four trees, one license text.
     assert_eq!(v.meta, 10);
     assert_eq!(v.files, 3);
@@ -373,6 +374,32 @@ fn a_store_that_cant_be_read_is_an_error_not_a_finding() {
     let result = s.store.verify();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
+}
+
+#[test]
+fn a_store_whose_lock_cant_be_written_is_checked_without_it() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (s, _, _) = store();
+    let lock = s.path.join("lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+    let v = s.store.verify().unwrap();
+    writable(&lock);
+    assert!(!v.locked);
+    assert_eq!(v.generations, [1, 2, 3]);
+    assert!(!v.damaged(), "{:?}", v.findings);
+}
+
+#[test]
+fn a_store_without_its_lock_is_an_error() {
+    let (s, _, _) = store();
+    fs::remove_file(s.path.join("lock")).unwrap();
+    let result = s.store.verify();
+    assert!(
+        matches!(&result, Err(e @ Error::Io { .. }) if e.to_string().starts_with("opening the store's lock")),
+        "{result:?}"
+    );
 }
 
 #[test]

@@ -6,4 +6,6 @@ Composing a generation. Layer 2 (engine), licensed GPL-3.0-or-later.
 
 - **The initial `/etc`** (ORD-221): for a first generation, `initial_etc` plans a copy of every installed package's config defaults (each from the package's own `/usr/share/ordin/defaults/<name>/`, a `three-way` default a file and a `drop-in` default a directory), and `write_etc` writes it into a root: built beside it, every file checked as it is copied from the store, nothing followed through a symbolic link, then renamed into place only where the root has no `/etc` or an empty one. Defaults that are setuid, setgid or have capabilities are refused, and the caller says whether owners are set (`Owners::Set`, as root) or left to it.
 
+- **Reading what a generation installs** (ORD-240): `read_lock`, `read_manifest` and `read_trees` read a generation's lock and its packages from the store, checked against their names, and `owners` names the packages a path is from by the same rules: in `/usr`, the trees of the installed facets; in `/etc`, the config defaults as `initial_etc` plans them. Nothing is written and the store's lock isn't taken, so the read-only commands work on a store the caller can't write.
+
 Boot entries come later. The `/etc` merge for every later generation lives in its own crate, which `ordind` never links.

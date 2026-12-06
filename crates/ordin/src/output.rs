@@ -14,6 +14,7 @@
 //! as `\u{…}`. JSON escapes control characters itself, and a program
 //! reading it gets the exact text.
 
+pub mod query;
 pub mod show;
 
 use std::collections::BTreeMap;
@@ -312,6 +313,13 @@ pub fn store_text(path: &std::path::Path, v: &StoreCheck) -> String {
             count(v.files, "file object")
         ),
     ];
+    if !v.locked {
+        lines.push(
+            "checked without the store's lock, which only who may change the store can take: \
+             an object a collection removed meanwhile shows as missing"
+                .to_owned(),
+        );
+    }
     if damage.is_empty() {
         lines.push("every generation is intact".to_owned());
     } else {
@@ -360,6 +368,7 @@ pub fn store_json(path: &std::path::Path, v: &StoreCheck) -> String {
             "generations",
             Value::Array(v.generations.iter().map(|n| int(*n)).collect()),
         ),
+        ("locked", Value::Bool(v.locked)),
         ("meta", int(v.meta as u64)),
         ("store", text(path.display())),
     ]))

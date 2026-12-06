@@ -25,11 +25,13 @@ pub struct Cli {
 pub enum Command {
     /// Make a package from an install root.
     Pack(Box<PackArgs>),
-    /// Show what a package holds, without installing or unpacking it.
+    /// Show what a package holds: a package file, without installing or
+    /// unpacking it, or an installed package.
     Show(ShowArgs),
     /// Sign a package with a key, or sign it again.
     Sign(SignArgs),
-    /// Check that a package is intact and signed by a key you trust.
+    /// Check that a package is intact and signed by a key you trust, or
+    /// check a system's store.
     Verify(VerifyArgs),
     /// Warn about likely mistakes in a package, before it is published.
     Lint(LintArgs),
@@ -42,6 +44,12 @@ pub enum Command {
     /// Install a first generation into an empty root, from a directory of
     /// packages.
     Install(InstallArgs),
+    /// Show a system's refs and generations.
+    Status(StatusArgs),
+    /// List the packages a generation installs.
+    List(ListArgs),
+    /// Name the installed packages that paths are from.
+    Owns(OwnsArgs),
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
@@ -228,6 +236,59 @@ pub enum VerityMode {
     WhereSupported,
 }
 
+/// `ordin status`.
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// The system's root; its store is DIR/var/lib/ordin.
+    #[arg(long, value_name = "DIR", default_value = "/")]
+    pub root: PathBuf,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin list`.
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// The system's root; its store is DIR/var/lib/ordin.
+    #[arg(long, value_name = "DIR", default_value = "/")]
+    pub root: PathBuf,
+    /// The generation to read; the current one if it isn't given.
+    #[arg(long, value_name = "N")]
+    pub generation: Option<u64>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin owns`.
+#[derive(Debug, Args)]
+pub struct OwnsArgs {
+    /// The paths, each as the system has it: absolute, below its root. No
+    /// file is read, and no symbolic link followed.
+    #[arg(required = true, value_name = "PATH", value_parser = system_path)]
+    pub paths: Vec<TreePath>,
+    /// The system's root; its store is DIR/var/lib/ordin.
+    #[arg(long, value_name = "DIR", default_value = "/")]
+    pub root: PathBuf,
+    /// The generation to read; the current one if it isn't given.
+    #[arg(long, value_name = "N")]
+    pub generation: Option<u64>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// A path on the system, as `ordin owns` takes it: absolute, with
+/// trailing slashes left off.
+fn system_path(text: &str) -> Result<TreePath, String> {
+    let trimmed = text.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("give a path below /".to_owned());
+    }
+    trimmed.parse()
+}
+
 /// `ordin install`.
 #[derive(Debug, Args)]
 pub struct InstallArgs {
@@ -250,7 +311,7 @@ pub struct InstallArgs {
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
     /// The package file.
-    #[arg(required_unless_present = "store")]
+    #[arg(required_unless_present_any = ["store", "root"])]
     pub file: Option<PathBuf>,
     /// Check the store instead: every generation and everything it
     /// refers to, and what nothing refers to.
@@ -259,9 +320,13 @@ pub struct VerifyArgs {
         conflicts_with_all = ["file", "trust", "identity", "issuer", "trusted_root"]
     )]
     pub store: bool,
-    /// The system whose store to check; its store is DIR/var/lib/ordin.
-    /// `/` if it isn't given.
-    #[arg(long, value_name = "DIR", requires = "store")]
+    /// Check this system's store, as --store does; its store is
+    /// DIR/var/lib/ordin. With --store alone, `/`.
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["file", "trust", "identity", "issuer", "trusted_root"]
+    )]
     pub root: Option<PathBuf>,
     /// A public key file of a signer you trust. Give it once for each
     /// key; without it, no signature is trusted.
@@ -304,9 +369,21 @@ pub struct LintArgs {
 
 /// `ordin show`.
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("installed_package").args(["installed", "root"]).multiple(true)))]
 pub struct ShowArgs {
-    /// The package file.
+    /// The package file; with --installed, an installed package's name.
+    #[arg(value_name = "FILE|NAME")]
     pub file: PathBuf,
+    /// Show the installed package NAME instead of a package file.
+    #[arg(long)]
+    pub installed: bool,
+    /// The system the package is installed on; its store is
+    /// DIR/var/lib/ordin. `/` if it isn't given. Implies --installed.
+    #[arg(long, value_name = "DIR")]
+    pub root: Option<PathBuf>,
+    /// The generation to read; the current one if it isn't given.
+    #[arg(long, value_name = "N", requires = "installed_package")]
+    pub generation: Option<u64>,
     /// Also list each facet's files.
     #[arg(long)]
     pub facets: bool,
