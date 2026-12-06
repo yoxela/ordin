@@ -75,6 +75,13 @@ jobs:
           sudo chmod 0755 "$mnt"
           echo "ORDIN_TEST_VERITY_DIR=$mnt" >> "$GITHUB_ENV"
           echo "ORDIN_TEST_VERITY_REQUIRED=1" >> "$GITHUB_ENV"
+      # The image tests with the real mkfs.fat (ORD-231).
+      - name: Install dosfstools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends dosfstools
+          echo "ORDIN_TEST_IMAGE_TOOLS_REQUIRED=1" >> "$GITHUB_ENV"
       - name: Run the tests with coverage
         run: cargo llvm-cov --workspace --locked --no-report
       - name: Report, and gate pull requests

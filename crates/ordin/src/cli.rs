@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use ordin_core::{Arch, Facet, PackageName};
 use ordin_depexpr::Expr;
+use ordin_image::Size;
 use ordin_pack::OwnerOverride;
 use ordin_tree::TreePath;
 
@@ -44,6 +45,9 @@ pub enum Command {
     /// Install a first generation into an empty root, from a directory of
     /// packages.
     Install(InstallArgs),
+    /// Make a disk image: an EFI system partition, and a root file system
+    /// holding a first generation, ready for boot entries. Needs root.
+    Image(ImageArgs),
     /// Show a system's refs and generations.
     Status(StatusArgs),
     /// List the packages a generation installs.
@@ -218,6 +222,29 @@ pub struct RequestArgs {
 #[derive(Debug, Args)]
 pub struct ResolveArgs {
     /// What to resolve, and from where.
+    #[command(flatten)]
+    pub request: RequestArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin image`.
+#[derive(Debug, Args)]
+pub struct ImageArgs {
+    /// The disk image file to make. It must not exist yet.
+    #[arg(long, value_name = "FILE")]
+    pub out: PathBuf,
+    /// The disk's size, as a whole number of M, G or T. The file is
+    /// sparse, so only what is written takes room.
+    #[arg(long, value_name = "SIZE", default_value = "4G")]
+    pub size: Size,
+    /// The EFI system partition's size, at least 64M. The root partition
+    /// takes the rest.
+    #[arg(long, value_name = "SIZE", default_value = "1G")]
+    pub esp_size: Size,
+    /// What to install, and from where. --arch also chooses the root
+    /// partition's type.
     #[command(flatten)]
     pub request: RequestArgs,
     /// Print the result as JSON.

@@ -23,6 +23,7 @@ ordin-compose = { path = "../ordin-compose" }
 ordin-keyless = { path = "../ordin-keyless" }
 ordin-core = { path = "../ordin-core" }
 ordin-depexpr = { path = "../ordin-depexpr" }
+ordin-image = { path = "../ordin-image" }
 ordin-install = { path = "../ordin-install" }
 ordin-manifest = { path = "../ordin-manifest" }
 ordin-pack = { path = "../ordin-pack" }

@@ -88,6 +88,9 @@ petgraph = { version = "=0.8.3", default-features = false, features = ["std"] }
 # unsafe ioctl code stays inside it, so ordin-store needs none. Only its
 # fs-verity module is used; the loop-device feature stays off.
 composefs-ioctls = { version = "=0.10.0", default-features = false }
+# The CRC-32 of a disk image's GPT headers and partition entries (ORD-231),
+# inside ordin-image. Already in the tree through flate2.
+crc32fast = "1.5.5"
 # Tests only: reading tar archives as a second opinion on Ordin's own writer.
 tar = { version = "0.4.46", default-features = false }
 
