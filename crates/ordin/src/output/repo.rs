@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! What `ordin repo init` and `ordin repo publish` print (ORD-300).
+//! What `ordin repo init` and `ordin repo publish` (ORD-300), and `ordin
+//! repo grants` (ORD-301), print.
 
 use ordin_core::json::{self, Value};
 use ordin_repo::Count;
 
 use super::{count, int, object, show, text};
-use crate::repo::{Done, Made};
+use crate::repo::{Done, Granted, Made};
 
 /// `ordin repo init`'s result as text.
 #[must_use]
@@ -15,6 +16,11 @@ pub fn init_text(m: &Made) -> String {
     let mut lines = vec![
         show::safe(&format!("made repository {}", m.dir.display())),
         format!("snapshot {} (empty)", m.init.snapshot),
+        format!(
+            "grants {} ({})",
+            m.init.grants.file_name(),
+            count(m.namespaces, "namespace")
+        ),
     ];
     for (role, key) in &m.keys {
         lines.push(format!("{role} key {key}"));
@@ -32,8 +38,10 @@ pub fn init_json(m: &Made) -> String {
         .map(|(role, key)| ((*role).to_owned(), text(key)))
         .collect();
     json::canonical(&object([
+        ("grants", text(m.init.grants.file_name())),
         ("index", text(m.init.index.file_name())),
         ("keys", Value::Object(keys)),
+        ("namespaces", int(m.namespaces as u64)),
         ("repository", text(m.dir.display())),
         ("snapshot", text(&m.init.snapshot)),
     ]))
@@ -124,6 +132,54 @@ pub fn publish_json(d: &Done) -> String {
                 ("index", int(p.versions[0])),
                 ("snapshot", int(p.versions[1])),
                 ("timestamp", int(p.versions[2])),
+            ]),
+        ),
+    ]))
+}
+
+/// `ordin repo grants`' result as text.
+#[must_use]
+pub fn grants_text(g: &Granted) -> String {
+    let s = &g.set;
+    let before = if s.previous == s.grants {
+        "unchanged; targets renewed".to_owned()
+    } else {
+        format!("before: {}", s.previous.file_name())
+    };
+    let [targets, index, snapshot, timestamp] = s.versions;
+    [
+        show::safe(&format!(
+            "set grants {} ({}) in {}",
+            s.grants.file_name(),
+            count(g.namespaces, "namespace"),
+            g.dir.display()
+        )),
+        before,
+        format!(
+            "metadata: targets {targets}, index {index}, snapshot {snapshot}, timestamp {timestamp}"
+        ),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+/// `ordin repo grants`' result as JSON.
+#[must_use]
+pub fn grants_json(g: &Granted) -> String {
+    let s = &g.set;
+    let [targets, index, snapshot, timestamp] = s.versions;
+    json::canonical(&object([
+        ("grants", text(s.grants.file_name())),
+        ("namespaces", int(g.namespaces as u64)),
+        ("previous", text(s.previous.file_name())),
+        ("repository", text(g.dir.display())),
+        (
+            "versions",
+            object([
+                ("index", int(index)),
+                ("snapshot", int(snapshot)),
+                ("targets", int(targets)),
+                ("timestamp", int(timestamp)),
             ]),
         ),
     ]))

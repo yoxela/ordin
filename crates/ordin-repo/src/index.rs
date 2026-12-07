@@ -67,7 +67,7 @@ const REQUIRED_FIELDS: [&str; 5] = ["arch", "facets", "kind", "name", "version"]
 #[error("{0}")]
 pub struct FormatError(pub String);
 
-fn bad(why: impl Into<String>) -> FormatError {
+pub(crate) fn bad(why: impl Into<String>) -> FormatError {
     FormatError(why.into())
 }
 
@@ -193,11 +193,11 @@ fn int(n: u64) -> Value {
     Value::Int(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
-fn text(s: &str) -> Value {
+pub(crate) fn text(s: &str) -> Value {
     Value::Str(s.to_owned())
 }
 
-fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
+pub(crate) fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
     Value::Object(
         members
             .into_iter()
@@ -208,7 +208,7 @@ fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
 
 /// The members of the object `value`, which must have every name in
 /// `required`, and no name outside `required` and `optional`.
-fn members<'a>(
+pub(crate) fn members<'a>(
     value: &'a Value,
     what: &str,
     required: &[&str],
@@ -233,11 +233,11 @@ fn members<'a>(
 }
 
 /// `map[key]`, which [`members`] already found.
-fn get<'a>(map: &'a BTreeMap<String, Value>, key: &str) -> &'a Value {
+pub(crate) fn get<'a>(map: &'a BTreeMap<String, Value>, key: &str) -> &'a Value {
     map.get(key).unwrap_or(&Value::Null)
 }
 
-fn as_str<'a>(value: &'a Value, what: &str) -> Result<&'a str, FormatError> {
+pub(crate) fn as_str<'a>(value: &'a Value, what: &str) -> Result<&'a str, FormatError> {
     match value {
         Value::Str(s) => Ok(s),
         v => Err(bad(format!("{what} is {}, not a string", v.type_name()))),
@@ -255,7 +255,7 @@ fn as_count(value: &Value, what: &str, min: u64, max: u64) -> Result<u64, Format
     }
 }
 
-fn as_array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], FormatError> {
+pub(crate) fn as_array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], FormatError> {
     match value {
         Value::Array(a) => Ok(a),
         v => Err(bad(format!("{what} is {}, not an array", v.type_name()))),
@@ -270,18 +270,23 @@ fn as_digest(value: &Value, what: &str) -> Result<Digest, FormatError> {
         .ok_or_else(|| bad(format!("{what} is {text:?}, not a BLAKE3 digest")))
 }
 
-fn as_format(value: &Value, what: &str) -> Result<(), FormatError> {
+/// Requires `value` to be the format version `format`.
+pub(crate) fn as_format(value: &Value, what: &str, format: i64) -> Result<(), FormatError> {
     match value {
-        Value::Int(FORMAT) => Ok(()),
+        Value::Int(n) if *n == format => Ok(()),
         v => Err(bad(format!(
-            "{what} is format {}, and only format {FORMAT} is read",
+            "{what} is format {}, and only format {format} is read",
             json::canonical(v)
         ))),
     }
 }
 
 /// Reads the canonical JSON `bytes`, holding at most `max_values` values.
-fn read_canonical(bytes: &[u8], what: &str, max_values: usize) -> Result<Value, FormatError> {
+pub(crate) fn read_canonical(
+    bytes: &[u8],
+    what: &str,
+    max_values: usize,
+) -> Result<Value, FormatError> {
     let text = std::str::from_utf8(bytes).map_err(|_| bad(format!("{what} isn't UTF-8")))?;
     let value =
         json::parse_bounded(text, 0, max_values).map_err(|e| bad(format!("{what}: {}", e.0)))?;
@@ -345,7 +350,7 @@ impl IndexFile {
             ],
             &[],
         )?;
-        as_format(get(map, "ordin-repo-index"), what)?;
+        as_format(get(map, "ordin-repo-index"), what, FORMAT)?;
         let snapshot = as_str(get(map, "snapshot"), "the snapshot")?.to_owned();
         let time = snapshot_time(&snapshot).map_err(bad)?;
         let previous = match get(map, "previous") {
@@ -596,7 +601,7 @@ impl Shard {
         check_size(&what, bytes.len() as u64, MAX_SHARD)?;
         let value = read_canonical(bytes, &what, bytes.len())?;
         let m = members(&value, &what, &["keys", "ordin-repo-shard", "shard"], &[])?;
-        as_format(get(m, "ordin-repo-shard"), &what)?;
+        as_format(get(m, "ordin-repo-shard"), &what, FORMAT)?;
         let found = as_str(get(m, "shard"), &what)?;
         if found != name {
             return Err(bad(format!("{what} says it is shard {found:?}")));
@@ -684,7 +689,7 @@ impl Shard {
 }
 
 /// Refuses `len` bytes of `what` if that is over `max`.
-fn check_size(what: &str, len: u64, max: u64) -> Result<(), FormatError> {
+pub(crate) fn check_size(what: &str, len: u64, max: u64) -> Result<(), FormatError> {
     if len > max {
         return Err(bad(format!(
             "{what} is {len} bytes; it may be at most {max}"

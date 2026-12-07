@@ -13,6 +13,7 @@
 //! interrupted at any point leaves only files that nothing refers to yet.
 
 mod error;
+pub mod grants;
 pub mod index;
 mod layout;
 mod local;
@@ -24,6 +25,6 @@ pub use layout::{
     CHUNKS, LOCK, METADATA, OBJECTS, RepoPath, SNAPSHOTS, TEMP_PREFIX, snapshot_name, snapshot_time,
 };
 pub use local::LocalDir;
-pub use ordin_tuf::{InitKeys, Lifetimes, OnlineKeys, RoleKey};
+pub use ordin_tuf::{GrantKeys, GrantsTarget, InitKeys, Lifetimes, OnlineKeys, RoleKey};
 pub use output::{Created, Output};
-pub use publish::{Count, Initialized, Outcome, Published, init, publish};
+pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};

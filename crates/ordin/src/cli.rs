@@ -57,7 +57,7 @@ pub enum Command {
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
-    /// Make a repository, or publish packages to one.
+    /// Make a repository, publish packages to one, or change its grants.
     #[command(subcommand)]
     Repo(RepoCommand),
 }
@@ -71,6 +71,9 @@ pub enum RepoCommand {
     /// Publish packages to a repository as a new snapshot, signed with the
     /// online roles' keys.
     Publish(RepoPublishArgs),
+    /// Change who may publish what to a repository: its grants, signed
+    /// with the `targets` key and the online roles' keys.
+    Grants(RepoGrantsArgs),
 }
 
 /// The online roles' keys, which every publish signs with.
@@ -97,6 +100,10 @@ pub struct OnlineKeyArgs {
 pub struct RepoInitArgs {
     /// The directory to make the repository in: empty, or not there yet.
     pub dir: PathBuf,
+    /// The repository's grants, a TOML file: which keys and sigstore
+    /// identities may publish which names.
+    #[arg(long, value_name = "FILE")]
+    pub grants: PathBuf,
     /// The secret key file of the `root` role. Keep it offline.
     #[arg(long, value_name = "NAME")]
     pub root_key: PathBuf,
@@ -119,6 +126,29 @@ pub struct RepoPublishArgs {
     /// The package files to publish. With none, the current snapshot is
     /// published again under a new name, which renews its metadata.
     pub files: Vec<PathBuf>,
+    /// The online roles' keys.
+    #[command(flatten)]
+    pub online: OnlineKeyArgs,
+    /// Check sigstore signatures against this trusted root
+    /// (trusted_root.json) instead of Sigstore's public-good instance.
+    #[arg(long, value_name = "FILE")]
+    pub trusted_root: Option<PathBuf>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo grants`.
+#[derive(Debug, Args)]
+pub struct RepoGrantsArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The new grants, a TOML file, as `ordin repo init --grants` takes.
+    /// The same grants again renew the `targets` metadata.
+    pub grants: PathBuf,
+    /// The secret key file of the `targets` role.
+    #[arg(long, value_name = "NAME")]
+    pub targets_key: PathBuf,
     /// The online roles' keys.
     #[command(flatten)]
     pub online: OnlineKeyArgs,
