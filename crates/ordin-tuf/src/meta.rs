@@ -34,6 +34,12 @@ const SPEC_VERSION: &str = "1.0.0";
 /// The largest index file, as `ordin-repo`'s format allows.
 const MAX_INDEX: u64 = 1 << 20;
 
+/// The one target `targets` lists itself: the repository's grants.
+const GRANTS: &str = "grants.json";
+
+/// The largest grants file, as `ordin-repo`'s format allows.
+const MAX_GRANTS: u64 = 1 << 20;
+
 /// Why TUF metadata couldn't be made, loaded or advanced.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -60,6 +66,10 @@ pub enum Error {
     /// requires, or an index target isn't one.
     #[error("the index metadata: {0}")]
     Index(String),
+    /// The targets role doesn't list the grants file alone, as the format
+    /// requires, or the file isn't what its target records.
+    #[error("the targets metadata: {0}")]
+    Grants(String),
     /// A file couldn't be read or written.
     #[error("{path}: {why}")]
     Io {
@@ -142,6 +152,20 @@ pub struct InitKeys {
     pub timestamp: RoleKey,
 }
 
+/// The keys that change a repository's grants: `targets`, offline, and
+/// the online `index`, `snapshot` and `timestamp`.
+#[derive(Clone, Debug)]
+pub struct GrantKeys {
+    /// `targets`.
+    pub targets: RoleKey,
+    /// `index`.
+    pub index: RoleKey,
+    /// `snapshot`.
+    pub snapshot: RoleKey,
+    /// `timestamp`.
+    pub timestamp: RoleKey,
+}
+
 /// The online roles' keys, for publishing.
 #[derive(Clone, Debug)]
 pub struct OnlineKeys {
@@ -204,25 +228,67 @@ impl IndexTarget {
             )));
         }
         let name = TargetName::new(self.name()).map_err(|e| tuf(&e))?;
-        let target = Target {
-            length: self.length,
-            hashes: Hashes {
-                sha256: Decoded::from(self.sha256.to_vec()),
-                _extra: HashMap::new(),
-            },
-            custom: HashMap::from([
-                (
-                    "blake3".to_owned(),
-                    serde_json::Value::String(self.blake3.clone()),
-                ),
-                (
-                    "snapshot".to_owned(),
-                    serde_json::Value::String(self.snapshot.clone()),
-                ),
-            ]),
-            _extra: HashMap::new(),
-        };
+        let target = file_target(
+            self.length,
+            &self.sha256,
+            &[("blake3", &self.blake3), ("snapshot", &self.snapshot)],
+        );
         Ok((name, target))
+    }
+}
+
+/// A repository's grants file, as the `targets` role lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantsTarget {
+    /// The file's length in bytes.
+    pub length: u64,
+    /// Its SHA-256 digest, which TUF checks, and which names the file.
+    pub sha256: [u8; 32],
+    /// Its BLAKE3 digest, as `blake3:` and hex.
+    pub blake3: String,
+}
+
+impl GrantsTarget {
+    /// The target for the grants file `bytes`.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        let mut sha256 = [0; 32];
+        sha256.copy_from_slice(digest(&SHA256, bytes).as_ref());
+        Self {
+            length: bytes.len() as u64,
+            sha256,
+            blake3: ordin_core::Digest::blake3(bytes).to_string(),
+        }
+    }
+
+    /// The file's name in `snapshots/`: the SHA-256 digest, then
+    /// `grants.json`, as consistent snapshots store it.
+    #[must_use]
+    pub fn file_name(&self) -> String {
+        format!("{}.{GRANTS}", hex(&self.sha256))
+    }
+
+    fn target(&self) -> Result<(TargetName, Target), Error> {
+        let name = TargetName::new(GRANTS).map_err(|e| tuf(&e))?;
+        let target = file_target(self.length, &self.sha256, &[("blake3", &self.blake3)]);
+        Ok((name, target))
+    }
+}
+
+/// A target of `length` bytes with the SHA-256 digest `sha256`, and the
+/// text members `custom`.
+fn file_target(length: u64, sha256: &[u8; 32], custom: &[(&str, &str)]) -> Target {
+    Target {
+        length,
+        hashes: Hashes {
+            sha256: Decoded::from(sha256.to_vec()),
+            _extra: HashMap::new(),
+        },
+        custom: custom
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), serde_json::Value::String((*v).to_owned())))
+            .collect(),
+        _extra: HashMap::new(),
     }
 }
 
@@ -247,6 +313,12 @@ pub struct Current {
     pub index: IndexTarget,
     /// The index file's bytes, checked against the target.
     pub bytes: Vec<u8>,
+    /// The current version of `targets`.
+    pub targets_version: u64,
+    /// The grants file, as the `targets` role lists it.
+    pub grants: GrantsTarget,
+    /// The grants file's bytes, checked against the target.
+    pub grants_bytes: Vec<u8>,
 }
 
 fn boxed(keys: &[&RoleKey]) -> Vec<Box<dyn KeySource>> {
@@ -284,13 +356,14 @@ fn collect(dir: &Path, names: Vec<String>) -> Result<Signed, Error> {
 }
 
 /// Makes a repository's first metadata, signed with every role's key, for
-/// a first snapshot whose index file is `first`: root, targets
-/// (delegating the index files to `index`), index, snapshot and
-/// timestamp, all at version 1.
+/// a first snapshot whose index file is `first`, under the grants file
+/// `grants`: root, targets (listing `grants` and delegating the index
+/// files to `index`), index, snapshot and timestamp, all at version 1.
 ///
 /// `work` is an empty directory that `tough` writes into. Before it
 /// returns, the metadata is loaded back from a copy, with `snapshots`
-/// holding the index file, as a client would load it.
+/// holding the index file and the grants file, as a client would load
+/// it.
 ///
 /// # Errors
 ///
@@ -301,6 +374,7 @@ pub async fn init(
     work: &Path,
     keys: &InitKeys,
     first: &IndexTarget,
+    grants: &GrantsTarget,
     snapshots: &Path,
     now: Timestamp,
     life: &Lifetimes,
@@ -367,6 +441,7 @@ pub async fn init(
 
     let pattern = PathPattern::new(format!("*{INDEX_SUFFIX}")).map_err(|e| tuf(&e))?;
     let (name, target) = first.target()?;
+    let (grants_name, grants_target) = grants.target()?;
     let mut editor = RepositoryEditor::new(&root_path)
         .await
         .map_err(|e| tuf(&e))?;
@@ -374,6 +449,8 @@ pub async fn init(
         .targets_version(one)
         .map_err(|e| tuf(&e))?
         .targets_expires(expires(now, life.targets)?)
+        .map_err(|e| tuf(&e))?
+        .add_target(grants_name, grants_target)
         .map_err(|e| tuf(&e))?;
     editor
         .delegate_role(
@@ -433,7 +510,7 @@ pub async fn init(
         snapshots,
         root: &root_bytes,
     };
-    check(&written, first, now).await?;
+    check(&written, first, grants, now).await?;
     Ok(files)
 }
 
@@ -533,6 +610,69 @@ async fn index_of(repo: &Repository) -> Result<(u64, IndexTarget, Vec<u8>), Erro
     Ok((role.signed.version.get(), index, bytes))
 }
 
+/// The grants file `targets` lists, alone, with its bytes.
+async fn grants_of(repo: &Repository) -> Result<(GrantsTarget, Vec<u8>), Error> {
+    let listed: Vec<(&TargetName, &Target)> = repo.targets().signed.targets.iter().collect();
+    let [(name, target)] = listed.as_slice() else {
+        return Err(Error::Grants(format!(
+            "it lists {} targets of its own, not the grants alone",
+            listed.len()
+        )));
+    };
+    if name.raw() != GRANTS {
+        return Err(Error::Grants(format!(
+            "it lists {}, not {GRANTS}",
+            name.raw()
+        )));
+    }
+    let blake3 = match target.custom.get("blake3") {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        _ => {
+            return Err(Error::Grants(format!(
+                "{GRANTS} has no blake3 text in its custom data"
+            )));
+        }
+    };
+    let sha256: [u8; 32] = target
+        .hashes
+        .sha256
+        .as_ref()
+        .try_into()
+        .map_err(|_| Error::Grants(format!("{GRANTS}'s SHA-256 digest isn't 32 bytes")))?;
+    let grants = GrantsTarget {
+        length: target.length,
+        sha256,
+        blake3,
+    };
+    if grants.length > MAX_GRANTS {
+        return Err(Error::Grants(format!(
+            "{GRANTS} is {} bytes; a grants file is at most {MAX_GRANTS}",
+            grants.length
+        )));
+    }
+    let bytes = repo
+        .read_target(name)
+        .await
+        .map_err(|e| tuf(&e))?
+        .ok_or_else(|| Error::Grants(format!("{GRANTS} isn't listed")))?
+        .into_vec()
+        .await
+        .map_err(|e| tuf(&e))?;
+    if bytes.len() as u64 != grants.length {
+        return Err(Error::Grants(format!(
+            "{GRANTS} is {} bytes, but its target records {}",
+            bytes.len(),
+            grants.length
+        )));
+    }
+    if ordin_core::Digest::blake3(&bytes).to_string() != grants.blake3 {
+        return Err(Error::Grants(format!(
+            "{GRANTS}'s BLAKE3 digest isn't the one its target records"
+        )));
+    }
+    Ok((grants, bytes))
+}
+
 /// Loads a repository's current metadata for publishing, through its
 /// chain from the first root.
 ///
@@ -542,22 +682,48 @@ async fn index_of(repo: &Repository) -> Result<(u64, IndexTarget, Vec<u8>), Erro
 ///
 /// # Errors
 ///
-/// The chain doesn't verify, `root` or `targets` has expired, or the
-/// `index` role doesn't list exactly one index file of the format's kind.
+/// The chain doesn't verify, `root` or `targets` has expired, the
+/// `index` role doesn't list exactly one index file of the format's kind,
+/// or `targets` doesn't list the grants file alone.
 pub async fn load(at: &Location<'_>, now: Timestamp) -> Result<Current, Error> {
     let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
+    unexpired(&repo, &["root", "targets"], now)?;
+    current(&repo).await
+}
+
+/// Loads a repository's current metadata for a change of grants, as
+/// [`load`] does, except that `targets` may have expired too, since a
+/// change of grants signs it again.
+///
+/// # Errors
+///
+/// As [`load`]'s, but for an expired `targets`.
+pub async fn load_for_grants(at: &Location<'_>, now: Timestamp) -> Result<Current, Error> {
+    let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
+    unexpired(&repo, &["root"], now)?;
+    current(&repo).await
+}
+
+/// Refuses metadata of `roles`, `root` or `targets`, that has expired.
+fn unexpired(repo: &Repository, roles: &[&'static str], now: Timestamp) -> Result<(), Error> {
     for (role, at) in [
         ("root", repo.root().signed.expires),
         ("targets", repo.targets().signed.expires),
     ] {
-        if at <= now {
+        if roles.contains(&role) && at <= now {
             return Err(Error::Expired {
                 role,
                 at: at.to_string(),
             });
         }
     }
-    let (index_version, index, bytes) = index_of(&repo).await?;
+    Ok(())
+}
+
+/// What `repo` holds now.
+async fn current(repo: &Repository) -> Result<Current, Error> {
+    let (index_version, index, bytes) = index_of(repo).await?;
+    let (grants, grants_bytes) = grants_of(repo).await?;
     Ok(Current {
         versions: [
             index_version,
@@ -566,13 +732,21 @@ pub async fn load(at: &Location<'_>, now: Timestamp) -> Result<Current, Error> {
         ],
         index,
         bytes,
+        targets_version: repo.targets().signed.version.get(),
+        grants,
+        grants_bytes,
     })
 }
 
 /// Loads the metadata at `at` as a client would, with expiry enforced,
-/// and checks it lists `expected` and that its timestamp is still valid
-/// at `now`, the time it was signed for.
-async fn check(at: &Location<'_>, expected: &IndexTarget, now: Timestamp) -> Result<(), Error> {
+/// and checks it lists `expected` and `grants`, and that its timestamp
+/// is still valid at `now`, the time it was signed for.
+async fn check(
+    at: &Location<'_>,
+    expected: &IndexTarget,
+    grants: &GrantsTarget,
+    now: Timestamp,
+) -> Result<(), Error> {
     let repo = load_repo(at, ExpirationEnforcement::Safe).await?;
     let (_, index, _) = index_of(&repo).await?;
     if &index != expected {
@@ -580,6 +754,14 @@ async fn check(at: &Location<'_>, expected: &IndexTarget, now: Timestamp) -> Res
             "the metadata just signed lists {}, not {}",
             index.name(),
             expected.name()
+        )));
+    }
+    let (listed, _) = grants_of(&repo).await?;
+    if &listed != grants {
+        return Err(Error::Grants(format!(
+            "the metadata just signed lists the grants {}, not {}",
+            listed.file_name(),
+            grants.file_name()
         )));
     }
     let expires = repo.timestamp().signed.expires;
@@ -591,25 +773,40 @@ async fn check(at: &Location<'_>, expected: &IndexTarget, now: Timestamp) -> Res
     Ok(())
 }
 
+/// The key IDs `root` trusts for `role`.
+fn trusted(repo: &Repository, role: RoleType) -> Vec<Decoded<Hex>> {
+    repo.root()
+        .signed
+        .roles
+        .get(&role)
+        .map(|r| r.keyids.clone())
+        .unwrap_or_default()
+}
+
 /// Checks that the online keys are the ones the repository trusts.
 fn check_keys(repo: &Repository, online: &OnlineKeys) -> Result<(), Error> {
-    let trusted = |role: RoleType| {
-        repo.root()
-            .signed
-            .roles
-            .get(&role)
-            .map(|r| r.keyids.clone())
-            .unwrap_or_default()
-    };
     let index = repo
         .delegated_role(INDEX_ROLE)
         .map(|r| r.keyids.clone())
         .unwrap_or_default();
-    for (role, key, ids) in [
+    check_trusted(&[
         ("index", &online.index, index),
-        ("snapshot", &online.snapshot, trusted(RoleType::Snapshot)),
-        ("timestamp", &online.timestamp, trusted(RoleType::Timestamp)),
-    ] {
+        (
+            "snapshot",
+            &online.snapshot,
+            trusted(repo, RoleType::Snapshot),
+        ),
+        (
+            "timestamp",
+            &online.timestamp,
+            trusted(repo, RoleType::Timestamp),
+        ),
+    ])
+}
+
+/// Checks that each key is one of the key IDs trusted for its role.
+fn check_trusted(keys: &[(&str, &RoleKey, Vec<Decoded<Hex>>)]) -> Result<(), Error> {
+    for (role, key, ids) in keys {
         if !ids.contains(&key_id(key)?) {
             return Err(Error::Keys(format!(
                 "the {role} key given isn't one the repository trusts for {role}"
@@ -710,19 +907,169 @@ pub async fn publish(
             "timestamp.json".to_owned(),
         ],
     )?;
-    // `tough` writes the targets and the newest root as they are in
-    // `metadata`; with every older root beside them, `out` loads on its
-    // own, as `metadata` will once the files are in place.
-    for v in 1..root_version {
-        let name = format!("{v}.root.json");
-        let from = at.metadata.join(&name);
-        fs::copy(&from, out.join(&name)).map_err(|e| io(&from, &e))?;
-    }
+    as_stored(
+        at.metadata,
+        &out,
+        root_version,
+        &[format!("{}.targets.json", current.targets_version)],
+    )?;
     let written = Location {
         metadata: &out,
         snapshots: at.snapshots,
         root: at.root,
     };
-    check(&written, next, now).await?;
+    check(&written, next, &current.grants, now).await?;
+    Ok(files)
+}
+
+/// Puts in `out` the stored copy of every file in `metadata` that a
+/// client of the new metadata reads and that isn't written anew: every
+/// root up to `root_version`, and `kept`. `tough` writes its own copies
+/// of the roles it didn't change, serialized again, and those may differ
+/// from the stored files, whose bytes the new snapshot must match; with
+/// the stored ones in place, `out` loads exactly as `metadata` will once
+/// the new files are in it.
+fn as_stored(metadata: &Path, out: &Path, root_version: u64, kept: &[String]) -> Result<(), Error> {
+    let roots = (1..=root_version).map(|v| format!("{v}.root.json"));
+    for name in roots.chain(kept.iter().cloned()) {
+        let from = metadata.join(&name);
+        fs::copy(&from, out.join(&name)).map_err(|e| io(&from, &e))?;
+    }
+    Ok(())
+}
+
+/// Signs the metadata that makes `next` the repository's grants: a new
+/// version of `targets`, listing `next` alone, with the `targets` key;
+/// a new version of `index`, listing the current index file as before,
+/// with the `index` key; and new versions of `snapshot` and the next
+/// version of `timestamp`, with theirs. `versions` are those of
+/// `targets`, `index` and `snapshot`, each above the current one, as for
+/// [`publish`]. The index file itself is left as it is.
+///
+/// `index` is signed again, not kept, because `tough` writes the roles
+/// it keeps serialized anew, in an order that may differ from the stored
+/// file's, and the new snapshot must list every role by the hash of the
+/// bytes clients will read.
+///
+/// `targets` may have expired, since this renews it; `root` must not
+/// have. `at.snapshots` must already hold `next`'s file. `work` is an
+/// empty directory `tough` writes into. Before it returns, the new
+/// metadata is loaded back, as a client would load it.
+///
+/// # Errors
+///
+/// The chain doesn't verify; `root` has expired; the repository's
+/// metadata breaks the format; a version isn't above the current one; a
+/// key isn't the repository's for its role; a time is out of range;
+/// `tough` refuses; or a file couldn't be written or read.
+pub async fn grants(
+    work: &Path,
+    at: &Location<'_>,
+    keys: &GrantKeys,
+    next: &GrantsTarget,
+    versions: [u64; 3],
+    now: Timestamp,
+    life: &Lifetimes,
+) -> Result<Signed, Error> {
+    let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
+    unexpired(&repo, &["root"], now)?;
+    let current = current(&repo).await?;
+    let index_ids = repo
+        .delegated_role(INDEX_ROLE)
+        .map(|r| r.keyids.clone())
+        .unwrap_or_default();
+    check_trusted(&[
+        ("targets", &keys.targets, trusted(&repo, RoleType::Targets)),
+        ("index", &keys.index, index_ids),
+        (
+            "snapshot",
+            &keys.snapshot,
+            trusted(&repo, RoleType::Snapshot),
+        ),
+        (
+            "timestamp",
+            &keys.timestamp,
+            trusted(&repo, RoleType::Timestamp),
+        ),
+    ])?;
+    let [targets_version, index_version, snapshot_version] = versions;
+    for (role, new, old) in [
+        ("targets", targets_version, current.targets_version),
+        ("index", index_version, current.versions[0]),
+        ("snapshot", snapshot_version, current.versions[1]),
+    ] {
+        if new <= old {
+            return Err(Error::Tuf(format!(
+                "the new {role} version, {new}, isn't above the current one, {old}"
+            )));
+        }
+    }
+    let timestamp_version = current.versions[2].saturating_add(1);
+    let root_version = repo.root().signed.version.get();
+    let (index_name, index_target) = current.index.target()?;
+    let (name, target) = next.target()?;
+
+    let mut index = TargetsEditor::from_repo(repo, INDEX_ROLE).map_err(|e| tuf(&e))?;
+    index
+        .clear_targets()
+        .version(version(index_version)?)
+        .expires(expires(now, life.index)?)
+        .add_target(index_name, index_target)
+        .map_err(|e| tuf(&e))?;
+    let role_dir = work.join("index");
+    index
+        .sign(&boxed(&[&keys.index]))
+        .await
+        .map_err(|e| tuf(&e))?
+        .write(&role_dir, false)
+        .await
+        .map_err(|e| tuf(&e))?;
+
+    let root_path = at.metadata.join(format!("{root_version}.root.json"));
+    let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
+    let mut editor = RepositoryEditor::from_repo(&root_path, repo)
+        .await
+        .map_err(|e| tuf(&e))?;
+    editor
+        .update_delegated_targets(INDEX_ROLE, url(&role_dir)?.as_str())
+        .await
+        .map_err(|e| tuf(&e))?
+        .change_delegated_targets("targets")
+        .map_err(|e| tuf(&e))?
+        .clear_targets()
+        .map_err(|e| tuf(&e))?
+        .add_target(name, target)
+        .map_err(|e| tuf(&e))?
+        .targets_version(version(targets_version)?)
+        .map_err(|e| tuf(&e))?
+        .targets_expires(expires(now, life.targets)?)
+        .map_err(|e| tuf(&e))?;
+    editor
+        .snapshot_version(version(snapshot_version)?)
+        .snapshot_expires(expires(now, life.snapshot)?)
+        .timestamp_version(version(timestamp_version)?)
+        .timestamp_expires(expires(now, life.timestamp)?);
+    let signed = editor
+        .sign(&boxed(&[&keys.targets, &keys.snapshot, &keys.timestamp]))
+        .await
+        .map_err(|e| tuf(&e))?;
+    let out = work.join("signed");
+    signed.write(&out).await.map_err(|e| tuf(&e))?;
+    let files = collect(
+        &out,
+        vec![
+            format!("{targets_version}.targets.json"),
+            format!("{index_version}.index.json"),
+            format!("{snapshot_version}.snapshot.json"),
+            "timestamp.json".to_owned(),
+        ],
+    )?;
+    as_stored(at.metadata, &out, root_version, &[])?;
+    let written = Location {
+        metadata: &out,
+        snapshots: at.snapshots,
+        root: at.root,
+    };
+    check(&written, &current.index, next, now).await?;
     Ok(files)
 }

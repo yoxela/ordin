@@ -8,9 +8,10 @@
 //! crate never fetches anything over a network.
 //!
 //! The roles are those of `ordin-repo`'s `FORMAT.md`: `root` and `targets`
-//! signed offline, and `targets` delegating the index files
-//! (`*.index.json`) to the online role `index`, so a publish signs only
-//! `index`, `snapshot` and `timestamp`.
+//! signed offline, `targets` listing the repository's grants and
+//! delegating the index files (`*.index.json`) to the online role
+//! `index`, so a publish signs only `index`, `snapshot` and `timestamp`,
+//! and only a change of grants needs the `targets` key.
 //!
 //! The functions here are `async`, as `tough` is; the caller owns the
 //! runtime. They never write into a repository: `tough` writes into a
@@ -22,6 +23,6 @@ mod meta;
 
 pub use key::RoleKey;
 pub use meta::{
-    Current, Error, IndexTarget, InitKeys, Lifetimes, Location, OnlineKeys, Signed, init, load,
-    publish,
+    Current, Error, GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location,
+    OnlineKeys, Signed, grants, init, load, load_for_grants, publish,
 };

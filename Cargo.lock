@@ -1738,9 +1738,11 @@ dependencies = [
  "ordin-tuf",
  "ordin-version",
  "rustix",
+ "sigstore-verify",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "zstd",
 ]
 

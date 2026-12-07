@@ -13,6 +13,8 @@ This document is the reference for the tree and for the files Ordin defines in i
 - the `.ordin` file a package is published from: `ordin-archive`'s `FORMAT.md`
 - the TUF metadata: [The Update Framework specification](https://theupdateframework.github.io/specification/latest/), version 1.0
 
+It also defines who may publish what: the repository's **grants** (ORD-301).
+
 ## Identity
 
 **Publishing never changes a package.** A package's identity is the BLAKE3 digest of its manifest, as everywhere else. The repository stores the manifest, its signatures and every part it refers to byte for byte as the `.ordin` file holds them, so a package fetched from a repository and the same package read from its file are the same.
@@ -25,12 +27,13 @@ This document is the reference for the tree and for the files Ordin defines in i
 repo/
   metadata/
     1.root.json, 2.root.json, …    TUF root, every version
-    1.targets.json, …              TUF targets: signed offline; delegates the index files to "index"
+    1.targets.json, …              TUF targets: signed offline; lists the grants and delegates the index files to "index"
     1.index.json, 2.index.json, …  the delegated role "index": names each snapshot's index file
     1.snapshot.json, …             TUF snapshot: the current versions of targets and index
     timestamp.json                 TUF timestamp: the current snapshot metadata; short-lived
   snapshots/
     <sha256>.<name>.index.json     each snapshot's index: its shards
+    <sha256>.grants.json           who may publish which names; one per targets.json version that changed them
   objects/blake3/ab/<digest>       manifests, signatures, license texts, trees, chunk indexes
                                    and index shards, each named by the BLAKE3 digest of its bytes
   chunks/blake3/ab/cd/<digest>     one zstd frame per chunk, named by the BLAKE3 digest
@@ -55,21 +58,64 @@ The metadata follows TUF 1.0 exactly, so any TUF client can check a repository's
 | Role | Signs | Key | Default expiry |
 | --- | --- | --- | --- |
 | `root` | The keys of every other role | Offline | 1 year |
-| `targets` | The delegation of the index files to `index`. Nothing else in format 1 | Offline | 1 year |
+| `targets` | The grants, as its one target, and the delegation of the index files to `index`. Nothing else in format 1 | Offline | 1 year |
 | `index` (delegated by `targets`) | Each snapshot's index file, as a target | Online | 30 days |
 | `snapshot` | The versions of `targets.json` and `index.json` | Online | 30 days |
 | `timestamp` | The version and hashes of the current `snapshot.json` | Online | 7 days |
 
 - **Keys are Ed25519**, as TUF's `ed25519` key type, with SHA-256 key IDs. Each role has a threshold of 1 in format 1's tools; threshold signing for `root` arrives with ORD-311, and TUF already allows it.
 - **Role keys are dedicated.** A key that signs packages must not sign a role, and no key signs two roles. Ordin can't always tell, so this is a rule for publishers, and `ordin repo init` refuses the same key for two roles.
-- **Publishing needs only the online keys.** `targets.json` delegates the path pattern `*.index.json` to `index`, so a publish signs a new `index.json`, `snapshot.json` and `timestamp.json`, and never touches `root.json` or `targets.json`. The offline keys are needed only by `ordin repo init` and, later, for rotations.
-- **What TUF protects, and what it doesn't.** TUF makes sure a client sees a current, consistent snapshot: no rollback, no freeze, no mix of two snapshots. Whether a package is genuine is its own signature's business, checked against the namespace grants (ORD-301, ORD-310). An `index` key that leaks can list a package nobody published, but that package still needs a signature from the key or identity its namespace allows.
+- **Publishing needs only the online keys.** `targets.json` delegates the path pattern `*.index.json` to `index`, so a publish signs a new `index.json`, `snapshot.json` and `timestamp.json`, and never touches `root.json` or `targets.json`. The offline keys are needed only by `ordin repo init`, by `ordin repo grants`, and later for rotations.
+- **What TUF protects, and what it doesn't.** TUF makes sure a client sees a current, consistent snapshot: no rollback, no freeze, no mix of two snapshots. Whether a package is genuine is its own signature's business, checked against the grants (ORD-301, ORD-310). An `index` key that leaks can list a package nobody published, but that package still needs a signature from a key or identity the grants allow for every name it is listed under, and only the offline `targets` key can change the grants.
 
 **The index target.** Each `index.json` version lists exactly one target, the current snapshot's index file:
 - its name is `<name>.index.json`, and the targets' base is `snapshots/`, so consistent snapshots store it at `snapshots/<sha256>.<name>.index.json`
 - target names have no `/`: TUF clients differ on where the hash goes in a name with directories (python-tuf before the last part, `tough` before the whole name), and agree on a name without
 - its `length` and `hashes` (`sha256`) are TUF's
 - its `custom` object holds `{"blake3": "blake3:…", "snapshot": "<name>"}`: the index file's BLAKE3 digest, which a client checks as it checks the SHA-256 one, and the snapshot's name
+
+## Grants
+
+A repository grants each publisher the names it may publish. The grants are signed by the offline `targets` key, so the online keys that publish can't widen them, and `snapshot.json` fixes the `targets.json` version, so a client always checks a snapshot against the grants it was published under.
+
+**The target.** `targets.json` lists exactly one target of its own, `grants.json`, stored as `snapshots/<sha256>.grants.json` (the targets' base is `snapshots/`, as for the index files). Its `length` and `hashes` (`sha256`) are TUF's, and its `custom` object holds `{"blake3": "blake3:…"}`, which a client checks too. A `targets.json` with no `grants.json`, or with any other target of its own, is refused.
+
+**The file** is RFC 8785 canonical JSON, at most 1 MiB:
+
+```json
+{"namespaces":[{"identities":[],"keys":["ed25519:…"],"name":"yoxela","provides":["*"]},{"identities":[{"identity":"https://github.com/vendorx/agent/.github/workflows/release.yml@refs/heads/main","issuer":"https://token.actions.githubusercontent.com"}],"keys":[],"name":"vendorx","provides":["cap:vendorx-*","file:/usr/bin/vendorx-*","vendorx-*"]}],"ordin-repo-grants":1}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ordin-repo-grants` | integer | The format version: `1`. |
+| `namespaces` | array | 1 to 1,024 namespaces, in order of name, each name once. |
+| `namespaces[].name` | string | 1 to 64 bytes of lowercase letters, digits and `-`, starting with a letter or digit. A label for people and errors; matching never uses it. |
+| `namespaces[].provides` | array | 1 to 1,024 patterns, in order, each once: what the namespace's signers may publish. |
+| `namespaces[].keys` | array | 0 to 64 keys, `ed25519:` and 64 hex digits, in order, each once. |
+| `namespaces[].identities` | array | 0 to 64 sigstore identities, `{"identity", "issuer"}`, in order of identity, then issuer, each once; each string is 1 to 1,024 bytes. A namespace has at least one key or identity. |
+
+**Patterns.** A pattern without `*` matches the key that is exactly it. A pattern ending in `*` matches every key that starts with the rest of it, the rest itself included: `vendorx-*` matches `vendorx-` and `vendorx-agent`, and `*` alone matches every key. `*` may appear only once, at the end. A pattern is 1 to 4,101 bytes, as a key is (see Index shards).
+
+**Who may publish a package.** Its signers are each plain signature's key, every one of which verifies when the package is read, and each sigstore bundle's identity and issuer, if the bundle verifies against the sigstore trusted root with that identity and issuer pinned. A signer is *granted* a key if some namespace lists the signer and has a pattern that matches the key. A package may be published, and a client may install it, only if **one** of its signers is granted **every** key it is listed under: its name and each atom it provides, `cap:`, `so:` and `file:` atoms alike. A signer may be listed in several namespaces and is granted what all of them grant. Namespaces may overlap.
+
+**Changing them.** `ordin repo grants` writes a new grants file, signs a new `targets.json` version listing it with the `targets` key, and then signs a new `index.json` version, listing the same index file, and new `snapshot.json` and `timestamp.json` versions with the online keys, in the order and with the safety a publish has (see Publishing). `index.json` is signed again so that every role `snapshot.json` lists is written fresh: `snapshot.json` records the hash of each role's bytes. The snapshot doesn't change: packages already in it aren't checked again, and a client checks every package it installs against the grants of the snapshot it resolved from.
+
+**Written by people as TOML,** read by `ordin repo init --grants` and `ordin repo grants`, and stored as the JSON above:
+
+```toml
+[namespace.yoxela]
+provides = ["*"]
+keys = ["ed25519:…"]
+
+[namespace.vendorx]
+provides = ["vendorx-*", "cap:vendorx-*", "file:/usr/bin/vendorx-*"]
+identities = [
+  { identity = "https://github.com/vendorx/agent/.github/workflows/release.yml@refs/heads/main", issuer = "https://token.actions.githubusercontent.com" },
+]
+```
+
+The TOML is checked by the same rules, and its lists may be in any order but hold nothing twice; unknown keys are refused.
 
 ## Snapshots
 
@@ -158,7 +204,7 @@ A chunk two packages share is stored once.
 
 `ordin repo publish` writes a new snapshot in this order, so that a client never sees part of one, and a publish interrupted at any point leaves the current snapshot exactly as it was:
 1. **Lock.** It takes `.ordin-repo.lock` exclusive, so two publishes never run at once.
-2. **Read.** It loads the current snapshot through its TUF chain, as a client would, and reads every `.ordin` file to publish, verifying each in full (`ordin verify`'s checks). A package without a signature is refused. A package with the same name, version and architecture as one already in the snapshot, but another manifest, is refused; the same manifest again is skipped.
+2. **Read.** It loads the current snapshot and its grants through its TUF chain, as a client would, and reads every `.ordin` file to publish, verifying each in full (`ordin verify`'s checks). A package without a signature is refused, and so is one that no single signer of it is granted entirely (see Grants). A package with the same name, version and architecture as one already in the snapshot, but another manifest, is refused; the same manifest again is skipped.
 3. **Chunks,** then **objects:** for each package, its license texts, trees, chunk index and signatures, then its manifest. Any of these that already exists is checked against its name before it is reused, and a file that doesn't match is reported, never overwritten.
 4. **Shards** that changed, into `objects/`.
 5. **The index file.** No index file for a snapshot of that name may exist yet.
@@ -174,6 +220,10 @@ A chunk two packages share is stored once.
 | Limit | Value |
 | --- | --- |
 | An index file | 1 MiB |
+| A grants file | 1 MiB |
+| Namespaces in it | 1,024 |
+| Patterns in a namespace | 1,024 |
+| Keys, and identities, in a namespace | 64 each |
 | A shard, compressed or not | 64 MiB |
 | Keys in a shard | 1,048,576 |
 | Entries under one key | 65,536 |

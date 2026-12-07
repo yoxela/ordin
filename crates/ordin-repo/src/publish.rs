@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Making a repository, and publishing packages to it, in the order
-//! `FORMAT.md` gives: chunks, then each package's objects with its
-//! manifest last, then the shards that changed, the index file, the
-//! `index` and `snapshot` metadata, and `timestamp.json` last. Until that
-//! last write, every client sees the snapshot before.
+//! Making a repository, publishing packages to it and changing its
+//! grants, in the order `FORMAT.md` gives: chunks, then each package's
+//! objects with its manifest last, then the shards that changed, the index
+//! file, the grants file, the metadata, and `timestamp.json` last. Until
+//! that last write, every client sees the repository as it was.
 
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::fs::File;
@@ -16,11 +16,13 @@ use jiff::Timestamp;
 use ordin_archive::{MAX_FRAME, Part, Reader};
 use ordin_core::json::{self, Value};
 use ordin_core::{Digest, Facet};
+use ordin_sign::TrustedRoot;
 use ordin_tree::Kind;
 use ordin_tree::chunk::ChunkRef;
-use ordin_tuf::{IndexTarget, InitKeys, Lifetimes, Location, OnlineKeys};
+use ordin_tuf::{GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location, OnlineKeys};
 
 use crate::error::Error;
+use crate::grants::{Grants, Signer};
 use crate::index::{
     self, Entry, FIELDS, FormatError, Identity, IndexFile, KeylessRef, MAX_PACKAGES, Shard,
     ShardRef, SignatureRef, decompress, shard_of,
@@ -64,6 +66,21 @@ pub struct Initialized {
     pub snapshot: String,
     /// Its index file, as the `index` role lists it.
     pub index: IndexTarget,
+    /// The grants file, as the `targets` role lists it.
+    pub grants: GrantsTarget,
+}
+
+/// What [`set_grants`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantsSet {
+    /// The grants file before, as the `targets` role listed it.
+    pub previous: GrantsTarget,
+    /// The new grants file, as the `targets` role lists it. It may be the
+    /// one before: setting the same grants again renews `targets`.
+    pub grants: GrantsTarget,
+    /// The new versions of the `targets`, `index`, `snapshot` and
+    /// `timestamp` metadata.
+    pub versions: [u64; 4],
 }
 
 /// What became of one package given to [`publish`].
@@ -169,6 +186,21 @@ fn put_chunk(out: &mut dyn Output, chunk: &ChunkRef, frame: &[u8]) -> Result<Cre
     Ok(created)
 }
 
+/// Writes `bytes` as the new file `path`, whose name records their
+/// digest, or checks that the file already there holds exactly them: an
+/// interrupted run may have written it.
+fn put_named(out: &mut dyn Output, path: &RepoPath, bytes: &[u8]) -> Result<(), Error> {
+    if out.create(path, bytes)? == Created::Existed
+        && out.read(path, bytes.len() as u64)?.as_deref() != Some(bytes)
+    {
+        return Err(Error::corrupt(
+            path,
+            "isn't the file its name says; it is never overwritten",
+        ));
+    }
+    Ok(())
+}
+
 /// Writes the metadata files, in order. Only `timestamp.json` may
 /// replace a file, and only if `replace`.
 fn put_metadata(
@@ -188,9 +220,9 @@ fn put_metadata(
 }
 
 /// Makes a repository in `out`, which must be empty: 256 empty shards, an
-/// empty first snapshot, and the first metadata, signed with every role's
-/// key. `timestamp.json` is written last; until it is, `out` is no
-/// repository.
+/// empty first snapshot, the grants file of `grants`, and the first
+/// metadata, signed with every role's key. `timestamp.json` is written
+/// last; until it is, `out` is no repository.
 ///
 /// # Errors
 ///
@@ -199,6 +231,7 @@ fn put_metadata(
 pub fn init(
     out: &mut dyn Output,
     keys: &InitKeys,
+    grants: &Grants,
     now: Timestamp,
     life: &Lifetimes,
 ) -> Result<Initialized, Error> {
@@ -220,18 +253,95 @@ pub fn init(
     .to_bytes();
     let index = IndexTarget::of(&snapshot, &bytes);
     create_new(out, &RepoPath::snapshot(&index.file_name())?, &bytes)?;
+    let bytes = grants.to_bytes();
+    let target = GrantsTarget::of(&bytes);
+    create_new(out, &RepoPath::snapshot(&target.file_name())?, &bytes)?;
     let work = work_dir()?;
     let snapshots = out.root().join(SNAPSHOTS);
     let signed = run(ordin_tuf::init(
         work.path(),
         keys,
         &index,
+        &target,
         &snapshots,
         now,
         life,
     ))??;
     put_metadata(out, &signed.files, false)?;
-    Ok(Initialized { snapshot, index })
+    Ok(Initialized {
+        snapshot,
+        index,
+        grants: target,
+    })
+}
+
+/// The repository's first root, which every chain starts from.
+fn first_root(out: &mut dyn Output) -> Result<Vec<u8>, Error> {
+    out.read(&RepoPath::metadata(ROOT)?, MAX_ROOT)?
+        .ok_or_else(|| {
+            Error::Repo(format!(
+                "{}: isn't a repository: it has no {METADATA}/{ROOT}",
+                out.root().display()
+            ))
+        })
+}
+
+/// Makes `grants` the grants of the repository `out`: writes their file,
+/// then a new version of `targets` listing it, signed with the `targets`
+/// key, a new version of `index` listing the current index file, and new
+/// versions of `snapshot` and `timestamp`, `timestamp.json` last. The
+/// snapshot doesn't change, and nothing in it is checked again.
+///
+/// # Errors
+///
+/// The repository's metadata doesn't load or verify; `root` has expired;
+/// a key isn't the repository's for its role; a file in the repository
+/// isn't what its name says; a file couldn't be written; or the metadata
+/// couldn't be signed.
+pub fn set_grants(
+    out: &mut dyn Output,
+    grants: &Grants,
+    keys: &GrantKeys,
+    now: Timestamp,
+    life: &Lifetimes,
+) -> Result<GrantsSet, Error> {
+    let root = first_root(out)?;
+    let (metadata, snapshots) = (out.root().join(METADATA), out.root().join(SNAPSHOTS));
+    let at = Location {
+        metadata: &metadata,
+        snapshots: &snapshots,
+        root: &root,
+    };
+    let current = run(ordin_tuf::load_for_grants(&at, now))??;
+    let bytes = grants.to_bytes();
+    let next = GrantsTarget::of(&bytes);
+    put_named(out, &RepoPath::snapshot(&next.file_name())?, &bytes)?;
+    let versions = [
+        free_version(out, "targets", current.targets_version)?,
+        free_version(out, "index", current.versions[0])?,
+        free_version(out, "snapshot", current.versions[1])?,
+    ];
+    let work = work_dir()?;
+    let signed = run(ordin_tuf::grants(
+        work.path(),
+        &at,
+        keys,
+        &next,
+        versions,
+        now,
+        life,
+    ))??;
+    put_metadata(out, &signed.files, true)?;
+    Ok(GrantsSet {
+        previous: current.grants,
+        grants: next,
+        versions: [
+            versions[0],
+            versions[1],
+            versions[2],
+            current.versions[2].saturating_add(1),
+        ],
+    })
 }
 
 /// A package read and checked, to be published.
@@ -239,7 +349,7 @@ struct Package {
     file: PathBuf,
     image: Digest,
     entry: Entry,
-    keys: BTreeSet<String>,
+    keys: Vec<String>,
 }
 
 /// The shard `n` of the snapshot `index`, read once.
@@ -343,6 +453,54 @@ fn entry_of(file: &Path, reader: &mut Reader<File>) -> Result<(Entry, BTreeSet<S
         ));
     }
     Ok((entry, keys))
+}
+
+/// Refuses the package `file` unless one of its signers is granted every
+/// key of `keys`, its name and each atom it provides. Its signers are the
+/// key of each signature, every one of which the reader verified, and the
+/// identity of each bundle whose identity and issuer `grants` pins and
+/// that verifies against `root` with that pin. A bundle is verified only
+/// if its identity would be granted every key.
+fn check_granted(
+    file: &Path,
+    reader: &Reader<File>,
+    keys: &[String],
+    grants: &Grants,
+    root: &TrustedRoot,
+) -> Result<(), Error> {
+    let mut why = Vec::new();
+    for signature in reader.signatures() {
+        let signer = Signer::Key(signature.key());
+        match grants.first_ungranted(&signer, keys) {
+            None => return Ok(()),
+            Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
+        }
+    }
+    for bundle in reader.bundles() {
+        let Some(pin) = grants.pin(bundle.identity(), bundle.issuer()) else {
+            why.push(format!(
+                "{} from {} isn't in the grants",
+                bundle.identity(),
+                bundle.issuer()
+            ));
+            continue;
+        };
+        let signer = Signer::Identity(pin.clone());
+        match grants.first_ungranted(&signer, keys) {
+            Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
+            None => match bundle.verify(root, Some(pin)) {
+                Ok(()) => return Ok(()),
+                Err(e) => why.push(format!("{signer}: its bundle doesn't verify: {e}")),
+            },
+        }
+    }
+    Err(refused(
+        file,
+        format!(
+            "none of its signers is granted every name it is listed under: {}",
+            why.join("; ")
+        ),
+    ))
 }
 
 /// Opens the package `file`, reading only what [`Reader::open`] reads.
@@ -451,10 +609,12 @@ fn free_version(out: &mut dyn Output, role: &str, current: u64) -> Result<u64, E
 ///
 /// The new snapshot holds every package of the current one, and each
 /// package given that isn't in it yet. Each is read and checked in full
-/// before anything is written; one that isn't signed, or that has the
-/// name, version and architecture of another package in the snapshot, is
-/// refused, and nothing is published. With no files, the snapshot is
-/// published again under a new name, which renews its metadata.
+/// before anything is written; one that isn't signed, that none of its
+/// signers is granted in full (keyless signatures are verified against
+/// the trusted root `sigstore`), or that has the name, version and
+/// architecture of another package in the snapshot, is refused, and
+/// nothing is published. With no files, the snapshot is published again
+/// under a new name, which renews its metadata.
 ///
 /// # Errors
 ///
@@ -466,17 +626,11 @@ pub fn publish(
     out: &mut dyn Output,
     files: &[PathBuf],
     keys: &OnlineKeys,
+    sigstore: &TrustedRoot,
     now: Timestamp,
     life: &Lifetimes,
 ) -> Result<Published, Error> {
-    let root = out
-        .read(&RepoPath::metadata(ROOT)?, MAX_ROOT)?
-        .ok_or_else(|| {
-            Error::Repo(format!(
-                "{}: isn't a repository: it has no {METADATA}/{ROOT}",
-                out.root().display()
-            ))
-        })?;
+    let root = first_root(out)?;
     let (metadata, snapshots) = (out.root().join(METADATA), out.root().join(SNAPSHOTS));
     let at = Location {
         metadata: &metadata,
@@ -492,6 +646,8 @@ pub fn publish(
             format!("is snapshot {}'s index file", index.snapshot),
         ));
     }
+    let grants_path = RepoPath::snapshot(&current.grants.file_name())?;
+    let grants = Grants::from_bytes(&current.grants_bytes).map_err(format_error(&grants_path))?;
     let snapshot = snapshot_name(now);
     let previous = snapshot_time(&index.snapshot).map_err(Error::Time)?;
     if snapshot_time(&snapshot).map_err(Error::Time)? <= previous {
@@ -542,6 +698,8 @@ pub fn publish(
             added: there.is_none(),
         });
         if there.is_none() {
+            let keys: Vec<String> = keys.into_iter().collect();
+            check_granted(file, &reader, &keys, &grants, sigstore)?;
             packages.push(Package {
                 file: file.clone(),
                 image: reader.image(),

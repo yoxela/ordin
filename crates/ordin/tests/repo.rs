@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! `ordin repo init` and `ordin repo publish` (ORD-300), with keys from
-//! `ordin key generate` and packages from `ordin pack` and `ordin sign`.
+//! `ordin repo init` and `ordin repo publish` (ORD-300), and `ordin repo
+//! grants` (ORD-301), with keys from `ordin key generate` and packages
+//! from `ordin pack` and `ordin sign`.
 
 #[cfg(test)]
 mod repo {
@@ -80,8 +81,20 @@ mod repo {
         ok(&ordin(dir, &["sign", &out, "--key", "alice"]));
     }
 
-    /// A directory with alice's key, a key for each role, and `app`
-    /// packed and signed.
+    /// Writes `grants.toml`, granting `provides` to the key `name`.
+    fn grant(d: &Path, name: &str, provides: &str) {
+        fs::write(
+            d.join("grants.toml"),
+            format!(
+                "[namespace.{name}]\nprovides = [{provides}]\nkeys = [\"{}\"]\n",
+                public(d, name)
+            ),
+        )
+        .unwrap();
+    }
+
+    /// A directory with alice's key, a key for each role, `app` packed
+    /// and signed, and `grants.toml` granting alice every name.
     fn fixture() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
@@ -90,6 +103,7 @@ mod repo {
             ok(&ordin(d, &["key", "generate", name, "--no-passphrase"]));
         }
         pack(d, "app", "1.0");
+        grant(d, "alice", "\"*\"");
         dir
     }
 
@@ -98,6 +112,8 @@ mod repo {
             "repo",
             "init",
             "repo",
+            "--grants",
+            "grants.toml",
             "--root-key",
             "root",
             "--targets-key",
@@ -130,6 +146,10 @@ mod repo {
         ok(&made);
         let made = json(&made);
         assert_eq!(made["repository"], "repo");
+        assert_eq!(made["namespaces"], 1);
+        let grants = made["grants"].as_str().unwrap();
+        assert!(grants.ends_with(".grants.json"), "{grants}");
+        assert!(d.join("repo/snapshots").join(grants).is_file());
         for role in ROLES {
             assert_eq!(made["keys"][role], public(d, role), "{role}");
         }
@@ -192,7 +212,12 @@ mod repo {
             lines[1].starts_with("snapshot ") && lines[1].ends_with(" (empty)"),
             "{text}"
         );
-        for (line, role) in lines[2..].iter().zip(ROLES) {
+        assert!(
+            lines[2].starts_with("grants ") && lines[2].ends_with(".grants.json (1 namespace)"),
+            "{text}"
+        );
+        assert_eq!(lines.len(), 3 + ROLES.len());
+        for (line, role) in lines[3..].iter().zip(ROLES) {
             assert_eq!(*line, format!("{role} key {}", public(d, role)));
         }
         // A directory that can't be made says why.
@@ -202,7 +227,8 @@ mod repo {
         if fs::write(d.join("ro/probe"), b"").is_ok() {
             eprintln!("skipped: directory permissions aren't enforced (root?)");
         } else {
-            let mut args = vec!["repo", "init", "ro/repo", "--root-key", "root"];
+            let mut args = vec!["repo", "init", "ro/repo", "--grants", "grants.toml"];
+            args.extend(["--root-key", "root"]);
             args.extend(["--targets-key", "targets"]);
             args.extend(ONLINE);
             let out = ordin(d, &args);
@@ -282,6 +308,7 @@ mod repo {
                 &["key", "generate", role, "--passphrase-file", "pass"],
             ));
         }
+        grant(d, "index", "\"*\"");
         ok(&init(d, &["--passphrase-file", "pass"]));
         std::thread::sleep(std::time::Duration::from_millis(1100));
         ok(&publish(d, &[], &["--passphrase-file", "pass"]));
@@ -302,11 +329,9 @@ mod repo {
         let d = dir.path();
         let out = ordin(d, &["repo", "init", "repo", "--root-key", "root"]);
         assert_eq!(out.status.code(), Some(2));
-        assert!(
-            stderr(&out).contains("--targets-key <NAME>"),
-            "{}",
-            stderr(&out)
-        );
+        for flag in ["--grants <FILE>", "--targets-key <NAME>"] {
+            assert!(stderr(&out).contains(flag), "{}", stderr(&out));
+        }
         assert!(!d.join("repo").exists());
         // The same key for two roles is refused before anything is made
         // of the repository but its directory.
@@ -316,6 +341,8 @@ mod repo {
                 "repo",
                 "init",
                 "repo",
+                "--grants",
+                "grants.toml",
                 "--root-key",
                 "root",
                 "--targets-key",
@@ -334,5 +361,205 @@ mod repo {
             "{}",
             stderr(&out)
         );
+    }
+
+    fn set_grants(d: &Path, extra: &[&str]) -> Output {
+        let mut args = vec![
+            "repo",
+            "grants",
+            "repo",
+            "grants.toml",
+            "--targets-key",
+            "targets",
+        ];
+        args.extend(ONLINE);
+        args.extend(extra);
+        ordin(d, &args)
+    }
+
+    #[test]
+    fn grants_decide_who_publishes_what() {
+        let dir = fixture();
+        let d = dir.path();
+        let made = init(d, &["--json"]);
+        ok(&made);
+        let first = json(&made)["grants"].as_str().unwrap().to_owned();
+        // Alice may publish only `lib*` now.
+        grant(d, "alice", "\"lib*\"");
+        let out = set_grants(d, &["--json"]);
+        ok(&out);
+        let g = json(&out);
+        assert_eq!(g["previous"], first.as_str());
+        assert_eq!(g["repository"], "repo");
+        assert_eq!(g["namespaces"], 1);
+        assert_eq!(
+            g["versions"],
+            serde_json::json!({"index": 2, "snapshot": 2, "targets": 2, "timestamp": 2})
+        );
+        let second = g["grants"].as_str().unwrap().to_owned();
+        assert_ne!(second, first);
+        assert!(d.join("repo/snapshots").join(&second).is_file());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let out = publish(d, &["pkgs/app.ordin"], &[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            stderr(&out),
+            format!(
+                "ordin: error: pkgs/app.ordin: none of its signers is granted every name it is listed under: key {} isn't granted \"app\"\n",
+                public(d, "alice")
+            )
+        );
+        pack(d, "libz", "1");
+        ok(&publish(d, &["pkgs/libz.ordin"], &[]));
+        // The same grants again, as text: `targets` is renewed.
+        let out = set_grants(d, &[]);
+        ok(&out);
+        let text = stdout(&out);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                format!("set grants {second} (1 namespace) in repo").as_str(),
+                "unchanged; targets renewed",
+                "metadata: targets 3, index 4, snapshot 4, timestamp 4",
+            ]
+        );
+        // And back: a change says what the grants were.
+        grant(d, "alice", "\"*\"");
+        let out = set_grants(d, &[]);
+        ok(&out);
+        assert_eq!(
+            stdout(&out).lines().nth(1).unwrap(),
+            format!("before: {second}")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        ok(&publish(d, &["pkgs/app.ordin"], &[]));
+    }
+
+    #[test]
+    fn grants_need_the_targets_key_and_a_good_file() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        let mut args = vec![
+            "repo",
+            "grants",
+            "repo",
+            "grants.toml",
+            "--targets-key",
+            "root",
+            "--json",
+        ];
+        args.extend(ONLINE);
+        let out = ordin(d, &args);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            json(&out)["error"],
+            "the targets key given isn't one the repository trusts for targets"
+        );
+        // A grants file that breaks a rule says where, before any key is
+        // loaded or anything is made.
+        fs::write(
+            d.join("bad.toml"),
+            "[namespace.x]\nprovides = [\"a*b\"]\nkeys = []\n",
+        )
+        .unwrap();
+        let out = ordin(
+            d,
+            &[
+                "repo",
+                "grants",
+                "repo",
+                "bad.toml",
+                "--targets-key",
+                "missing",
+                "--index-key",
+                "missing",
+                "--snapshot-key",
+                "missing",
+                "--timestamp-key",
+                "missing",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).starts_with("ordin: error: bad.toml: "),
+            "{}",
+            stderr(&out)
+        );
+        fs::write(d.join("binary.toml"), b"\xff").unwrap();
+        let out = ordin(
+            d,
+            &[
+                "repo",
+                "init",
+                "new",
+                "--grants",
+                "binary.toml",
+                "--root-key",
+                "missing",
+                "--targets-key",
+                "missing",
+                "--index-key",
+                "missing",
+                "--snapshot-key",
+                "missing",
+                "--timestamp-key",
+                "missing",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            stderr(&out),
+            "ordin: error: binary.toml: isn't UTF-8 text\n"
+        );
+        assert!(!d.join("new").exists());
+    }
+
+    #[test]
+    fn keyless_packages_are_checked_against_the_trusted_root() {
+        const IDENTITY: &str =
+            "https://github.com/yoxela/ordin/.github/workflows/ci.yml@refs/pull/45/merge";
+        const ISSUER: &str = "https://token.actions.githubusercontent.com";
+        let dir = fixture();
+        let d = dir.path();
+        fs::write(
+            d.join("grants.toml"),
+            format!(
+                "[namespace.ci]\nprovides = [\"*\"]\nidentities = [{{ identity = \"{IDENTITY}\", issuer = \"{ISSUER}\" }}]\n"
+            ),
+        )
+        .unwrap();
+        ok(&init(d, &[]));
+        fs::write(
+            d.join("keyless.ordin"),
+            include_bytes!("../../ordin-archive/tests/data/keyless.ordin"),
+        )
+        .unwrap();
+        fs::write(
+            d.join("staging.json"),
+            sigstore_verify::trust_root::SIGSTORE_STAGING_TRUSTED_ROOT,
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let out = publish(d, &["keyless.ordin"], &["--trusted-root", "staging.json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).starts_with(&format!(
+                "ordin: error: keyless.ordin: none of its signers is granted every name it is listed under: {IDENTITY} from {ISSUER}: its bundle doesn't verify: "
+            )),
+            "{}",
+            stderr(&out)
+        );
+        // A file that isn't a trusted root is refused before any key is
+        // loaded.
+        let out = publish(d, &["keyless.ordin"], &["--trusted-root", "grants.toml"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).starts_with("ordin: error: grants.toml"),
+            "{}",
+            stderr(&out)
+        );
+        ok(&publish(d, &["keyless.ordin"], &[]));
     }
 }

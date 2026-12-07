@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Making a repository and publishing to it (ORD-300), checked as a
-//! client would read the result: through the TUF chain, to the index
-//! file, its shards, and each object and chunk they name.
+//! Making a repository and publishing to it (ORD-300), and its grants
+//! (ORD-301), checked as a client would read the result: through the TUF
+//! chain, to the grants, the index file, its shards, and each object and
+//! chunk they name.
 
 #[cfg(test)]
 mod publish {
@@ -16,12 +17,13 @@ mod publish {
     use ordin_archive::{Options as Write, Package, Source, write};
     use ordin_core::{Account, Digest, Facet, Mode};
     use ordin_manifest::Manifest;
+    use ordin_repo::grants::{Grants, Namespace};
     use ordin_repo::index::{IndexFile, Shard, decompress, shard_of};
     use ordin_repo::{
-        Created, Error, InitKeys, Lifetimes, LocalDir, OnlineKeys, Output, Published, RepoPath,
-        RoleKey, init, publish,
+        Created, Error, GrantKeys, GrantsSet, GrantsTarget, InitKeys, Lifetimes, LocalDir,
+        OnlineKeys, Output, Published, RepoPath, RoleKey, init, publish, set_grants,
     };
-    use ordin_sign::SecretKey;
+    use ordin_sign::{Pin, PublicKey, SecretKey, TrustedRoot};
     use ordin_tree::chunk::ChunkParams;
     use ordin_tree::{Entry, File, Kind, Tree, TreePath, Xattrs, file_digests};
     use ordin_tuf::{Current, IndexTarget, Location};
@@ -119,6 +121,21 @@ mod publish {
         out
     }
 
+    /// A namespace named `name` granting `provides` to `keys` and `pins`.
+    fn namespace(name: &str, provides: &[&str], keys: &[PublicKey], pins: &[Pin]) -> Namespace {
+        Namespace {
+            name: name.to_owned(),
+            provides: provides.iter().map(|p| (*p).to_owned()).collect(),
+            keys: keys.to_vec(),
+            identities: pins.to_vec(),
+        }
+    }
+
+    /// Grants of the namespaces `namespaces`.
+    fn grants(namespaces: Vec<Namespace>) -> Grants {
+        Grants::new(namespaces).unwrap()
+    }
+
     /// A repository with its keys, and a directory of packages.
     struct Repo {
         _dir: tempfile::TempDir,
@@ -126,6 +143,9 @@ mod publish {
         packages: PathBuf,
         keys: InitKeys,
         signer: SecretKey,
+        /// The grants it was made with: `signer` may publish anything.
+        grants: Grants,
+        sigstore: TrustedRoot,
         start: Timestamp,
     }
 
@@ -143,17 +163,43 @@ mod publish {
                 snapshot: role_key(),
                 timestamp: role_key(),
             };
+            let signer = SecretKey::generate().unwrap();
+            let grants = grants(vec![namespace("all", &["*"], &[signer.public_key()], &[])]);
             let start = Timestamp::now();
             let mut out = LocalDir::create(&path).unwrap();
-            init(&mut out, &keys, start, &Lifetimes::default()).unwrap();
+            let made = init(&mut out, &keys, &grants, start, &Lifetimes::default()).unwrap();
+            assert_eq!(made.grants, GrantsTarget::of(&grants.to_bytes()));
             Self {
                 _dir: dir,
                 path,
                 packages,
                 keys,
-                signer: SecretKey::generate().unwrap(),
+                signer,
+                grants,
+                sigstore: TrustedRoot::public_good().unwrap(),
                 start,
             }
+        }
+
+        fn grant_keys(&self) -> GrantKeys {
+            GrantKeys {
+                targets: self.keys.targets.clone(),
+                index: self.keys.index.clone(),
+                snapshot: self.keys.snapshot.clone(),
+                timestamp: self.keys.timestamp.clone(),
+            }
+        }
+
+        /// Makes `grants` the repository's, `seconds` after it was made.
+        fn set(&self, grants: &Grants, seconds: i64) -> Result<GrantsSet, ordin_repo::Error> {
+            let mut out = LocalDir::open(&self.path).unwrap();
+            set_grants(
+                &mut out,
+                grants,
+                &self.grant_keys(),
+                self.at(seconds),
+                &Lifetimes::default(),
+            )
         }
 
         fn online(&self) -> OnlineKeys {
@@ -193,6 +239,7 @@ mod publish {
                 out,
                 files,
                 &self.online(),
+                &self.sigstore,
                 self.at(seconds),
                 &Lifetimes::default(),
             )
@@ -256,6 +303,12 @@ mod publish {
         let repo = Repo::new();
         let current = repo.current();
         assert_eq!(current.versions, [1, 1, 1]);
+        assert_eq!(current.targets_version, 1);
+        assert_eq!(current.grants, GrantsTarget::of(&repo.grants.to_bytes()));
+        assert_eq!(
+            Grants::from_bytes(&current.grants_bytes).unwrap(),
+            repo.grants
+        );
         let index = repo.index();
         assert_eq!(index.snapshot, ordin_repo::snapshot_name(repo.start));
         assert_eq!(index.previous, None);
@@ -266,8 +319,9 @@ mod publish {
             let shard = Shard::from_compressed(&repo.object(&record.digest), record, n).unwrap();
             assert_eq!(shard, Shard::new(n));
         }
-        // Each shard, the index file, five metadata files and the lock.
-        assert_eq!(repo.files().len(), 256 + 1 + 5 + 1);
+        // Each shard, the index file, the grants file, five metadata
+        // files and the lock.
+        assert_eq!(repo.files().len(), 256 + 1 + 1 + 5 + 1);
     }
 
     #[test]
@@ -552,13 +606,18 @@ mod publish {
             assert!(versions.contains(&"1.0-1".to_owned()));
             assert!(entries.is_sorted_by(|a, b| a.manifest < b.manifest));
         }
-        // The first snapshot's index file is still there, unchanged.
+        // The first snapshot's index file is still there, unchanged, with
+        // the grants file.
         let files = repo.files();
         let names: Vec<&String> = files
             .keys()
-            .filter(|p| p.starts_with("snapshots/"))
+            .filter(|p| p.starts_with("snapshots/") && p.ends_with(".index.json"))
             .collect();
         assert_eq!(names.len(), 3);
+        assert_eq!(
+            files.keys().filter(|p| p.starts_with("snapshots/")).count(),
+            4
+        );
     }
 
     #[test]
@@ -738,6 +797,10 @@ mod publish {
         let target = IndexTarget::of(listed, &bytes);
         out.create(&RepoPath::snapshot(&target.file_name()).unwrap(), &bytes)
             .unwrap();
+        let bytes = repo.grants.to_bytes();
+        let grants = GrantsTarget::of(&bytes);
+        out.create(&RepoPath::snapshot(&grants.file_name()).unwrap(), &bytes)
+            .unwrap();
         let work = tempfile::tempdir().unwrap();
         let signed = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -747,6 +810,7 @@ mod publish {
                 work.path(),
                 &repo.keys,
                 &target,
+                &grants,
                 &repo.path.join("snapshots"),
                 repo.start,
                 &Lifetimes::default(),
@@ -834,14 +898,29 @@ mod publish {
         let mut online = repo.online();
         online.snapshot = role_key();
         let mut out = LocalDir::open(&repo.path).unwrap();
-        let e = publish(&mut out, &[], &online, repo.at(1), &Lifetimes::default()).unwrap_err();
+        let e = publish(
+            &mut out,
+            &[],
+            &online,
+            &repo.sigstore,
+            repo.at(1),
+            &Lifetimes::default(),
+        )
+        .unwrap_err();
         assert!(matches!(e, Error::Tuf(_)), "{e}");
         // A repository's roles each need their own key.
         let dir = tempfile::tempdir().unwrap();
         let mut keys = repo.keys.clone();
         keys.timestamp = keys.root.clone();
         let mut out = LocalDir::create(dir.path()).unwrap();
-        let e = init(&mut out, &keys, Timestamp::now(), &Lifetimes::default()).unwrap_err();
+        let e = init(
+            &mut out,
+            &keys,
+            &repo.grants,
+            Timestamp::now(),
+            &Lifetimes::default(),
+        )
+        .unwrap_err();
         assert!(matches!(e, Error::Tuf(_)), "{e}");
     }
 
@@ -960,14 +1039,28 @@ mod publish {
         assert!(entries.is_sorted_by(|a, b| a.manifest < b.manifest));
     }
 
+    /// A package this repository's CI `sigstore` job signed keylessly.
+    const KEYLESS: &[u8] = include_bytes!("../../ordin-archive/tests/data/keyless.ordin");
+
+    /// The identity that signed [`KEYLESS`], and its issuer.
+    fn keyless_pin() -> Pin {
+        Pin {
+            identity: "https://github.com/yoxela/ordin/.github/workflows/ci.yml@refs/pull/45/merge"
+                .to_owned(),
+            issuer: "https://token.actions.githubusercontent.com".to_owned(),
+        }
+    }
+
     #[test]
     fn a_keyless_package_is_published_with_its_bundle() {
         let repo = Repo::new();
-        let keyless = repo.add(
-            "keyless.ordin",
-            include_bytes!("../../ordin-archive/tests/data/keyless.ordin"),
-        );
-        let published = repo.publish(std::slice::from_ref(&keyless), 1).unwrap();
+        repo.set(
+            &grants(vec![namespace("ci", &["*"], &[], &[keyless_pin()])]),
+            1,
+        )
+        .unwrap();
+        let keyless = repo.add("keyless.ordin", KEYLESS);
+        let published = repo.publish(std::slice::from_ref(&keyless), 2).unwrap();
         let name = published.packages[0].identity.name.clone();
         let entry = &repo.shard(&name).keys[&name][0];
         assert_eq!(entry.keyless.len(), 1);
@@ -1035,5 +1128,252 @@ mod publish {
         let file = repo.add("long.ordin", &bytes);
         repo.publish(std::slice::from_ref(&file), 1).unwrap();
         assert_eq!(repo.shard(&long).keys[&long].len(), 1);
+    }
+
+    #[test]
+    fn one_signer_must_be_granted_every_name_a_package_is_listed_under() {
+        let repo = Repo::new();
+        let (alice, bob) = (
+            SecretKey::generate().unwrap(),
+            SecretKey::generate().unwrap(),
+        );
+        let (a, b) = (alice.public_key(), bob.public_key());
+        let bytes = package(
+            "web",
+            "1.0",
+            vec![file("/web", b"web")],
+            r#""provides":["cap:http = 1.1","file:/usr/bin/web","so:libweb.so.1"],"#,
+            &[&alice, &bob],
+        );
+        let web = repo.add("web.ordin", &bytes);
+        // Between them they are granted every name, but neither alone is.
+        repo.set(
+            &grants(vec![
+                namespace("alice", &["cap:*", "so:*", "web"], &[a], &[]),
+                namespace("bob", &["file:*"], &[b], &[]),
+            ]),
+            1,
+        )
+        .unwrap();
+        let before = repo.files();
+        let e = repo.publish(std::slice::from_ref(&web), 2).unwrap_err();
+        let mut why = [
+            (a, format!("key {a} isn't granted \"file:/usr/bin/web\"")),
+            (b, format!("key {b} isn't granted \"cap:http\"")),
+        ];
+        why.sort();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{}: none of its signers is granted every name it is listed under: {}; {}",
+                web.display(),
+                why[0].1,
+                why[1].1
+            )
+        );
+        assert!(matches!(e, Error::Refused { .. }));
+        assert_eq!(repo.files(), before, "a refused publish writes nothing");
+        // One signer granted everything through two namespaces is enough.
+        repo.set(
+            &grants(vec![
+                namespace("http", &["cap:http", "web"], &[a], &[]),
+                namespace("lib", &["file:/usr/bin/*", "so:lib*"], &[a], &[]),
+                namespace("bob", &["file:*"], &[b], &[]),
+            ]),
+            3,
+        )
+        .unwrap();
+        let published = repo.publish(std::slice::from_ref(&web), 4).unwrap();
+        assert!(published.packages[0].added);
+        // A key no namespace lists is granted nothing.
+        let carol = SecretKey::generate().unwrap();
+        let lib = repo.add(
+            "lib.ordin",
+            &package("lib", "1", vec![file("/lib", b"lib")], "", &[&carol]),
+        );
+        assert_eq!(
+            repo.publish(std::slice::from_ref(&lib), 5)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "{}: none of its signers is granted every name it is listed under: key {} isn't granted \"lib\"",
+                lib.display(),
+                carol.public_key()
+            )
+        );
+    }
+
+    #[test]
+    fn a_package_already_in_the_snapshot_isnt_checked_again() {
+        let repo = Repo::new();
+        let one = web(&repo, "1.0", 1, &[&repo.signer]);
+        repo.publish(std::slice::from_ref(&one), 1).unwrap();
+        repo.set(
+            &grants(vec![namespace(
+                "other",
+                &["other"],
+                &[repo.signer.public_key()],
+                &[],
+            )]),
+            2,
+        )
+        .unwrap();
+        let again = repo.publish(std::slice::from_ref(&one), 3).unwrap();
+        assert!(!again.packages[0].added);
+        assert_eq!(again.total, 1);
+        let two = web(&repo, "2.0", 1, &[&repo.signer]);
+        let e = repo.publish(&[one, two.clone()], 4).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{}: none of its signers is granted every name it is listed under: key {} isn't granted \"cap:http\"",
+                two.display(),
+                repo.signer.public_key()
+            )
+        );
+    }
+
+    #[test]
+    fn a_keyless_signer_is_its_pinned_identity_verified() {
+        let mut repo = Repo::new();
+        let keyless = repo.add("keyless.ordin", KEYLESS);
+        let pin = keyless_pin();
+        let refusal = |e: Error| {
+            let prefix = format!(
+                "{}: none of its signers is granted every name it is listed under: ",
+                keyless.display()
+            );
+            let text = e.to_string();
+            assert!(text.starts_with(&prefix), "{text}");
+            text[prefix.len()..].to_owned()
+        };
+        // Not pinned: never verified, and granted nothing.
+        let e = repo.publish(std::slice::from_ref(&keyless), 1).unwrap_err();
+        assert_eq!(
+            refusal(e),
+            format!("{} from {} isn't in the grants", pin.identity, pin.issuer)
+        );
+        // Pinned, but not granted its name.
+        repo.set(
+            &grants(vec![namespace(
+                "ci",
+                &["web"],
+                &[],
+                std::slice::from_ref(&pin),
+            )]),
+            2,
+        )
+        .unwrap();
+        let e = repo.publish(std::slice::from_ref(&keyless), 3).unwrap_err();
+        let why = refusal(e);
+        assert!(
+            why.starts_with(&format!(
+                "{} from {} isn't granted \"",
+                pin.identity, pin.issuer
+            )),
+            "{why}"
+        );
+        // Pinned and granted, against a trusted root its bundle doesn't
+        // verify against.
+        repo.set(
+            &grants(vec![namespace(
+                "ci",
+                &["*"],
+                &[],
+                std::slice::from_ref(&pin),
+            )]),
+            4,
+        )
+        .unwrap();
+        repo.sigstore = TrustedRoot::from_json(
+            sigstore_verify::trust_root::SIGSTORE_STAGING_TRUSTED_ROOT.as_bytes(),
+        )
+        .unwrap();
+        let before = repo.files();
+        let e = repo.publish(std::slice::from_ref(&keyless), 5).unwrap_err();
+        let why = refusal(e);
+        assert!(
+            why.starts_with(&format!(
+                "{} from {}: its bundle doesn't verify: ",
+                pin.identity, pin.issuer
+            )),
+            "{why}"
+        );
+        assert_eq!(repo.files(), before);
+        repo.sigstore = TrustedRoot::public_good().unwrap();
+        repo.publish(std::slice::from_ref(&keyless), 6).unwrap();
+    }
+
+    #[test]
+    fn grants_change_with_the_targets_key_and_leave_the_snapshot() {
+        let repo = Repo::new();
+        let before = repo.current();
+        let next = grants(vec![namespace(
+            "web",
+            &["cap:*", "web"],
+            &[repo.signer.public_key()],
+            &[],
+        )]);
+        let set = repo.set(&next, 1).unwrap();
+        assert_eq!(set.previous, before.grants);
+        assert_eq!(set.grants, GrantsTarget::of(&next.to_bytes()));
+        assert_eq!(set.versions, [2, 2, 2, 2]);
+        let after = repo.current();
+        assert_eq!(after.targets_version, 2);
+        assert_eq!(after.versions, [2, 2, 2]);
+        assert_eq!(after.grants, set.grants);
+        assert_eq!(Grants::from_bytes(&after.grants_bytes).unwrap(), next);
+        assert_eq!((after.index, after.bytes), (before.index, before.bytes));
+        // The same grants again renew `targets`; their file is already
+        // there. A version an interrupted change left is skipped.
+        fs::write(repo.path.join("metadata/3.targets.json"), b"").unwrap();
+        let again = repo.set(&next, 2).unwrap();
+        assert_eq!(again.previous, again.grants);
+        assert_eq!(again.versions, [4, 3, 3, 3]);
+        assert_eq!(repo.current().targets_version, 4);
+        // A publish now goes by the new grants.
+        let one = web(&repo, "1.0", 1, &[&repo.signer]);
+        repo.publish(&[one], 3).unwrap();
+        let lib = repo.add(
+            "lib.ordin",
+            &package("lib", "1", vec![file("/lib", b"lib")], "", &[&repo.signer]),
+        );
+        assert!(matches!(
+            repo.publish(&[lib], 4).unwrap_err(),
+            Error::Refused { .. }
+        ));
+    }
+
+    #[test]
+    fn grants_change_only_with_the_repositorys_keys_and_never_overwrite() {
+        let repo = Repo::new();
+        let before = repo.current();
+        let next = grants(vec![namespace(
+            "none",
+            &["x"],
+            &[repo.signer.public_key()],
+            &[],
+        )]);
+        let mut keys = repo.grant_keys();
+        keys.targets = repo.keys.index.clone();
+        let mut out = LocalDir::open(&repo.path).unwrap();
+        let e = set_grants(&mut out, &next, &keys, repo.at(1), &Lifetimes::default()).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the targets key given isn't one the repository trusts for targets"
+        );
+        drop(out);
+        assert_eq!(repo.current().grants, before.grants);
+        // A file under the grants file's name that isn't it.
+        let target = GrantsTarget::of(&next.to_bytes());
+        let path = RepoPath::snapshot(&target.file_name()).unwrap();
+        fs::write(repo.path.join(path.to_string()), b"{}").unwrap();
+        let e = repo.set(&next, 2).unwrap_err();
+        assert!(matches!(e, Error::Corrupt { .. }), "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!("{path}: isn't the file its name says; it is never overwritten")
+        );
+        assert_eq!(fs::read(repo.path.join(path.to_string())).unwrap(), b"{}");
     }
 }
