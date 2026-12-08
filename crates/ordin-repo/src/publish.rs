@@ -122,7 +122,7 @@ pub struct Published {
 }
 
 /// Runs `f` to its end on a runtime of its own.
-fn run<F: Future>(f: F) -> Result<F::Output, Error> {
+pub(crate) fn run<F: Future>(f: F) -> Result<F::Output, Error> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -135,7 +135,7 @@ fn work_dir() -> Result<tempfile::TempDir, Error> {
     tempfile::tempdir().map_err(|e| Error::Repo(format!("no temporary directory: {e}")))
 }
 
-fn format_error(path: impl std::fmt::Display) -> impl FnOnce(FormatError) -> Error {
+pub(crate) fn format_error(path: impl std::fmt::Display) -> impl FnOnce(FormatError) -> Error {
     move |e| Error::corrupt(path, e.0)
 }
 
@@ -276,7 +276,7 @@ pub fn init(
 }
 
 /// The repository's first root, which every chain starts from.
-fn first_root(out: &mut dyn Output) -> Result<Vec<u8>, Error> {
+pub(crate) fn first_root(out: &mut dyn Output) -> Result<Vec<u8>, Error> {
     out.read(&RepoPath::metadata(ROOT)?, MAX_ROOT)?
         .ok_or_else(|| {
             Error::Repo(format!(

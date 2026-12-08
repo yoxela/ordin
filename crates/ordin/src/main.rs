@@ -265,6 +265,17 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(&e, args.json),
         },
+        Command::Repo(RepoCommand::Gc(args)) => match repo::gc(&args) {
+            Ok(cleaned) => {
+                if args.json {
+                    output::print(&output::repo::gc_json(&cleaned), &[]);
+                } else {
+                    output::print(&output::repo::gc_text(&cleaned), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
         Command::Repo(RepoCommand::Publish(args)) => match repo::publish(&args) {
             Ok(done) => {
                 if args.json {

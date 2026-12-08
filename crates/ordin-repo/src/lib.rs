@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Repositories: their layout, index shards, and publishing (ORD-300).
+//! Repositories: their layout, index shards, publishing (ORD-300), and
+//! retention and garbage collection (ORD-302).
 //!
-//! The format is `FORMAT.md` in this crate. [`init`] makes a repository
-//! and [`publish`] adds a snapshot to one, through an [`Output`]: a
+//! The format is `FORMAT.md` in this crate. [`init`] makes a repository,
+//! [`publish`] adds a snapshot to one, and [`collect`] removes what no
+//! kept snapshot reaches, through an [`Output`]: a
 //! [`LocalDir`] here, and a registry later. TUF metadata is made and
 //! checked by `ordin-tuf`.
 //!
@@ -13,6 +15,7 @@
 //! interrupted at any point leaves only files that nothing refers to yet.
 
 mod error;
+mod gc;
 pub mod grants;
 pub mod index;
 mod layout;
@@ -21,10 +24,11 @@ mod output;
 mod publish;
 
 pub use error::Error;
+pub use gc::{Collected, DEFAULT_GRACE_DAYS, DEFAULT_WINDOW_DAYS, Retention, Swept, collect};
 pub use layout::{
     CHUNKS, LOCK, METADATA, OBJECTS, RepoPath, SNAPSHOTS, TEMP_PREFIX, snapshot_name, snapshot_time,
 };
 pub use local::LocalDir;
 pub use ordin_tuf::{GrantKeys, GrantsTarget, InitKeys, Lifetimes, OnlineKeys, RoleKey};
-pub use output::{Created, Output};
+pub use output::{Created, Kind, Listed, Output};
 pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};

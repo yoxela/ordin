@@ -2,15 +2,19 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! A repository in a local directory: its lock, its checks, and how it
-//! reads and writes files.
+//! reads, writes, lists and removes files.
 
 #[cfg(test)]
 mod local {
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
 
-    use ordin_repo::{Created, Error, LocalDir, Output, RepoPath};
+    use jiff::{SignedDuration, Timestamp};
+    use ordin_repo::{Created, Error, Kind, LocalDir, Output, RepoPath};
 
     fn dir() -> (tempfile::TempDir, PathBuf) {
         let t = tempfile::tempdir().unwrap();
@@ -274,5 +278,117 @@ mod local {
             "objects/blake3: Permission denied (os error 13)"
         );
         fs::set_permissions(&blake3, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn io_error(e: Error) -> (String, String) {
+        match e {
+            Error::Io { path, why } => (path, why),
+            e => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn a_directory_is_listed_by_name_and_a_file_removed() {
+        let (_t, root) = dir();
+        let mut out = LocalDir::create(&root).unwrap();
+        // A directory that isn't there holds nothing.
+        assert_eq!(out.list("objects/blake3").unwrap(), []);
+        let started = Timestamp::now()
+            .checked_sub(SignedDuration::from_secs(2))
+            .unwrap();
+        let ab = "objects/blake3/ab";
+        out.create(&path(ab, "b"), b"two").unwrap();
+        out.create(&path(ab, "a"), b"one!").unwrap();
+        let on_disk = root.join(ab);
+        fs::create_dir(on_disk.join("d")).unwrap();
+        symlink("a", on_disk.join("c")).unwrap();
+        // A name that isn't UTF-8 is left out.
+        fs::write(on_disk.join(OsStr::from_bytes(b"e\xff")), b"x").unwrap();
+        let listed = out.list(ab).unwrap();
+        let ended = Timestamp::now()
+            .checked_add(SignedDuration::from_secs(2))
+            .unwrap();
+        let seen: Vec<(&str, Kind)> = listed.iter().map(|l| (l.name.as_str(), l.kind)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("a", Kind::File),
+                ("b", Kind::File),
+                ("c", Kind::Other),
+                ("d", Kind::Dir)
+            ]
+        );
+        assert_eq!((listed[0].size, listed[1].size), (4, 3));
+        for l in &listed {
+            assert!(l.modified > started && l.modified < ended, "{l:?}");
+        }
+        assert_eq!(
+            out.list("objects/blake3").unwrap()[0].name,
+            "ab",
+            "a directory's own directory"
+        );
+
+        // A time the clock can't give never seems old.
+        let far = SystemTime::UNIX_EPOCH + Duration::from_secs(400_000_000_000);
+        fs::File::options()
+            .write(true)
+            .open(on_disk.join("b"))
+            .unwrap()
+            .set_modified(far)
+            .unwrap();
+        let stored = fs::metadata(on_disk.join("b")).unwrap().modified().unwrap();
+        let expected = Timestamp::try_from(stored).unwrap_or(Timestamp::MAX);
+        assert_eq!(out.list(ab).unwrap()[1].modified, expected);
+
+        // A name the repository can't have, or that isn't a directory.
+        for bad in ["", "../x", "objects/.hidden", "objects//ab", "/objects"] {
+            assert_eq!(
+                repo_error(out.list(bad).unwrap_err()),
+                format!("{bad} can't name a directory in a repository")
+            );
+        }
+        assert_eq!(
+            io_error(out.list("objects/blake3/ab/a").unwrap_err()),
+            (
+                "objects/blake3/ab/a".to_owned(),
+                "isn't a directory".to_owned()
+            )
+        );
+
+        out.remove(&path(ab, "a")).unwrap();
+        assert!(!on_disk.join("a").exists());
+        // The link is removed, not what it points at.
+        out.remove(&path(ab, "c")).unwrap();
+        assert!(on_disk.join("b").exists());
+        let (p, _) = io_error(out.remove(&path(ab, "a")).unwrap_err());
+        assert_eq!(p, "objects/blake3/ab/a");
+        let (p, _) = io_error(out.remove(&path(ab, "d")).unwrap_err());
+        assert_eq!(p, "objects/blake3/ab/d");
+        assert!(on_disk.join("d").is_dir());
+        assert_eq!(
+            io_error(out.remove(&path("objects/blake3/cd", "a")).unwrap_err()),
+            ("objects/blake3/cd/a".to_owned(), "isn't there".to_owned())
+        );
+    }
+
+    #[test]
+    fn inspecting_takes_the_lock_and_leaves_temporary_files() {
+        let (_t, root) = dir();
+        drop(LocalDir::create(&root).unwrap());
+        let temp = root.join("objects/blake3/ab/.tmp-c");
+        fs::create_dir_all(temp.parent().unwrap()).unwrap();
+        fs::write(&temp, b"half").unwrap();
+        let held = LocalDir::inspect(&root).unwrap();
+        assert!(temp.exists());
+        assert_eq!(
+            repo_error(LocalDir::open(&root).unwrap_err()),
+            format!(
+                "{}: another publish holds the repository's lock",
+                root.display()
+            )
+        );
+        drop(held);
+        drop(LocalDir::open(&root).unwrap());
+        assert!(!temp.exists());
     }
 }

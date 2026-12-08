@@ -22,3 +22,19 @@ fn a_temporary_name_is_the_prefix_and_random_lowercase_letters() {
     assert_eq!(unique.len(), names.len());
     assert!(letters.bytes().any(|b| b > b'm'), "{letters}");
 }
+
+#[test]
+fn a_listing_needs_each_files_type_size_and_time() {
+    require_details(DETAILS.bits(), "a").unwrap();
+    require_details(DETAILS.union(StatxFlags::INO).bits(), "a").unwrap();
+    for missing in [StatxFlags::TYPE, StatxFlags::SIZE, StatxFlags::MTIME] {
+        let mask = DETAILS.difference(missing).bits();
+        assert_eq!(
+            require_details(mask, "objects/ab/c")
+                .unwrap_err()
+                .to_string(),
+            "objects/ab/c: the kernel didn't give its type, size and modification time",
+            "{missing:?}"
+        );
+    }
+}
