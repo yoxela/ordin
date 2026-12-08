@@ -112,6 +112,10 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 - ORD-210: the lock, in `ordin-plan`: canonical JSON with a strict reader and its identity, documented in `crates/ordin-plan/LOCK.md`, with a `lock_parse` fuzz target.
 - ORD-210: `cargo xtask solve-sample [--update]` converts a pinned Debian trixie index (checked by SHA-256, decompressed with `xz`) into the solver's real test data, `crates/ordin-solve/tests/data/trixie-server.jsonl`. CI checks the committed file on every pull request.
 
+### Changed
+
+- `cargo deny` no longer warns about duplicate crates. Each old version comes from the latest release of what links it, so no update removes it: tough 0.24.0 needs pem 3, which needs base64 0.22; cms 0.2.3, der 0.7 and x509-cert 0.2, under sigstore 0.17, need const-oid 0.9; petgraph 0.8.3 needs hashbrown 0.15, which needs foldhash 0.1; and aws-lc-rs 1.19.0 needs untrusted 0.7. `deny.toml` skips exactly `pem@3.0.6`, `base64@0.22.1`, `const-oid@0.9.6`, `hashbrown@0.15.5`, `foldhash@0.1.5` and `untrusted@0.7.1`, each with its reason, so any other duplicate, or a newer version of one of these, still warns.
+
 ### Fixed
 
 - Five mutants the nightly mutation run missed. Three were in `ordin-solve`'s `constrains`, which decides whether a condition can be a resolvo conditional requirement: since the ORD-210 fix, a wrong answer is caught by the lock check and solved again, so no lock shows it, and the function now has tests of its own. Two were the store's calls to the kernel's fs-verity, whose tests had no fs-verity file system in the nightly run; its mutants jobs now mount one, as the pull request's mutation run does.
