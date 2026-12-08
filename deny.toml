@@ -45,6 +45,21 @@ skip = [
     # only built on x86_64, for ed25519-dalek's SIMD backend; everything
     # else uses syn 3.
     { crate = "syn@2.0.119", reason = "curve25519-dalek-derive 0.1.1 (via ed25519-dalek) still uses syn 2" },
+    # tough 0.24.0, the latest, needs pem ^3, and pem 3 base64 0.22;
+    # sigstore uses pem 4 and base64 0.23.
+    { crate = "pem@3.0.6", reason = "tough 0.24.0 (via ordin-tuf) still uses pem 3" },
+    { crate = "base64@0.22.1", reason = "pem 3.0.6 (via tough 0.24.0) still uses base64 0.22" },
+    # cms 0.2.3, the latest, needs const-oid ^0.9, and sigstore 0.17 and
+    # 0.18 still use der 0.7 and x509-cert 0.2, which do too; digest 0.11
+    # uses const-oid 0.10.
+    { crate = "const-oid@0.9.6", reason = "cms 0.2.3, der 0.7 and x509-cert 0.2 (via sigstore 0.17) still use const-oid 0.9" },
+    # petgraph 0.8.3, the latest, needs hashbrown ^0.15, which uses
+    # foldhash 0.1; indexmap uses hashbrown 0.17.
+    { crate = "hashbrown@0.15.5", reason = "petgraph 0.8.3 (via ordin-solve and resolvo) still uses hashbrown 0.15" },
+    { crate = "foldhash@0.1.5", reason = "hashbrown 0.15.5 (via petgraph 0.8.3) still uses foldhash 0.1" },
+    # aws-lc-rs 1.19.0, the latest, needs untrusted ^0.7.1; rustls-webpki
+    # uses untrusted 0.9.
+    { crate = "untrusted@0.7.1", reason = "aws-lc-rs 1.19.0 (via ordin-tuf and rustls) still uses untrusted 0.7" },
 ]
 
 [sources]
