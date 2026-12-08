@@ -15,14 +15,16 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use rustix::fs::{
     self as sys, AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags,
+    StatxFlags,
 };
 use rustix::io::Errno;
 
 use crate::error::Error;
-use crate::layout::{CHUNKS, LOCK, METADATA, OBJECTS, RepoPath, SNAPSHOTS, TEMP_PREFIX};
-use crate::output::{Created, Output};
+use crate::layout::{CHUNKS, LOCK, METADATA, OBJECTS, RepoPath, SNAPSHOTS, TEMP_PREFIX, dir_ok};
+use crate::output::{Created, Kind, Listed, Output};
 
 /// A file's mode: anyone may read a repository.
 const FILE_MODE: u32 = 0o644;
@@ -41,6 +43,24 @@ const DIR_OPEN: OFlags = OFlags::RDONLY
 const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_MAGICLINKS);
+
+/// What listing a directory needs to know about each name.
+const DETAILS: StatxFlags = StatxFlags::TYPE
+    .union(StatxFlags::SIZE)
+    .union(StatxFlags::MTIME);
+
+/// Refuses an answer from the kernel that lacks part of [`DETAILS`]: a
+/// file whose time is missing must never seem old enough to remove.
+fn require_details(mask: u32, shown: &str) -> Result<(), Error> {
+    if StatxFlags::from_bits_retain(mask).contains(DETAILS) {
+        Ok(())
+    } else {
+        Err(io(
+            shown,
+            "the kernel didn't give its type, size and modification time",
+        ))
+    }
+}
 
 /// How many random letters a temporary name has.
 const TEMP_LETTERS: usize = 16;
@@ -142,6 +162,17 @@ impl LocalDir {
         let dir = Self::lock(path)?;
         dir.sweep()?;
         Ok(dir)
+    }
+
+    /// Opens the repository at `path` and takes its lock, leaving every
+    /// file as it is: for a look that must change nothing, such as a dry
+    /// run of garbage collection.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    pub fn inspect(path: &Path) -> Result<Self, Error> {
+        Self::lock(path)
     }
 
     /// Opens the empty directory `path` to make a repository in, and takes
@@ -411,6 +442,56 @@ impl Output for LocalDir {
         let dir = self.make_dir(path.dir())?;
         let temp = Self::write_temp(&dir, path, bytes)?;
         Self::rename(&dir, &temp, path, RenameFlags::empty()).map(|_| ())
+    }
+
+    fn list(&mut self, dir: &str) -> Result<Vec<Listed>, Error> {
+        if !dir_ok(dir) {
+            return Err(Error::Repo(format!(
+                "{dir} can't name a directory in a repository"
+            )));
+        }
+        let Some(fd) = self.open_dir(dir)? else {
+            return Ok(Vec::new());
+        };
+        let mut listed = Vec::new();
+        for entry in sys::Dir::read_from(&fd).map_err(|e| io(dir, e))? {
+            let entry = entry.map_err(|e| io(dir, e))?;
+            let name = entry.file_name();
+            if name == c"." || name == c".." {
+                continue;
+            }
+            let Ok(text) = name.to_str() else {
+                continue;
+            };
+            let shown = || format!("{dir}/{text}");
+            let stat = sys::statx(&fd, name, AtFlags::SYMLINK_NOFOLLOW, DETAILS)
+                .map_err(|e| io(shown(), e))?;
+            require_details(stat.stx_mask, &shown())?;
+            let kind = match FileType::from_raw_mode(u32::from(stat.stx_mode)) {
+                FileType::RegularFile => Kind::File,
+                FileType::Directory => Kind::Dir,
+                _ => Kind::Other,
+            };
+            let modified = i32::try_from(stat.stx_mtime.tv_nsec)
+                .ok()
+                .and_then(|nanos| Timestamp::new(stat.stx_mtime.tv_sec, nanos).ok())
+                .unwrap_or(Timestamp::MAX);
+            listed.push(Listed {
+                name: text.to_owned(),
+                kind,
+                size: stat.stx_size,
+                modified,
+            });
+        }
+        listed.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(listed)
+    }
+
+    fn remove(&mut self, path: &RepoPath) -> Result<(), Error> {
+        let dir = self
+            .open_dir(path.dir())?
+            .ok_or_else(|| io(path, "isn't there"))?;
+        sys::unlinkat(&dir, path.name(), AtFlags::empty()).map_err(|e| io(path, e))
     }
 }
 

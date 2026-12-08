@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! `ordin repo init` and `ordin repo publish` (ORD-300), and `ordin repo
-//! grants` (ORD-301), with keys from `ordin key generate` and packages
-//! from `ordin pack` and `ordin sign`.
+//! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
+//! grants` (ORD-301) and `ordin repo gc` (ORD-302), with keys from `ordin
+//! key generate` and packages from `ordin pack` and `ordin sign`.
 
 #[cfg(test)]
 mod repo {
@@ -561,5 +561,144 @@ mod repo {
             stderr(&out)
         );
         ok(&publish(d, &["keyless.ordin"], &[]));
+    }
+
+    /// Every file below `dir`, by path, with its bytes.
+    fn files(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    let name = path.strip_prefix(base).unwrap().display().to_string();
+                    out.insert(name, fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+
+    #[test]
+    fn gc_removes_what_no_kept_snapshot_reaches() {
+        let dir = fixture();
+        let d = dir.path();
+        let made = init(d, &["--json"]);
+        ok(&made);
+        let first = json(&made)["snapshot"].as_str().unwrap().to_owned();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let out = publish(d, &["pkgs/app.ordin"], &["--json"]);
+        ok(&out);
+        let current = json(&out)["snapshot"].as_str().unwrap().to_owned();
+        let before = files(&d.join("repo"));
+
+        // By default both snapshots are within the window.
+        let out = ordin(d, &["repo", "gc", "repo", "--dry-run", "--json"]);
+        ok(&out);
+        let c = json(&out);
+        assert_eq!(c["kept"], serde_json::json!([current, first]));
+        assert_eq!(c["removed"], serde_json::json!([]));
+        assert_eq!(c["dry_run"], true);
+        let out = ordin(d, &["repo", "gc", "repo", "--dry-run"]);
+        ok(&out);
+        assert!(
+            stdout(&out).contains(&format!(
+                "\nkept snapshots: {current} (current), {first}\nwould remove snapshots: none\n"
+            )),
+            "{}",
+            stdout(&out)
+        );
+
+        // With no window and no grace, the first goes, with the shards the
+        // publish replaced.
+        let gc = |extra: &[&str]| {
+            let mut args = vec!["repo", "gc", "repo", "--window", "0", "--grace", "0"];
+            args.extend(extra);
+            ordin(d, &args)
+        };
+        let out = gc(&["--dry-run", "--json"]);
+        ok(&out);
+        let c = json(&out);
+        assert_eq!(files(&d.join("repo")), before);
+        assert_eq!(c["repository"], "repo");
+        assert_eq!(c["current"], current.as_str());
+        assert_eq!(c["kept"], serde_json::json!([current]));
+        assert_eq!(c["removed"], serde_json::json!([first]));
+        assert_eq!(c["waiting"], serde_json::json!([]));
+        assert_eq!(c["snapshots"]["removed"], 1);
+        let shards = c["objects"]["removed"].as_u64().unwrap();
+        assert!(shards >= 1, "{c}");
+        assert_eq!(c["chunks"]["removed"], 0);
+        assert_eq!(c["objects"]["waiting"], 0);
+        let size = c["snapshots"]["removed_bytes"].as_u64().unwrap()
+            + c["objects"]["removed_bytes"].as_u64().unwrap();
+
+        let out = gc(&["--dry-run"]);
+        ok(&out);
+        let shown = |n: u64| {
+            if n < 1024 {
+                format!("{n} B")
+            } else {
+                format!("{:.1} KiB", n as f64 / 1024.0)
+            }
+        };
+        let plural = if shards == 1 { "object" } else { "objects" };
+        assert_eq!(
+            stdout(&out),
+            format!(
+                "repository repo\nkept snapshots: {current} (current)\nwould remove snapshots: {first}\nwould remove 1 index file, {shards} {plural} and 0 chunks, {}\nleft until older than the grace: 0 index files, 0 objects and 0 chunks, 0 B\n",
+                shown(size)
+            )
+        );
+        assert_eq!(files(&d.join("repo")), before);
+
+        let out = gc(&[]);
+        ok(&out);
+        assert!(
+            stdout(&out).contains(&format!(
+                "\nremoved snapshots: {first}\nremoved 1 index file, "
+            )),
+            "{}",
+            stdout(&out)
+        );
+        let after = files(&d.join("repo"));
+        assert_eq!(
+            before.len() - after.len(),
+            usize::try_from(shards).unwrap() + 1
+        );
+        // Nothing is left to remove, and the repository is published to as
+        // before.
+        let out = gc(&[]);
+        ok(&out);
+        assert!(
+            stdout(&out).contains(
+                "\nremoved snapshots: none\nremoved 0 index files, 0 objects and 0 chunks, 0 B\n"
+            ),
+            "{}",
+            stdout(&out)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        pack(d, "lib", "1.0");
+        ok(&publish(d, &["pkgs/lib.ordin"], &[]));
+
+        // Only a repository is collected.
+        let out = ordin(d, &["repo", "gc", "pkgs"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("pkgs")
+                && stderr(&out).contains("isn't a repository: it has no metadata/1.root.json"),
+            "{}",
+            stderr(&out)
+        );
+        let out = ordin(d, &["repo", "gc", "pkgs", "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            json(&out)["error"]
+                .as_str()
+                .unwrap()
+                .contains("isn't a repository")
+        );
     }
 }

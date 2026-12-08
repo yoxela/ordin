@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Making a repository and publishing to it (ORD-300), and its grants
-//! (ORD-301), checked as a client would read the result: through the TUF
-//! chain, to the grants, the index file, its shards, and each object and
-//! chunk they name.
+//! Making a repository and publishing to it (ORD-300), its grants
+//! (ORD-301), and retention and garbage collection (ORD-302), checked as a
+//! client would read the result: through the TUF chain, to the grants, the
+//! index file, its shards, and each object and chunk they name.
 
 #[cfg(test)]
 mod publish {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::io::{self, Cursor};
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
 
     use jiff::{SignedDuration, Timestamp};
     use ordin_archive::{Options as Write, Package, Source, write};
@@ -20,13 +22,16 @@ mod publish {
     use ordin_repo::grants::{Grants, Namespace};
     use ordin_repo::index::{IndexFile, Shard, decompress, shard_of};
     use ordin_repo::{
-        Created, Error, GrantKeys, GrantsSet, GrantsTarget, InitKeys, Lifetimes, LocalDir,
-        OnlineKeys, Output, Published, RepoPath, RoleKey, init, publish, set_grants,
+        Collected, Created, Error, GrantKeys, GrantsSet, GrantsTarget, InitKeys, Lifetimes, Listed,
+        LocalDir, OnlineKeys, Output, Published, RepoPath, Retention, RoleKey, Swept, collect,
+        init, publish, set_grants, snapshot_name, snapshot_time,
     };
     use ordin_sign::{Pin, PublicKey, SecretKey, TrustedRoot};
     use ordin_tree::chunk::ChunkParams;
     use ordin_tree::{Entry, File, Kind, Tree, TreePath, Xattrs, file_digests};
     use ordin_tuf::{Current, IndexTarget, Location};
+
+    const DAY: i64 = 86_400;
 
     fn role_key() -> RoleKey {
         RoleKey::new(SecretKey::generate().unwrap())
@@ -85,6 +90,33 @@ mod publish {
         extra: &str,
         keys: &[&SecretKey],
     ) -> Vec<u8> {
+        licensed(name, version, files, extra, &BTreeMap::new(), keys)
+    }
+
+    /// As [`package`], with the license texts `licenses` by SPDX ID, all of
+    /// them its license; none is `NONE`.
+    fn licensed(
+        name: &str,
+        version: &str,
+        files: Vec<(Entry, Vec<u8>)>,
+        extra: &str,
+        licenses: &BTreeMap<String, Vec<u8>>,
+        keys: &[&SecretKey],
+    ) -> Vec<u8> {
+        let license = if licenses.is_empty() {
+            r#"{"spdx":"NONE"}"#.to_owned()
+        } else {
+            let ids: Vec<&str> = licenses.keys().map(String::as_str).collect();
+            let texts: Vec<String> = licenses
+                .iter()
+                .map(|(id, text)| format!(r#""{id}":"{}""#, Digest::blake3(text)))
+                .collect();
+            format!(
+                r#"{{"spdx":"{}","texts":{{{}}}}}"#,
+                ids.join(" AND "),
+                texts.join(",")
+            )
+        };
         let size: u64 = files.iter().map(|(_, b)| b.len() as u64).sum();
         let content = Files(
             files
@@ -94,7 +126,7 @@ mod publish {
         );
         let tree = Tree::new(files.into_iter().map(|(e, _)| e).collect()).unwrap();
         let manifest = Manifest::from_json(&format!(
-            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"{version}","release":"1"}},"kind":"base","arch":"x86_64","summary":"A test package","license":{{"spdx":"NONE"}},{extra}"facets":{{"runtime":{{"tree":"{}","size":{size}}}}}}}"#,
+            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"{version}","release":"1"}},"kind":"base","arch":"x86_64","summary":"A test package","license":{license},{extra}"facets":{{"runtime":{{"tree":"{}","size":{size}}}}}}}"#,
             tree.digest().unwrap(),
         ))
         .unwrap();
@@ -107,7 +139,7 @@ mod publish {
             &Package {
                 manifest: &manifest,
                 trees: &trees,
-                licenses: &BTreeMap::new(),
+                licenses,
                 chunking: ChunkParams::new(64, 256, 1024, 256, 1).unwrap(),
                 signatures: &signatures,
                 bundles: &[],
@@ -481,6 +513,12 @@ mod publish {
                 Ok(())
             }
         }
+        fn list(&mut self, dir: &str) -> Result<Vec<Listed>, Error> {
+            self.inner.list(dir)
+        }
+        fn remove(&mut self, path: &RepoPath) -> Result<(), Error> {
+            self.inner.remove(path)
+        }
     }
 
     /// `web` at `version`, with a large file of `seed`'s noise.
@@ -834,6 +872,16 @@ mod publish {
                 .ends_with(".index.json: is snapshot 20200101T000000Z's index file"),
             "{e}"
         );
+        // Garbage collection refuses it too, and removes nothing.
+        let before = repo.files();
+        let e = gc(&repo, &Retention::days(0, 0), repo.at(1), false).unwrap_err();
+        assert!(matches!(e, Error::Corrupt { .. }), "{e}");
+        assert!(
+            e.to_string()
+                .ends_with(".index.json: is snapshot 20200101T000000Z's index file"),
+            "{e}"
+        );
+        assert_eq!(repo.files(), before);
     }
 
     #[test]
@@ -1375,5 +1423,483 @@ mod publish {
             format!("{path}: isn't the file its name says; it is never overwritten")
         );
         assert_eq!(fs::read(repo.path.join(path.to_string())).unwrap(), b"{}");
+    }
+
+    /// Collects `repo`'s garbage at `now`. A dry run opens it without
+    /// sweeping temporary files, as `ordin repo gc --dry-run` does.
+    fn gc(
+        repo: &Repo,
+        retention: &Retention,
+        now: Timestamp,
+        dry_run: bool,
+    ) -> Result<Collected, Error> {
+        let mut out = if dry_run {
+            LocalDir::inspect(&repo.path)
+        } else {
+            LocalDir::open(&repo.path)
+        }
+        .unwrap();
+        collect(&mut out, retention, now, dry_run)
+    }
+
+    /// Every index file in `repo`, by its snapshot: its path, and what it
+    /// holds.
+    fn indexes(repo: &Repo) -> BTreeMap<String, (String, IndexFile)> {
+        repo.files()
+            .into_iter()
+            .filter(|(p, _)| p.starts_with("snapshots/") && p.ends_with(".index.json"))
+            .map(|(p, b)| {
+                let index = IndexFile::from_bytes(&b).unwrap();
+                (index.snapshot.clone(), (p, index))
+            })
+            .collect()
+    }
+
+    /// The paths of the shards of the snapshots `names`.
+    fn shard_paths(
+        indexes: &BTreeMap<String, (String, IndexFile)>,
+        names: &[&String],
+    ) -> BTreeSet<String> {
+        names
+            .iter()
+            .flat_map(|n| indexes[*n].1.shards.iter())
+            .map(|s| RepoPath::object(&s.digest).to_string())
+            .collect()
+    }
+
+    /// `seconds` after the time the snapshot `name` was published.
+    fn after(name: &str, seconds: i64) -> Timestamp {
+        snapshot_time(name)
+            .unwrap()
+            .checked_add(SignedDuration::from_secs(seconds))
+            .unwrap()
+    }
+
+    /// A repository of four snapshots: the first, empty, and one published
+    /// on each of days 1, 50 and 100. Between them they hold a package
+    /// signed with a key, one with a sigstore bundle, and two versions of
+    /// one with a license text and the same files, so the same tree and
+    /// chunk index.
+    fn aged() -> (Repo, [String; 4]) {
+        let repo = Repo::new();
+        repo.set(
+            &grants(vec![namespace(
+                "all",
+                &["*"],
+                &[repo.signer.public_key()],
+                &[keyless_pin()],
+            )]),
+            1,
+        )
+        .unwrap();
+        let first = repo.index().snapshot;
+        let one = web(&repo, "1.0", 1, &[&repo.signer]);
+        let second = repo.publish(&[one], DAY).unwrap().snapshot;
+        let keyless = repo.add("keyless.ordin", KEYLESS);
+        let third = repo.publish(&[keyless], 50 * DAY).unwrap().snapshot;
+        let libs: Vec<PathBuf> = ["1", "2"]
+            .into_iter()
+            .map(|version| {
+                let lib = licensed(
+                    "lib",
+                    version,
+                    vec![file("/lib", &noise(3, 1200))],
+                    "",
+                    &BTreeMap::from([("MIT".to_owned(), b"MIT License\n".to_vec())]),
+                    &[&repo.signer],
+                );
+                repo.add(&format!("lib-{version}.ordin"), &lib)
+            })
+            .collect();
+        let fourth = repo.publish(&libs, 100 * DAY).unwrap().snapshot;
+        (repo, [first, second, third, fourth])
+    }
+
+    #[test]
+    fn gc_keeps_the_window_and_removes_the_snapshots_before_it() {
+        let (repo, [s0, s1, s2, s3]) = aged();
+        let indexes = indexes(&repo);
+        let before = repo.files();
+        let window = Retention::days(30, 7);
+        // s2 stopped being current when s3 was published, and is kept for
+        // 30 days from then, to the second.
+        let last = after(&s3, 30 * DAY);
+        let later = gc(&repo, &window, after(&s3, 30 * DAY + 1), true).unwrap();
+        assert_eq!(later.kept, std::slice::from_ref(&s3));
+        assert_eq!(later.removed, [s0.clone(), s1.clone(), s2.clone()]);
+        let dry = gc(&repo, &window, last, true).unwrap();
+        assert_eq!(repo.files(), before);
+        assert_eq!(dry.current, s3);
+        assert_eq!(dry.kept, [s3.clone(), s2.clone()]);
+        assert_eq!(dry.removed, [s0.clone(), s1.clone()]);
+        assert!(dry.waiting.is_empty());
+        // Every package is in every later snapshot, so only the index
+        // files go, with the shards no kept snapshot shares.
+        let gone_shards: BTreeSet<String> = shard_paths(&indexes, &[&s0, &s1])
+            .difference(&shard_paths(&indexes, &[&s2, &s3]))
+            .cloned()
+            .collect();
+        assert!(!gone_shards.is_empty());
+        let gone: BTreeSet<String> = gone_shards
+            .iter()
+            .cloned()
+            .chain([indexes[&s0].0.clone(), indexes[&s1].0.clone()])
+            .collect();
+        let bytes = |prefix: &str| -> u64 {
+            gone.iter()
+                .filter(|p| p.starts_with(prefix))
+                .map(|p| before[p].len() as u64)
+                .sum()
+        };
+        assert_eq!(
+            dry.snapshots,
+            Swept {
+                removed: 2,
+                removed_bytes: bytes("snapshots/"),
+                ..Swept::default()
+            }
+        );
+        assert_eq!(
+            dry.objects,
+            Swept {
+                removed: gone_shards.len() as u64,
+                removed_bytes: bytes("objects/"),
+                ..Swept::default()
+            }
+        );
+        assert_eq!(dry.chunks, Swept::default());
+
+        // The real run removes exactly that.
+        let done = gc(&repo, &window, last, false).unwrap();
+        assert_eq!(done, dry);
+        let mut expected = before.clone();
+        expected.retain(|p, _| !gone.contains(p));
+        assert_eq!(repo.files(), expected);
+        // Nothing is left to remove, and publishing goes on.
+        let again = gc(&repo, &window, last, false).unwrap();
+        assert_eq!(again.kept, dry.kept);
+        assert!(again.removed.is_empty());
+        assert_eq!(again.objects, Swept::default());
+        assert_eq!(repo.files(), expected);
+        let next = web(&repo, "2.0", 2, &[&repo.signer]);
+        let published = repo.publish(&[next], 131 * DAY).unwrap();
+        assert_eq!(published.previous, s3);
+        assert_eq!(published.total, 5);
+    }
+
+    #[test]
+    fn what_an_interrupted_publish_left_waits_out_the_grace() {
+        let repo = Repo::new();
+        repo.publish(&[web(&repo, "1.0", 1, &[&repo.signer])], 1)
+            .unwrap();
+        let before = repo.files();
+        // 2.0 shares its large file with 1.0. The publish stops before its
+        // metadata, after its index file.
+        let next = [web(&repo, "2.0", 1, &[&repo.signer])];
+        let mut out = Watched::new(&repo.path, |p, _| {
+            if p.dir() == "metadata" {
+                Action::Fail
+            } else {
+                Action::Write
+            }
+        });
+        let e = repo.publish_to(&mut out, &next, 2).unwrap_err();
+        assert_eq!(e.to_string(), "interrupted");
+        drop(out);
+        let interrupted = repo.files();
+        let left: BTreeMap<&String, &Vec<u8>> = interrupted
+            .iter()
+            .filter(|(p, _)| !before.contains_key(*p))
+            .collect();
+        let of = |prefix: &str| -> (u64, u64) {
+            let files: Vec<&Vec<u8>> = left
+                .iter()
+                .filter(|(p, _)| p.starts_with(prefix))
+                .map(|(_, b)| *b)
+                .collect();
+            (
+                files.len() as u64,
+                files.iter().map(|b| b.len() as u64).sum(),
+            )
+        };
+        // Its index file; its tree, signature, manifest and shards; and
+        // the chunk of its small file.
+        assert_eq!(of("snapshots/").0, 1);
+        assert!(of("objects/").0 >= 4, "{left:?}");
+        assert!(of("chunks/").0 >= 1, "{left:?}");
+        let orphan = snapshot_name(repo.at(2));
+        let waiting = |(n, b): (u64, u64)| Swept {
+            waiting: n,
+            waiting_bytes: b,
+            ..Swept::default()
+        };
+        let removed = |(n, b): (u64, u64)| Swept {
+            removed: n,
+            removed_bytes: b,
+            ..Swept::default()
+        };
+
+        // Within the grace, nothing is removed.
+        let retention = Retention::default();
+        let c = gc(&repo, &retention, repo.at(7 * DAY - 3600), false).unwrap();
+        assert_eq!(repo.files(), interrupted);
+        assert!(c.removed.is_empty());
+        assert_eq!(c.waiting, std::slice::from_ref(&orphan));
+        assert_eq!(c.snapshots, waiting(of("snapshots/")));
+        assert_eq!(c.objects, waiting(of("objects/")));
+        assert_eq!(c.chunks, waiting(of("chunks/")));
+        // After it, all of it goes, and only it: the chunks 2.0 shares with
+        // 1.0 stay.
+        let c = gc(&repo, &retention, repo.at(7 * DAY + 3600), false).unwrap();
+        assert_eq!(repo.files(), before);
+        assert_eq!(c.removed, [orphan]);
+        assert!(c.waiting.is_empty());
+        assert_eq!(c.snapshots, removed(of("snapshots/")));
+        assert_eq!(c.objects, removed(of("objects/")));
+        assert_eq!(c.chunks, removed(of("chunks/")));
+        // A retry writes it all again.
+        let published = repo.publish(&next, 8 * DAY).unwrap();
+        assert_eq!(published.total, 2);
+        assert_eq!(published.chunks.written as u64, of("chunks/").0);
+    }
+
+    #[test]
+    fn the_grace_counts_from_when_a_file_was_written_and_strange_names_stay() {
+        let repo = Repo::new();
+        let written = Timestamp::from_second(repo.start.as_second() - 30 * DAY).unwrap();
+        let put = |path: &str, bytes: &[u8]| {
+            let full = repo.path.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(&full, bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&full)
+                .unwrap()
+                .set_modified(SystemTime::from(written))
+                .unwrap();
+        };
+        let object = RepoPath::object(&Digest::blake3(b"stray object")).to_string();
+        let chunk = RepoPath::chunk(&Digest::blake3(b"stray chunk")).to_string();
+        let index = format!(
+            "snapshots/{}.{}.index.json",
+            "0".repeat(64),
+            snapshot_name(written)
+        );
+        put(&object, b"stray object");
+        put(&chunk, b"stray chunk");
+        put(&index, b"{}");
+        // Names the repository doesn't write there, all as old: never
+        // removed, and not counted.
+        let hex = "ab".repeat(32);
+        let strange = [
+            "snapshots/README".to_owned(),
+            format!("snapshots/{}.grants.json", "1".repeat(64)),
+            "objects/blake3/ab/not-a-digest".to_owned(),
+            format!("objects/blake3/zz/{hex}"),
+            format!("objects/blake3/cd/{hex}"),
+            format!("objects/blake3/{hex}"),
+            format!("chunks/blake3/ab/{hex}"),
+            format!("chunks/blake3/ab/cd/{hex}"),
+            format!("chunks/blake3/{hex}"),
+            // Files where a directory of two digits would be. Below
+            // `objects/` the empty first snapshot's shards fill most of
+            // those directories already.
+            "chunks/blake3/ef".to_owned(),
+            "chunks/blake3/ab/ef".to_owned(),
+        ];
+        for path in &strange {
+            put(path, b"x");
+        }
+        // A directory and a symbolic link with a removable name.
+        let index_dir = format!(
+            "snapshots/{}.{}.index.json",
+            "2".repeat(64),
+            snapshot_name(written)
+        );
+        fs::create_dir(repo.path.join(&index_dir)).unwrap();
+        fs::create_dir_all(repo.path.join(format!("objects/blake3/ab/{hex}"))).unwrap();
+        fs::create_dir_all(repo.path.join("chunks/blake3/ab/ab")).unwrap();
+        symlink(
+            "../../../../snapshots/README",
+            repo.path
+                .join(format!("chunks/blake3/ab/ab/{}", "abab".repeat(16))),
+        )
+        .unwrap();
+        let before = repo.files();
+
+        let retention = Retention::days(90, 7);
+        let grace_ends = written.checked_add(retention.grace).unwrap();
+        let just_before = grace_ends
+            .checked_sub(SignedDuration::from_secs(1))
+            .unwrap();
+        let c = gc(&repo, &retention, just_before, false).unwrap();
+        assert_eq!(repo.files(), before);
+        let one = |len: usize| Swept {
+            waiting: 1,
+            waiting_bytes: len as u64,
+            ..Swept::default()
+        };
+        assert_eq!(
+            (c.snapshots, c.objects, c.chunks),
+            (one(2), one(12), one(11))
+        );
+        // At the end of the grace, to the second, they go.
+        let c = gc(&repo, &retention, grace_ends, false).unwrap();
+        let gone = |len: usize| Swept {
+            removed: 1,
+            removed_bytes: len as u64,
+            ..Swept::default()
+        };
+        assert_eq!(
+            (c.snapshots, c.objects, c.chunks),
+            (gone(2), gone(12), gone(11))
+        );
+        assert_eq!(c.removed, [snapshot_name(written)]);
+        let mut expected = before;
+        for path in [&object, &chunk, &index] {
+            expected.remove(path).unwrap();
+        }
+        assert_eq!(repo.files(), expected);
+        for path in strange.iter().chain([&index_dir]) {
+            assert!(repo.path.join(path).exists(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_named_is_kept_whatever_its_age() {
+        let (repo, [s0, s1, s2, s3]) = aged();
+        let far = after(&s3, 200 * DAY);
+        let mut retention = Retention::days(0, 0);
+        retention.keep = BTreeSet::from([s1.clone(), s3.clone()]);
+        let c = gc(&repo, &retention, far, true).unwrap();
+        assert_eq!(c.kept, [s3.clone(), s1.clone()]);
+        assert_eq!(c.removed, [s0, s2]);
+        // A name with no index file, or that isn't a snapshot's, stops it
+        // before anything is removed.
+        let before = repo.files();
+        let missing = snapshot_name(far);
+        retention.keep = BTreeSet::from([missing.clone()]);
+        assert_eq!(
+            gc(&repo, &retention, far, false).unwrap_err().to_string(),
+            format!(
+                "snapshot {missing} is kept, but snapshots/ holds 0 index files for it, not one; nothing was removed"
+            )
+        );
+        retention.keep = BTreeSet::from(["yesterday".to_owned()]);
+        let e = gc(&repo, &retention, far, false).unwrap_err().to_string();
+        assert!(
+            e.starts_with("\"yesterday\" can't name a snapshot: "),
+            "{e}"
+        );
+        assert_eq!(repo.files(), before);
+    }
+
+    #[test]
+    fn nothing_is_removed_unless_every_kept_file_is_there_and_right() {
+        let (repo, [_, s1, s2, s3]) = aged();
+        let indexes = indexes(&repo);
+        let window = Retention::days(30, 0);
+        // Keeps s3 and s2; the two before would go.
+        let now = after(&s3, 30 * DAY);
+        let good = repo.packages.with_file_name("good");
+        copy_dir(&repo.path, &good);
+        let lib = repo.shard("lib").keys["lib"][0].clone();
+        let manifest = Manifest::from_signed_bytes(&repo.object(&lib.manifest))
+            .unwrap()
+            .0;
+        let tree = manifest.facets.values().next().unwrap().tree;
+        let s2_file = indexes[&s2].0.clone();
+        let s1_bytes = fs::read(repo.path.join(&indexes[&s1].0)).unwrap();
+        let shard = indexes[&s3].1.shards[0];
+        let object = |d: &Digest| RepoPath::object(d).to_string();
+        let at = |p: &str| repo.path.join(p);
+
+        type Damage<'a> = Box<dyn Fn() + 'a>;
+        let cases: Vec<(&str, Damage<'_>, String)> = vec![
+            (
+                "no index file",
+                Box::new(|| fs::remove_file(at(&s2_file)).unwrap()),
+                format!(
+                    "snapshot {s2} is kept, but snapshots/ holds 0 index files for it, not one; nothing was removed"
+                ),
+            ),
+            (
+                "two index files",
+                Box::new(|| {
+                    let other = format!("snapshots/{}.{s2}.index.json", "0".repeat(64));
+                    fs::copy(at(&s2_file), at(&other)).unwrap();
+                }),
+                format!(
+                    "snapshot {s2} is kept, but snapshots/ holds 2 index files for it, not one; nothing was removed"
+                ),
+            ),
+            (
+                "an altered index file",
+                Box::new(|| fs::write(at(&s2_file), &s1_bytes).unwrap()),
+                format!("{s2_file}: isn't the file its name says"),
+            ),
+            (
+                "another snapshot's index file",
+                Box::new(|| {
+                    fs::remove_file(at(&s2_file)).unwrap();
+                    let name = IndexTarget::of(&s2, &s1_bytes).file_name();
+                    fs::write(at(&format!("snapshots/{name}")), &s1_bytes).unwrap();
+                }),
+                format!(
+                    "snapshots/{}: is snapshot {s1}'s index file",
+                    IndexTarget::of(&s2, &s1_bytes).file_name()
+                ),
+            ),
+            (
+                "a missing shard",
+                Box::new(|| fs::remove_file(at(&object(&shard.digest))).unwrap()),
+                format!("{}: is missing", object(&shard.digest)),
+            ),
+            (
+                "an altered shard",
+                Box::new(|| {
+                    let len = usize::try_from(shard.length).unwrap();
+                    fs::write(at(&object(&shard.digest)), vec![b'x'; len]).unwrap();
+                }),
+                format!(
+                    "{}: shard 00 is {} bytes with digest {}, not the {} bytes with digest {} the index file records",
+                    object(&shard.digest),
+                    shard.length,
+                    Digest::blake3(&vec![b'x'; usize::try_from(shard.length).unwrap()]),
+                    shard.length,
+                    shard.digest
+                ),
+            ),
+            (
+                "an altered manifest",
+                Box::new(|| fs::write(at(&object(&lib.manifest)), b"{}").unwrap()),
+                format!("{}: isn't the object its name says", object(&lib.manifest)),
+            ),
+            (
+                "a missing chunk index",
+                Box::new(|| fs::remove_file(at(&object(&lib.chunk_index))).unwrap()),
+                format!("{}: is missing", object(&lib.chunk_index)),
+            ),
+            (
+                "a missing tree",
+                Box::new(|| fs::remove_file(at(&object(&tree))).unwrap()),
+                format!("{}: is missing", object(&tree)),
+            ),
+        ];
+        for (what, damage, expected) in cases {
+            fs::remove_dir_all(&repo.path).unwrap();
+            copy_dir(&good, &repo.path);
+            damage();
+            let before = repo.files();
+            let e = gc(&repo, &window, now, false).unwrap_err();
+            assert_eq!(e.to_string(), expected, "{what}");
+            assert_eq!(repo.files(), before, "{what}");
+        }
+        // A directory with an index file's name isn't one.
+        fs::remove_dir_all(&repo.path).unwrap();
+        copy_dir(&good, &repo.path);
+        fs::create_dir(at(&format!("snapshots/{}.{s2}.index.json", "0".repeat(64)))).unwrap();
+        let c = gc(&repo, &window, now, false).unwrap();
+        assert_eq!(c.kept, [s3, s2]);
     }
 }

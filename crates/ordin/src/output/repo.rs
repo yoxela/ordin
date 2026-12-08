@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! What `ordin repo init` and `ordin repo publish` (ORD-300), and `ordin
-//! repo grants` (ORD-301), print.
+//! What `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
+//! grants` (ORD-301) and `ordin repo gc` (ORD-302) print.
 
 use ordin_core::json::{self, Value};
-use ordin_repo::Count;
+use ordin_repo::{Count, Swept};
 
 use super::{count, int, object, show, text};
-use crate::repo::{Done, Granted, Made};
+use crate::repo::{Cleaned, Done, Granted, Made};
 
 /// `ordin repo init`'s result as text.
 #[must_use]
@@ -182,5 +182,86 @@ pub fn grants_json(g: &Granted) -> String {
                 ("timestamp", int(timestamp)),
             ]),
         ),
+    ]))
+}
+
+/// Snapshot names, joined, or "none".
+fn names(list: &[String]) -> String {
+    if list.is_empty() {
+        "none".to_owned()
+    } else {
+        list.join(", ")
+    }
+}
+
+/// `ordin repo gc`'s result as text.
+#[must_use]
+pub fn gc_text(c: &Cleaned) -> String {
+    let g = &c.collected;
+    let verb = if c.dry_run { "would remove" } else { "removed" };
+    let n = |x: u64| usize::try_from(x).unwrap_or(usize::MAX);
+    // Each kind's count and bytes, removed or left.
+    let files = |pick: fn(Swept) -> (u64, u64)| {
+        let [snapshots, objects, chunks] = [g.snapshots, g.objects, g.chunks].map(pick);
+        let bytes = [snapshots, objects, chunks]
+            .iter()
+            .fold(0_u64, |sum, (_, b)| sum.saturating_add(*b));
+        format!(
+            "{}, {} and {}, {}",
+            count(n(snapshots.0), "index file"),
+            count(n(objects.0), "object"),
+            count(n(chunks.0), "chunk"),
+            show::size(bytes)
+        )
+    };
+    let kept: Vec<String> = g
+        .kept
+        .iter()
+        .map(|k| {
+            if *k == g.current {
+                format!("{k} (current)")
+            } else {
+                k.clone()
+            }
+        })
+        .collect();
+    [
+        show::safe(&format!("repository {}", c.dir.display())),
+        format!("kept snapshots: {}", kept.join(", ")),
+        format!("{verb} snapshots: {}", names(&g.removed)),
+        format!("{verb} {}", files(|s| (s.removed, s.removed_bytes))),
+        format!(
+            "left until older than the grace: {}",
+            files(|s| (s.waiting, s.waiting_bytes))
+        ),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+fn swept_json(s: Swept) -> Value {
+    object([
+        ("removed", int(s.removed)),
+        ("removed_bytes", int(s.removed_bytes)),
+        ("waiting", int(s.waiting)),
+        ("waiting_bytes", int(s.waiting_bytes)),
+    ])
+}
+
+/// `ordin repo gc`'s result as JSON.
+#[must_use]
+pub fn gc_json(c: &Cleaned) -> String {
+    let g = &c.collected;
+    let list = |l: &[String]| Value::Array(l.iter().map(text).collect());
+    json::canonical(&object([
+        ("chunks", swept_json(g.chunks)),
+        ("current", text(&g.current)),
+        ("dry_run", Value::Bool(c.dry_run)),
+        ("kept", list(&g.kept)),
+        ("objects", swept_json(g.objects)),
+        ("removed", list(&g.removed)),
+        ("repository", text(c.dir.display())),
+        ("snapshots", swept_json(g.snapshots)),
+        ("waiting", list(&g.waiting)),
     ]))
 }

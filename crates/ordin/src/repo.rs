@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! `ordin repo init` and `ordin repo publish` (ORD-300), and `ordin repo
-//! grants` (ORD-301): a repository in a local directory, as `ordin-repo`
-//! makes it, publishes to it and changes its grants.
+//! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
+//! grants` (ORD-301) and `ordin repo gc` (ORD-302): a repository in a
+//! local directory, as `ordin-repo` makes it, publishes to it, changes its
+//! grants and collects its garbage.
 
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
@@ -14,12 +15,12 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
-    GrantKeys, GrantsSet, InitKeys, Initialized, Lifetimes, LocalDir, OnlineKeys, Published,
-    RoleKey,
+    Collected, GrantKeys, GrantsSet, InitKeys, Initialized, Lifetimes, LocalDir, OnlineKeys,
+    Published, Retention, RoleKey,
 };
 use ordin_sign::PublicKey;
 
-use crate::cli::{OnlineKeyArgs, RepoGrantsArgs, RepoInitArgs, RepoPublishArgs};
+use crate::cli::{OnlineKeyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs, RepoPublishArgs};
 use crate::{files, keys, verify};
 
 /// What `ordin repo init` made.
@@ -53,6 +54,17 @@ pub struct Granted {
     pub set: GrantsSet,
     /// How many namespaces the new grants have.
     pub namespaces: usize,
+}
+
+/// What `ordin repo gc` did.
+#[derive(Debug)]
+pub struct Cleaned {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// What was kept and removed.
+    pub collected: Collected,
+    /// Whether it was a dry run, which removed nothing.
+    pub dry_run: bool,
 }
 
 /// Reads the grants file `path`, written by people as TOML.
@@ -188,5 +200,32 @@ pub fn set_grants(args: &RepoGrantsArgs) -> Result<Granted> {
         dir: args.dir.clone(),
         set,
         namespaces: grants.namespaces().len(),
+    })
+}
+
+/// Runs `ordin repo gc`. A dry run takes the repository's lock but leaves
+/// every file as it is, even the temporary files an interrupted publish
+/// left.
+///
+/// # Errors
+///
+/// The repository couldn't be opened, or garbage collection failed: see
+/// [`ordin_repo::collect`].
+pub fn gc(args: &RepoGcArgs) -> Result<Cleaned> {
+    let mut out = if args.dry_run {
+        LocalDir::inspect(&args.dir)?
+    } else {
+        LocalDir::open(&args.dir)?
+    };
+    let collected = ordin_repo::collect(
+        &mut out,
+        &Retention::days(args.window, args.grace),
+        Timestamp::now(),
+        args.dry_run,
+    )?;
+    Ok(Cleaned {
+        dir: args.dir.clone(),
+        collected,
+        dry_run: args.dry_run,
     })
 }

@@ -1081,6 +1081,7 @@ dependencies = [
  "jiff",
  "ordin-archive",
  "ordin-core",
+ "ordin-manifest",
  "ordin-sign",
  "ordin-tree",
  "ordin-tuf",

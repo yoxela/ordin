@@ -38,7 +38,7 @@ repo/
                                    and index shards, each named by the BLAKE3 digest of its bytes
   chunks/blake3/ab/cd/<digest>     one zstd frame per chunk, named by the BLAKE3 digest
                                    of the chunk's uncompressed bytes
-  .ordin-repo.lock                 the publisher's lock; never served
+  .ordin-repo.lock                 the publisher's lock, which gc takes too; never served
 ```
 
 `<digest>` is 64 lowercase hex digits. `ab` and `cd` are its first two and next two digits.
@@ -214,6 +214,28 @@ A chunk two packages share is stored once.
 **Every file is written safely.** It is written under a temporary name (`.tmp-` and random letters) in its own directory, flushed to disk, and renamed into place, and then the directory is flushed too. A file that is never changed is renamed only if its name is free; `timestamp.json` is renamed over the old one.
 
 **What an interruption leaves.** Before step 7, only files nobody refers to yet: chunks, objects, and an index file and metadata versions that no timestamp names. They are harmless, a retry reuses the chunks and objects, and repository garbage collection (ORD-302) removes the rest. Temporary files a crash leaves are removed by the next publish.
+
+## Retention and garbage collection
+
+`ordin repo gc` removes what no kept snapshot reaches. It holds `.ordin-repo.lock` throughout, so it never runs during a publish or a change of grants, and it signs nothing, so it needs no keys.
+
+**Which snapshots are kept:**
+- the current one, as `timestamp.json` names it through the TUF chain; only `root` must be unexpired, as for a change of grants
+- every snapshot that was current at some moment within the window (90 days by default): a snapshot stops being current when the next is published, so it is kept while the name of the snapshot after it is no earlier than the window's start
+- snapshots that levels and channels refer to, whatever their age (ORD-800); format 1 has none
+
+Kept snapshots are found from the current one back, through each index file's `previous`. A kept snapshot's index file is the one file in `snapshots/` whose name ends in `.<name>.index.json`; its SHA-256 digest must be the one its name gives, and its `snapshot` must be that name.
+
+**What they reach:** each kept snapshot's index file and its shards; for each entry in them, its manifest, signatures, sigstore bundles and chunk index; each tree and license text its manifest names; and every chunk of the files in its trees. Every one of these files that is read (index files, shards, manifests, chunk indexes and trees) is checked against its name and read by the rules of its format. If any is missing or wrong, nothing is removed.
+
+**What is removed:** every index file in `snapshots/`, object in `objects/` and chunk in `chunks/` that no kept snapshot reaches and that was written longer ago than the grace (7 days by default), by the time its file was last written. The grace lets a publish that was interrupted be retried, reusing what it wrote. Index files are removed first, then objects, then chunks.
+
+**What is never removed:**
+- anything in `metadata/`: every root version is needed, and removing any other version would let a later publish write another file under its name, while every name but `timestamp.json` must always mean the same bytes
+- the grants files, which every `targets.json` version names
+- a name that isn't one the repository writes there, and anything that isn't a regular file
+
+**What it frees.** In format 1 a snapshot holds every package of the one before it, so a snapshot that leaves the window frees only its index file and the shards no kept snapshot shares. Objects and chunks are freed when a publish was interrupted, and, once a later format removes packages, when no kept snapshot holds a package any more.
 
 ## Limits
 

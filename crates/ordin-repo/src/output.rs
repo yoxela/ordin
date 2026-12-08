@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use jiff::Timestamp;
+
 use crate::error::Error;
 use crate::layout::RepoPath;
 
@@ -15,6 +17,31 @@ pub enum Created {
     Written,
     /// A file of that name was already there, and was left as it is.
     Existed,
+}
+
+/// What a name in a directory is, not through a symbolic link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Dir,
+    /// Anything else: a symbolic link, a device, a socket or a pipe.
+    Other,
+}
+
+/// A name in a directory, as [`Output::list`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// The name.
+    pub name: String,
+    /// What it is.
+    pub kind: Kind,
+    /// Its size in bytes.
+    pub size: u64,
+    /// When it was last written. A time the clock can't give reads as the
+    /// latest time there is, so it never seems old.
+    pub modified: Timestamp,
 }
 
 /// A repository's files, as publishing reads and writes them. Every write
@@ -53,4 +80,21 @@ pub trait Output {
     ///
     /// The file couldn't be written.
     fn replace(&mut self, path: &RepoPath, bytes: &[u8]) -> Result<(), Error>;
+
+    /// Every name in the directory `dir`, relative to the repository, in
+    /// order of name. A name that isn't UTF-8 is left out: the repository
+    /// writes none. A directory that isn't there holds nothing.
+    ///
+    /// # Errors
+    ///
+    /// `dir` can't name a directory in a repository, isn't a directory,
+    /// or couldn't be read.
+    fn list(&mut self, dir: &str) -> Result<Vec<Listed>, Error>;
+
+    /// Removes the file `path`.
+    ///
+    /// # Errors
+    ///
+    /// It isn't there, or couldn't be removed.
+    fn remove(&mut self, path: &RepoPath) -> Result<(), Error>;
 }

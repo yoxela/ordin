@@ -74,6 +74,10 @@ pub enum RepoCommand {
     /// Change who may publish what to a repository: its grants, signed
     /// with the `targets` key and the online roles' keys.
     Grants(RepoGrantsArgs),
+    /// Remove what no kept snapshot reaches: every snapshot that is
+    /// neither current nor current within the window, and every object and
+    /// chunk nothing kept refers to, once it is older than the grace.
+    Gc(RepoGcArgs),
 }
 
 /// The online roles' keys, which every publish signs with.
@@ -152,6 +156,26 @@ pub struct RepoGrantsArgs {
     /// The online roles' keys.
     #[command(flatten)]
     pub online: OnlineKeyArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo gc`.
+#[derive(Debug, Args)]
+pub struct RepoGcArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// Keep every snapshot that was current within this many days.
+    #[arg(long, value_name = "DAYS", default_value_t = ordin_repo::DEFAULT_WINDOW_DAYS)]
+    pub window: u32,
+    /// Leave a file that no kept snapshot reaches until it is this many
+    /// days old.
+    #[arg(long, value_name = "DAYS", default_value_t = ordin_repo::DEFAULT_GRACE_DAYS)]
+    pub grace: u32,
+    /// Say what would be removed, and remove nothing.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

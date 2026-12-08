@@ -16,6 +16,7 @@ getrandom.workspace = true
 jiff.workspace = true
 ordin-archive = { path = "../ordin-archive" }
 ordin-core = { path = "../ordin-core" }
+ordin-manifest = { path = "../ordin-manifest" }
 ordin-sign = { path = "../ordin-sign" }
 ordin-tree = { path = "../ordin-tree" }
 ordin-tuf = { path = "../ordin-tuf" }
@@ -28,7 +29,6 @@ toml.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
-ordin-manifest = { path = "../ordin-manifest" }
 # Only for its staging trusted root, which a bundle must fail against.
 sigstore-verify.workspace = true
 

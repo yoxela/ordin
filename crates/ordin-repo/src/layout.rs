@@ -43,6 +43,11 @@ fn part_ok(part: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
 }
 
+/// Whether `dir` may be the directory of a [`RepoPath`].
+pub(crate) fn dir_ok(dir: &str) -> bool {
+    dir.split('/').all(part_ok)
+}
+
 fn hex(digest: &Digest) -> String {
     digest.bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -54,7 +59,7 @@ impl RepoPath {
     ///
     /// A part of `dir`, or `name`, isn't allowed.
     pub fn new(dir: &str, name: &str) -> Result<Self, Error> {
-        if !dir.split('/').all(part_ok) || !part_ok(name) {
+        if !dir_ok(dir) || !part_ok(name) {
             return Err(Error::Repo(format!(
                 "{dir}/{name} can't name a file in a repository"
             )));
