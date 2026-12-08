@@ -163,6 +163,20 @@ mod tests {
     }
 
     #[test]
+    fn frames_need_no_window_over_the_readers_limit() {
+        // The longest chunk at the highest level: zstd sizes the window
+        // to the content it is told of, so even this fits.
+        let max = 1u64 << crate::WINDOW_LOG_MAX;
+        for len in [crate::MAX_CHUNK, crate::MAX_CHUNK - 1, (1 << 23) + 1] {
+            let bytes = vec![7u8; usize::try_from(len).unwrap()];
+            let chunk = [(Digest::blake3(&bytes), bytes)];
+            let frame = &compress(&chunk, crate::write::MAX_LEVEL, NonZeroUsize::MIN).unwrap()[0];
+            let window = crate::zstd_window(frame).unwrap();
+            assert!(window <= max, "{len} bytes: a window of {window}");
+        }
+    }
+
+    #[test]
     fn frames_record_their_size_and_no_checksum() {
         let bytes = b"hello hello hello hello";
         let frame = &compress(

@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use ordin_archive::{WINDOW_LOG_MAX, zstd_window};
 use ordin_core::json::{self, Value};
 use ordin_core::{Algorithm, Digest};
 use zstd::bulk::{Compressor, Decompressor};
@@ -38,9 +39,6 @@ pub const MAX_KEY: usize = "file:".len() + ordin_core::PATH_MAX;
 
 /// The zstd level shards are written at: the one packages use.
 const LEVEL: i32 = 19;
-
-/// zstd's window limit for reading a shard or a chunk: 2²⁴ bytes.
-const WINDOW_LOG_MAX: u32 = 24;
 
 /// The manifest members an entry copies.
 pub const FIELDS: [&str; 13] = [
@@ -727,19 +725,6 @@ pub(crate) fn check_key(key: &str, entries: usize, keys: usize) -> Result<(), St
 /// The magic number every zstd frame starts with.
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
-/// The window a zstd frame needs, from its header: the content size for
-/// a single-segment frame, or what its window descriptor gives.
-fn window(frame: &[u8], size: u64) -> Option<u64> {
-    let descriptor = *frame.get(4)?;
-    if descriptor & 0b10_0000 != 0 {
-        return Some(size);
-    }
-    let w = *frame.get(5)?;
-    let log = 10 + u32::from(w >> 3);
-    let base = 1u64.checked_shl(log)?;
-    Some(base + (base / 8) * u64::from(w & 0b111))
-}
-
 /// Decompresses `frame`, which must be one zstd frame, as `FORMAT.md`
 /// requires of chunks and shards: it records that it holds exactly `size`
 /// bytes, has no checksum or dictionary ID, and needs a window of at most
@@ -769,7 +754,7 @@ pub fn decompress(frame: &[u8], size: u64) -> Result<Vec<u8>, String> {
         _ => return Err("its zstd frame doesn't record its size".to_owned()),
     }
     let max = 1u64 << WINDOW_LOG_MAX;
-    if window(frame, size).is_none_or(|w| w > max) {
+    if zstd_window(frame).is_none_or(|w| w > max) {
         return Err(format!(
             "its zstd frame needs a window larger than {max} bytes"
         ));
