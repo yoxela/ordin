@@ -6,6 +6,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Security
 
+- serde, serde_core and serde_derive 1.0.230, in the workspace and the fuzz targets: 1.0.229 was yanked on 2026-12-08, with no advisory, and `cargo deny` refuses yanked versions.
 - serde_json 1.0.157, in the workspace and the fuzz targets, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650: a `RawValue` deserialized from a `Map` could hold more than one JSON value, and a `"$serde_json::private::RawValue"` key let crafted input overflow the stack past the nesting limit. Both need serde_json's `raw_value` feature, which no dependency of Ordin enables on any target, so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
 - curve25519-dalek 5.1.0, for RUSTSEC-2026-0620: its AVX-512 backend could compute a scalar multiplication on an attacker-chosen point wrongly. Ordin never builds that backend (no `curve25519_dalek_backend` setting, AVX-512 target features or `target-cpu=native`), so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
 - pin-project-lite 0.2.19, in the workspace and the fuzz targets: 0.2.7 to 0.2.18 were yanked because the macro accepted `project_replace` together with `PinnedDrop`, which is unsound (pin-project-lite#100). No source file of a locked dependency uses both; `cargo deny` refuses the yanked versions.
