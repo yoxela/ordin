@@ -15,11 +15,18 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::Error;
 
 /// Where the programs are looked for, in order.
 pub const DIRS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+
+/// Where the kernel shows block devices.
+pub(crate) const SYS_BLOCK: &str = "/sys/block";
+
+/// How long a detach waits for the kernel to let the loop device go.
+pub(crate) const RELEASE_WAIT: Duration = Duration::from_secs(5);
 
 /// The most of a failed program's standard error an error repeats.
 const MAX_STDERR: usize = 2048;
@@ -42,6 +49,11 @@ pub struct Tools {
     pub mke2fs: Tool,
     /// `losetup`, to attach the root partition to a loop device.
     pub losetup: Tool,
+    /// Where the kernel shows block devices, [`SYS_BLOCK`]: a detach waits
+    /// there for the loop device to be let go,
+    pub(crate) sys_block: PathBuf,
+    /// for up to this long, [`RELEASE_WAIT`].
+    pub(crate) release_wait: Duration,
 }
 
 impl Tools {
@@ -55,6 +67,8 @@ impl Tools {
             mkfs_fat: find("mkfs.fat", "dosfstools", dirs)?,
             mke2fs: find("mke2fs", "e2fsprogs", dirs)?,
             losetup: find("losetup", "util-linux", dirs)?,
+            sys_block: PathBuf::from(SYS_BLOCK),
+            release_wait: RELEASE_WAIT,
         })
     }
 }

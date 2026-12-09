@@ -185,7 +185,9 @@ fn fakes(dir: &Path, backing: &str, detach: &str) -> Tools {
             "case \"$1\" in --find) echo /dev/loop7;; --list) echo '{backing}';; --detach) {detach};; esac"
         ),
     );
-    Tools::find(&[dir]).unwrap()
+    let mut tools = Tools::find(&[dir]).unwrap();
+    tools.sys_block = dir.join("sys-block");
+    tools
 }
 
 #[test]

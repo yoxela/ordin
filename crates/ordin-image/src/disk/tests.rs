@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::time::{Duration, Instant};
 
 use ordin_core::Arch;
 use ordin_core::json::{self, Value};
@@ -239,8 +240,12 @@ impl Fakes {
         );
     }
 
+    /// The programs, with a block device directory of their own, where
+    /// no loop device is shown.
     fn tools(&self) -> Tools {
-        Tools::find(&[self.dir.path()]).unwrap()
+        let mut tools = Tools::find(&[self.dir.path()]).unwrap();
+        tools.sys_block = self.dir.path().join("sys-block");
+        tools
     }
 
     fn log(&self) -> Vec<String> {
@@ -366,7 +371,7 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
         "losetup --list --json --output BACK-INO,BACK-MAJ:MIN,OFFSET,SIZELIMIT /dev/loop7";
 
     losetup(&fakes, "/dev/loop7", &listing(&created, root));
-    let attached = Loop::attach(&tools.losetup, &created, root).unwrap();
+    let attached = Loop::attach(&tools, &created, root).unwrap();
     assert_eq!(attached.dev, "/dev/loop7");
     attached.detach().unwrap();
     assert_eq!(
@@ -389,7 +394,7 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
     {
         let fakes = Fakes::new();
         losetup(&fakes, "/dev/loop7", list);
-        let e = Loop::attach(&fakes.tools().losetup, &created, root).unwrap_err();
+        let e = Loop::attach(&fakes.tools(), &created, root).unwrap_err();
         let text = e.to_string();
         assert!(matches!(e, Error::Mount(_)), "{text}");
         assert!(
@@ -408,7 +413,7 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
     // A listing that isn't one.
     let fakes = Fakes::new();
     losetup(&fakes, "/dev/loop7", "NAME?");
-    let e = Loop::attach(&fakes.tools().losetup, &created, root).unwrap_err();
+    let e = Loop::attach(&fakes.tools(), &created, root).unwrap_err();
     assert_eq!(
         e.to_string(),
         "losetup's listing of /dev/loop7 isn't an inode, a device and two numbers: \"NAME?\""
@@ -417,7 +422,7 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
     // Something that isn't a loop device: nothing to detach.
     let fakes = Fakes::new();
     losetup(&fakes, "/dev/sda", "");
-    let e = Loop::attach(&fakes.tools().losetup, &created, root).unwrap_err();
+    let e = Loop::attach(&fakes.tools(), &created, root).unwrap_err();
     assert_eq!(
         e.to_string(),
         "losetup attached \"/dev/sda\", which isn't a loop device's name"
@@ -426,7 +431,7 @@ fn a_loop_device_is_used_only_if_the_image_backs_it() {
     // losetup fails to attach.
     let fakes = Fakes::new();
     fakes.set("losetup", "echo 'no free loop device' >&2; exit 1");
-    let e = Loop::attach(&fakes.tools().losetup, &created, root).unwrap_err();
+    let e = Loop::attach(&fakes.tools(), &created, root).unwrap_err();
     assert_eq!(
         e.to_string(),
         "losetup failed (exit status: 1): no free loop device"
@@ -447,14 +452,14 @@ fn a_loop_device_that_wont_detach_is_said_to_be_left() {
         ),
     );
     let tools = fakes.tools();
-    let attached = Loop::attach(&tools.losetup, &created, &layout.root).unwrap();
+    let attached = Loop::attach(&tools, &created, &layout.root).unwrap();
     let e = attached.detach_after(Error::Mount("why".to_owned()));
     assert!(matches!(e, Error::Unfinished { .. }), "{e}");
     assert_eq!(
         e.to_string(),
         "why; the loop device /dev/loop7 (losetup failed (exit status: 1): busy) is left, and must be removed by hand"
     );
-    let attached = Loop::attach(&tools.losetup, &created, &layout.root).unwrap();
+    let attached = Loop::attach(&tools, &created, &layout.root).unwrap();
     assert_eq!(
         attached.detach().unwrap_err().to_string(),
         "losetup failed (exit status: 1): busy"
@@ -463,7 +468,7 @@ fn a_loop_device_that_wont_detach_is_said_to_be_left() {
     let fakes = Fakes::new();
     losetup(&fakes, "/dev/loop7", &listing(&created, &layout.root));
     let tools = fakes.tools();
-    drop(Loop::attach(&tools.losetup, &created, &layout.root).unwrap());
+    drop(Loop::attach(&tools, &created, &layout.root).unwrap());
     assert_eq!(fakes.log().last().unwrap(), "losetup --detach /dev/loop7");
     assert_eq!(fakes.log().len(), 3);
 }
@@ -669,4 +674,66 @@ fn the_real_losetup_lists_the_backing_columns() {
         .run(&["--list", "--json", "--output", "NO-SUCH-COLUMN"])
         .unwrap_err();
     assert!(e.to_string().contains("NO-SUCH-COLUMN"), "{e}");
+}
+
+#[test]
+fn a_detach_waits_for_the_kernel_to_let_the_device_go() {
+    let base = tempfile::tempdir().unwrap();
+    let created = Created::new(&base.path().join("disk.raw")).unwrap();
+    let layout = small();
+    let fakes = Fakes::new();
+    losetup(&fakes, "/dev/loop7", &listing(&created, &layout.root));
+    let mut tools = fakes.tools();
+    tools.release_wait = Duration::from_secs(5);
+    let shown = tools.sys_block.join("loop7/loop/backing_file");
+    // Another device still shown is none of its business.
+    let other = tools.sys_block.join("loop70/loop/backing_file");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "/elsewhere\n").unwrap();
+
+    // Not shown: let go already, so no wait.
+    let attached = Loop::attach(&tools, &created, &layout.root).unwrap();
+    let start = Instant::now();
+    assert_eq!(attached.detach().unwrap(), None);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(fakes.log().last().unwrap(), "losetup --detach /dev/loop7");
+
+    // Shown, and let go a moment after the detach: waited for.
+    fs::create_dir_all(shown.parent().unwrap()).unwrap();
+    fs::write(&shown, "/disk.raw\n").unwrap();
+    let attached = Loop::attach(&tools, &created, &layout.root).unwrap();
+    let gone = shown.clone();
+    let start = Instant::now();
+    let kernel = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        fs::remove_file(gone).unwrap();
+    });
+    assert_eq!(attached.detach().unwrap(), None);
+    assert!(start.elapsed() >= Duration::from_millis(200));
+    kernel.join().unwrap();
+
+    // Still shown when the wait is over: a warning, and no error.
+    fs::write(&shown, "/disk.raw\n").unwrap();
+    tools.release_wait = Duration::from_millis(50);
+    let warning = "the loop device /dev/loop7 was still in use 50ms after it was detached; \
+                   the kernel detaches it when its last user closes it";
+    let attached = Loop::attach(&tools, &created, &layout.root).unwrap();
+    let start = Instant::now();
+    assert_eq!(attached.detach().unwrap().as_deref(), Some(warning));
+    assert!(start.elapsed() >= Duration::from_millis(50));
+    // After a failure, the warning goes with the error.
+    let attached = Loop::attach(&tools, &created, &layout.root).unwrap();
+    let e = attached.detach_after(Error::Mount("why".to_owned()));
+    assert!(matches!(&e, Error::Lingered { error, .. } if matches!(**error, Error::Mount(_))));
+    assert_eq!(e.to_string(), format!("why; {warning}"));
+    // Something there that can't be looked at counts as still there.
+    fs::remove_file(&shown).unwrap();
+    fs::create_dir_all(&shown).unwrap();
+    fs::set_permissions(shown.parent().unwrap(), fs::Permissions::from_mode(0o000)).unwrap();
+    let attached = Loop::attach(&tools, &created, &layout.root).unwrap();
+    let left = attached.detach().unwrap();
+    fs::set_permissions(shown.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+    if not_root() {
+        assert_eq!(left.as_deref(), Some(warning));
+    }
 }

@@ -18,7 +18,10 @@
 //! 4. makes `/efi`, the EFI system partition's mount point, and installs
 //!    the first generation into the root with `ordin_install::install_at`,
 //!    with fs-verity required and owners set;
-//! 5. syncs, unmounts and detaches.
+//! 5. syncs, unmounts and detaches, and waits up to five seconds for the
+//!    kernel to let the loop device go: something else, such as udev,
+//!    may still have it open for a moment. If it hasn't by then, it says
+//!    so in a warning; the kernel detaches it by itself.
 //!
 //! Mounting needs root, and so does an install a system can boot from
 //! (owners, and fs-verity on the image's file system), so [`image`] runs
@@ -139,6 +142,16 @@ pub enum Error {
     /// The install into the root partition failed.
     #[error(transparent)]
     Install(#[from] ordin_install::Error),
+    /// Making the image failed, and the kernel hadn't let its loop device
+    /// go when this returned. Nothing is left to do: it detaches the
+    /// device by itself.
+    #[error("{error}; {warning}")]
+    Lingered {
+        /// Why it failed.
+        error: Box<Error>,
+        /// The loop device still in use.
+        warning: String,
+    },
     /// Making the image failed, and what was made couldn't all be undone.
     #[error("{error}; {left} is left, and must be removed by hand")]
     Unfinished {
@@ -156,6 +169,8 @@ pub struct Imaged {
     pub layout: Layout,
     /// What was installed into its root partition.
     pub installed: Installed,
+    /// Warnings: that the kernel hadn't let the loop device go yet.
+    pub warnings: Vec<String>,
 }
 
 /// What an image's root partition is called in messages.
@@ -199,34 +214,39 @@ pub fn image(
     match fill(&created, &tools, &layout, |root| {
         install_at(root, &shown, source, request, trust, options)
     }) {
-        Ok(installed) => Ok(Imaged { layout, installed }),
+        Ok((installed, warnings)) => Ok(Imaged {
+            layout,
+            installed,
+            warnings,
+        }),
         Err(e) => Err(created.remove(e)),
     }
 }
 
 /// Sizes, formats, partitions and fills the image `created`; `install`
-/// installs into its root file system, opened.
+/// installs into its root file system, opened. Gives what was installed,
+/// and a warning if the kernel hadn't let the loop device go yet.
 fn fill<F>(
     created: &Created,
     tools: &Tools,
     layout: &Layout,
     install: F,
-) -> Result<Installed, Error>
+) -> Result<(Installed, Vec<String>), Error>
 where
     F: FnOnce(std::os::fd::OwnedFd) -> Result<Installed, ordin_install::Error>,
 {
     prepare(created, tools, layout)?;
-    let attached = Loop::attach(&tools.losetup, created, &layout.root)?;
+    let attached = Loop::attach(tools, created, &layout.root)?;
     let installed = match into(&attached.dev, install) {
         Ok(installed) => installed,
         Err(e) => return Err(attached.detach_after(e)),
     };
-    attached.detach()?;
+    let warnings = attached.detach()?.into_iter().collect();
     created
         .file
         .sync_all()
         .map_err(|e| Error::Out(format!("syncing {}: {e}", created.shown)))?;
-    Ok(installed)
+    Ok((installed, warnings))
 }
 
 /// Mounts the root file system on `dev`, makes `/efi` and installs into

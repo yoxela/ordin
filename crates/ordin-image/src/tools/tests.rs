@@ -135,6 +135,9 @@ fn the_tools_are_found_together() {
         assert_eq!(tool.name, name);
         assert_eq!(tool.run::<&str>(&[]).unwrap(), format!("{name}\n"));
     }
+    // A detach waits for the kernel's own view of block devices.
+    assert_eq!(tools.sys_block, Path::new("/sys/block"));
+    assert_eq!(tools.release_wait, std::time::Duration::from_secs(5));
 }
 
 #[test]
