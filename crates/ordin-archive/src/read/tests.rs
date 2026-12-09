@@ -1423,6 +1423,73 @@ fn a_frame_is_one_plain_zstd_frame_of_exactly_the_chunks_length() {
     assert!(e.is_err() || e.as_ref().is_ok_and(|b| *b != text), "{e:?}");
 }
 
+/// A frame of `len` sevens compressed with a window of 2^`log` bytes.
+fn with_window(log: u32, len: usize) -> Vec<u8> {
+    let mut c = zstd::bulk::Compressor::new(1).unwrap();
+    c.set_parameter(zstd_safe::CParameter::WindowLog(log))
+        .unwrap();
+    c.compress(&vec![7u8; len]).unwrap()
+}
+
+/// Whether `frame`'s header has the single-segment flag.
+fn single(frame: &[u8]) -> bool {
+    frame[4] & 0b10_0000 != 0
+}
+
+#[test]
+fn a_frames_window_is_read_from_its_header() {
+    let f = with_window(24, 1 << 20);
+    assert!(single(&f));
+    assert_eq!(zstd_window(&f), Some(1 << 20));
+    let mut f = with_window(24, (1 << 24) + 1);
+    assert!(!single(&f));
+    assert_eq!(zstd_window(&f), Some(1 << 24));
+    // The window descriptor: an exponent over 10, and a mantissa in
+    // eighths of its power of two.
+    f[5] = 15 << 3;
+    assert_eq!(zstd_window(&f), Some(1 << 25));
+    f[5] = (14 << 3) | 1;
+    assert_eq!(zstd_window(&f), Some((1 << 24) + (1 << 21)));
+    f[5] = (13 << 3) | 7;
+    assert_eq!(zstd_window(&f), Some((1 << 23) + 7 * (1 << 20)));
+    f[5] = 0;
+    assert_eq!(zstd_window(&f), Some(1 << 10));
+    f[5] = 0xff;
+    assert_eq!(zstd_window(&f), Some((1 << 41) + 7 * (1 << 38)));
+    // A header cut short.
+    assert_eq!(zstd_window(&f[..5]), None);
+    assert_eq!(zstd_window(&f[..4]), None);
+    // A single segment whose content size is cut short.
+    let s = with_window(24, 1 << 20);
+    assert_eq!(zstd_window(&s[..6]), None);
+}
+
+#[test]
+fn a_frame_needing_a_window_over_16_mib_is_refused() {
+    let mut d = Decompressor::new().unwrap();
+    d.set_parameter(DParameter::WindowLogMax(WINDOW_LOG_MAX))
+        .unwrap();
+    let len = (1 << 24) + 1;
+    let over = "it needs a window larger than 16777216 bytes";
+    // Exactly 16 MiB is allowed.
+    let mut f = with_window(24, len);
+    assert!(!single(&f));
+    assert_eq!(decompress(&mut d, &f, len as u64).unwrap().len(), len);
+    // The same frame, saying it needs more: the one-shot decompression
+    // would read it anyway, so the header is checked first.
+    f[5] = 15 << 3;
+    assert_eq!(decompress(&mut d, &f, len as u64).unwrap_err(), over);
+    f[5] = (14 << 3) | 1;
+    assert_eq!(decompress(&mut d, &f, len as u64).unwrap_err(), over);
+    // Within the limit with a mantissa.
+    f[5] = (13 << 3) | 7;
+    assert_eq!(decompress(&mut d, &f, len as u64).unwrap().len(), len);
+    // A single segment longer than 16 MiB needs a window that long.
+    let f = with_window(25, len);
+    assert!(single(&f));
+    assert_eq!(decompress(&mut d, &f, len as u64).unwrap_err(), over);
+}
+
 #[test]
 fn a_file_is_its_chunks_checked_as_a_whole() {
     let s = Sample::new();

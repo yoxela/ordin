@@ -48,8 +48,27 @@ pub const MAX_SIGNATURES: usize = 64;
 pub const MAX_LICENSE_TEXT: u64 = 1 << 20;
 
 /// zstd's window limit for decompressing a chunk: 2²⁴ bytes, the longest
-/// chunk ([`MAX_CHUNK`]).
-const WINDOW_LOG_MAX: u32 = 24;
+/// chunk ([`MAX_CHUNK`]). `ordin-repo` keeps its index shards to it too.
+pub const WINDOW_LOG_MAX: u32 = 24;
+
+/// The window a zstd frame says it needs, from its header: the content
+/// size it records if it is a single segment, or else what its window
+/// descriptor gives. `None` if the header is cut short.
+///
+/// zstd's one-shot decompression, which writes straight into the output,
+/// doesn't apply `WindowLogMax`, so a reader that uses it compares this
+/// with `1 << WINDOW_LOG_MAX` first.
+#[must_use]
+pub fn zstd_window(frame: &[u8]) -> Option<u64> {
+    let descriptor = *frame.get(4)?;
+    if descriptor & 0b10_0000 != 0 {
+        return zstd_safe::get_frame_content_size(frame).ok().flatten();
+    }
+    let w = *frame.get(5)?;
+    // At most 10 + 31: it fits.
+    let base = 1u64 << (10 + u32::from(w >> 3));
+    Some(base + (base / 8) * u64::from(w & 0b111))
+}
 
 /// The magic number every zstd frame starts with.
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -503,6 +522,10 @@ fn decompress(d: &mut Decompressor<'_>, frame: &[u8], length: u64) -> Result<Vec
         return Err(format!(
             "its header doesn't record the chunk's {length} bytes"
         ));
+    }
+    let max = 1u64 << WINDOW_LOG_MAX;
+    if zstd_window(frame).is_none_or(|w| w > max) {
+        return Err(format!("it needs a window larger than {max} bytes"));
     }
     let capacity = usize::try_from(length).map_err(|_| "the chunk is too long".to_owned())?;
     let mut out = Vec::with_capacity(capacity);
