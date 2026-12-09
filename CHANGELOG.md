@@ -115,6 +115,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Changed
 
+- The root-only `ordin image` test, run by CI's fs-verity job, sometimes found the image's loop device still attached right after `ordin image` returned (twice in four runs, once on each machine). When it does, the failure now shows what the kernel showed of the device at once: whether its detach was deferred until its last user closes it, whether an ext4 file system is still alive on it, its holders and the processes that have it open; and then whether it went away by itself within five seconds. The check itself is unchanged.
 - `cargo deny` no longer warns about duplicate crates. Each old version comes from the latest release of what links it, so no update removes it: tough 0.24.0 needs pem 3, which needs base64 0.22; cms 0.2.3, der 0.7 and x509-cert 0.2, under sigstore 0.17, need const-oid 0.9; petgraph 0.8.3 needs hashbrown 0.15, which needs foldhash 0.1; and aws-lc-rs 1.19.0 needs untrusted 0.7. `deny.toml` skips exactly `pem@3.0.6`, `base64@0.22.1`, `const-oid@0.9.6`, `hashbrown@0.15.5`, `foldhash@0.1.5` and `untrusted@0.7.1`, each with its reason, so any other duplicate, or a newer version of one of these, still warns.
 
 ### Fixed
