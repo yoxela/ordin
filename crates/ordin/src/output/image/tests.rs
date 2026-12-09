@@ -31,6 +31,7 @@ fn image(layout: Option<Layout>) -> Image {
             skipped: Vec::new(),
             outcome: Outcome::Unsolvable("nothing provides app".to_owned()),
         },
+        warnings: vec!["the loop device /dev/loop7 was still in use".to_owned()],
     }
 }
 
@@ -70,7 +71,7 @@ fn the_json_has_the_disk_its_partitions_and_the_install() {
         Guid::ROOT_AARCH64
     );
     let expected = format!(
-        r#"{{"disk":{{"arch":"aarch64","guid":"01010101-0101-0101-0101-010101010101","partitions":[{esp},{root}],"size":4294967296}},"install":{{"skipped":[],"unsolvable":"nothing provides app"}},"out":"out/disk\u001b.raw"}}"#
+        r#"{{"disk":{{"arch":"aarch64","guid":"01010101-0101-0101-0101-010101010101","partitions":[{esp},{root}],"size":4294967296}},"install":{{"skipped":[],"unsolvable":"nothing provides app"}},"out":"out/disk\u001b.raw","warnings":["the loop device /dev/loop7 was still in use"]}}"#
     );
     assert_eq!(v, json::parse(&expected).unwrap());
     let none = json::parse(&image_json(&image(None))).unwrap();

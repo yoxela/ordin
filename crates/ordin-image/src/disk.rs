@@ -23,6 +23,7 @@ use std::fs::File;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{self as sys, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
@@ -35,7 +36,7 @@ use ordin_core::json::{self, Value};
 
 use crate::Error;
 use crate::gpt::{Layout, Partition};
-use crate::tools::{Tool, Tools};
+use crate::tools::Tools;
 
 /// The image file's mode: it holds a whole system, so only its owner
 /// reads it.
@@ -271,11 +272,31 @@ pub(crate) fn parse_listing(out: &str) -> Option<[u64; 5]> {
     ])
 }
 
+/// How often a detach looks whether the kernel let the loop device go.
+const RELEASE_POLL: Duration = Duration::from_millis(10);
+
+/// Waits up to `wait` for `path` to be gone, and says whether it is.
+/// Anything but "not found" counts as there.
+fn gone_within(path: &Path, wait: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return true;
+        }
+        if start.elapsed() >= wait {
+            return false;
+        }
+        std::thread::sleep(RELEASE_POLL);
+    }
+}
+
 /// A loop device attached to the image's root partition.
 #[derive(Debug)]
 pub(crate) struct Loop<'t> {
-    /// `losetup`.
-    tool: &'t Tool,
+    /// `losetup`, where the kernel shows block devices, and how long a
+    /// detach waits there.
+    tools: &'t Tools,
     /// The device.
     pub(crate) dev: String,
     /// Whether it is still to be detached.
@@ -292,13 +313,13 @@ impl<'t> Loop<'t> {
     /// device isn't backed by the image at the partition's offset and
     /// size (it is detached again).
     pub(crate) fn attach(
-        tool: &'t Tool,
+        tools: &'t Tools,
         created: &Created,
         partition: &Partition,
     ) -> Result<Self, Error> {
         let (offset, size) = (partition.offset().to_string(), partition.size().to_string());
         let path = created.path();
-        let out = tool.run(&[
+        let out = tools.losetup.run(&[
             OsStr::new("--find"),
             OsStr::new("--show"),
             OsStr::new("--offset"),
@@ -314,7 +335,7 @@ impl<'t> Loop<'t> {
             )));
         }
         let attached = Self {
-            tool,
+            tools,
             dev: dev.to_owned(),
             attached: true,
         };
@@ -348,7 +369,7 @@ impl<'t> Loop<'t> {
 
     /// What the device is backed by, as [`parse_listing`] gives it.
     fn backing(&self) -> Result<[u64; 5], Error> {
-        let out = self.tool.run(&[
+        let out = self.tools.losetup.run(&[
             OsStr::new("--list"),
             OsStr::new("--json"),
             OsStr::new("--output"),
@@ -364,24 +385,49 @@ impl<'t> Loop<'t> {
         })
     }
 
-    /// Detaches the device.
+    /// Detaches the device, and waits up to
+    /// [`RELEASE_WAIT`](crate::tools::RELEASE_WAIT) for the kernel to let
+    /// it go: `None` if it did, or a warning that it hasn't yet.
+    ///
+    /// `losetup --detach` succeeds even while something else still has
+    /// the device open, typically udev probing it after it was attached.
+    /// The kernel then only marks it to be detached when its last user
+    /// closes it, and lists it until then. So this waits until the
+    /// device's `loop/backing_file` is gone. If it isn't by then, nothing
+    /// is left for anyone to do: the kernel detaches it by itself.
     ///
     /// # Errors
     ///
     /// `losetup` fails.
-    pub(crate) fn detach(mut self) -> Result<(), Error> {
+    pub(crate) fn detach(mut self) -> Result<Option<String>, Error> {
         self.attached = false;
-        self.tool
-            .run(&[OsStr::new("--detach"), OsStr::new(&self.dev)])
-            .map(drop)
+        let wait = self.tools.release_wait;
+        self.tools
+            .losetup
+            .run(&[OsStr::new("--detach"), OsStr::new(&self.dev)])?;
+        // The name was checked by `is_loop_name`: `loop` and digits.
+        let name = self.dev.trim_start_matches("/dev/");
+        let backing = self.tools.sys_block.join(name).join("loop/backing_file");
+        Ok((!gone_within(&backing, wait)).then(|| {
+            format!(
+                "the loop device {} was still in use {wait:?} after it was detached; \
+                 the kernel detaches it when its last user closes it",
+                self.dev
+            )
+        }))
     }
 
-    /// Detaches the device after `error`, and returns `error`, or says
-    /// the device is left attached.
+    /// Detaches the device after `error`, and returns `error`, with the
+    /// warning if the kernel hasn't let the device go yet, or says the
+    /// device is left attached.
     pub(crate) fn detach_after(self, error: Error) -> Error {
         let dev = self.dev.clone();
         match self.detach() {
-            Ok(()) => error,
+            Ok(None) => error,
+            Ok(Some(warning)) => Error::Lingered {
+                error: Box::new(error),
+                warning,
+            },
             Err(why) => Error::Unfinished {
                 error: Box::new(error),
                 left: format!("the loop device {dev} ({why})"),
@@ -396,7 +442,8 @@ impl Drop for Loop<'_> {
     fn drop(&mut self) {
         if self.attached {
             let _ = self
-                .tool
+                .tools
+                .losetup
                 .run(&[OsStr::new("--detach"), OsStr::new(&self.dev)]);
         }
     }

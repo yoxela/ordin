@@ -29,6 +29,9 @@ pub struct Image {
     /// The install into its root partition, or why the request can't be
     /// met.
     pub install: Install,
+    /// Warnings: that the kernel hadn't let the image's loop device go
+    /// yet.
+    pub warnings: Vec<String>,
 }
 
 /// Runs `ordin image`.
@@ -43,12 +46,16 @@ pub fn run(args: &ImageArgs) -> Result<Image> {
     let trust = trusted.trust();
     let (dir, request) = source(&args.request, &trust)?;
     let made = image(&args.out, args.size, args.esp_size, &dir, &request, &trust);
-    let (layout, outcome) = match made {
-        Ok(imaged) => (Some(imaged.layout), done(imaged.installed)?),
-        Err(ImageError::Install(InstallError::Solve(SolveError::Unsolvable(why)))) => {
-            (None, Outcome::Unsolvable(why))
+    let (layout, outcome, warnings) = match made {
+        Ok(imaged) => (
+            Some(imaged.layout),
+            done(imaged.installed)?,
+            imaged.warnings,
+        ),
+        Err(e) => {
+            let (why, warnings) = unsolvable(e)?;
+            (None, Outcome::Unsolvable(why), warnings)
         }
-        Err(e) => return Err(e.into()),
     };
     Ok(Image {
         out: args.out.clone(),
@@ -60,5 +67,55 @@ pub fn run(args: &ImageArgs) -> Result<Image> {
             skipped: dir.skipped().to_vec(),
             outcome,
         },
+        warnings,
     })
+}
+
+/// Why the request can't be met, with any warning that came with it, or
+/// the error if it is another.
+///
+/// # Errors
+///
+/// The image couldn't be made for another reason.
+fn unsolvable(e: ImageError) -> Result<(String, Vec<String>), ImageError> {
+    match e {
+        ImageError::Install(InstallError::Solve(SolveError::Unsolvable(why))) => {
+            Ok((why, Vec::new()))
+        }
+        ImageError::Lingered { error, warning } => match *error {
+            ImageError::Install(InstallError::Solve(SolveError::Unsolvable(why))) => {
+                Ok((why, vec![warning]))
+            }
+            error => Err(ImageError::Lingered {
+                error: Box::new(error),
+                warning,
+            }),
+        },
+        e => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_that_cant_be_met_keeps_its_warning() {
+        let cant = || ImageError::Install(InstallError::Solve(SolveError::Unsolvable("no".into())));
+        let lingered = |error| ImageError::Lingered {
+            error: Box::new(error),
+            warning: "still in use".to_owned(),
+        };
+        assert_eq!(unsolvable(cant()).unwrap(), ("no".to_owned(), Vec::new()));
+        assert_eq!(
+            unsolvable(lingered(cant())).unwrap(),
+            ("no".to_owned(), vec!["still in use".to_owned()])
+        );
+        // Another error stays as it was, its warning with it.
+        let other = unsolvable(lingered(ImageError::Mount("why".to_owned()))).unwrap_err();
+        assert!(matches!(other, ImageError::Lingered { .. }), "{other}");
+        assert_eq!(other.to_string(), "why; still in use");
+        let other = unsolvable(ImageError::Mount("why".to_owned())).unwrap_err();
+        assert!(matches!(other, ImageError::Mount(_)), "{other}");
+    }
 }

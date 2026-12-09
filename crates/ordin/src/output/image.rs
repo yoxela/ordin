@@ -79,6 +79,10 @@ pub fn image_json(i: &Image) -> String {
         ("disk", disk),
         ("install", install_value(&i.install)),
         ("out", text(i.out.display())),
+        (
+            "warnings",
+            Value::Array(i.warnings.iter().map(text).collect()),
+        ),
     ]))
 }
 

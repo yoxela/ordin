@@ -186,9 +186,9 @@ fn main() -> ExitCode {
         Command::Image(args) => match image::run(&args) {
             Ok(done) => {
                 if args.json {
-                    output::print(&output::image::image_json(&done), &[]);
+                    output::print(&output::image::image_json(&done), &done.warnings);
                 } else {
-                    output::print(&output::image::image_text(&done), &[]);
+                    output::print(&output::image::image_text(&done), &done.warnings);
                 }
                 installed(&done.install.outcome, args.json)
             }

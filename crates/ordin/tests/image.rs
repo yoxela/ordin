@@ -17,6 +17,7 @@ mod image {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
+    use std::time::{Duration, Instant};
 
     use serde_json::Value;
 
@@ -255,6 +256,101 @@ mod image {
         String::from_utf8(o.stdout).unwrap()
     }
 
+    /// The processes that have `dev` open, as `pid (name)`.
+    fn openers(dev: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let Ok(procs) = fs::read_dir("/proc") else {
+            return found;
+        };
+        for p in procs.filter_map(Result::ok) {
+            let Ok(fds) = fs::read_dir(p.path().join("fd")) else {
+                continue;
+            };
+            let open = fds
+                .filter_map(Result::ok)
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == Path::new(dev)));
+            if open {
+                let name = fs::read_to_string(p.path().join("comm")).unwrap_or_default();
+                found.push(format!(
+                    "{} ({})",
+                    p.file_name().to_string_lossy(),
+                    name.trim()
+                ));
+            }
+        }
+        found
+    }
+
+    /// Fails if a loop device is still backed by a file in `dir`.
+    ///
+    /// The failure says what the kernel showed of each such device at
+    /// once: whether its detach was deferred until its last user closes it
+    /// (`AUTOCLEAR`), whether an ext4 file system is still alive on it
+    /// (`/sys/fs/ext4/loopN`), its holders, and which processes have it
+    /// open; then whether it went away by itself within five seconds, and
+    /// after how long.
+    fn assert_nothing_attached(dir: &Path) {
+        let dir = dir.display().to_string();
+        let ours = || -> Vec<String> {
+            run(
+                "losetup",
+                &[
+                    "--list",
+                    "--raw",
+                    "--noheadings",
+                    "--output",
+                    "NAME,AUTOCLEAR,BACK-FILE",
+                ],
+            )
+            .lines()
+            .filter(|l| l.contains(&dir))
+            .map(str::to_owned)
+            .collect()
+        };
+        let left = ours();
+        if left.is_empty() {
+            return;
+        }
+        let seen: Vec<String> = left
+            .iter()
+            .map(|line| {
+                let dev = line.split(' ').next().unwrap_or_default();
+                let name = dev.trim_start_matches("/dev/");
+                let holders = fs::read_dir(format!("/sys/block/{name}/holders")).map_or_else(
+                    |e| format!("({e})"),
+                    |d| {
+                        d.filter_map(Result::ok)
+                            .map(|h| h.file_name().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    },
+                );
+                let ext4 = Path::new("/sys/fs/ext4").join(name).exists();
+                format!(
+                    "{line}\n  ext4 alive: {ext4}; holders: [{holders}]; open by: {:?}",
+                    openers(dev)
+                )
+            })
+            .collect();
+        let start = Instant::now();
+        let mut gone = None;
+        while start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+            if ours().is_empty() {
+                gone = Some(start.elapsed());
+                break;
+            }
+        }
+        panic!(
+            "left attached (NAME AUTOCLEAR BACK-FILE):\n{}\nthen: {}",
+            seen.join("\n"),
+            gone.map_or_else(
+                || "still attached after 5 s".to_owned(),
+                |after| format!("gone by itself after {after:?}")
+            )
+        );
+    }
+
     /// Mounts and loop devices, undone in reverse however the test ends.
     #[derive(Default)]
     struct Undo(Vec<(bool, String)>);
@@ -388,8 +484,7 @@ mod image {
         assert_eq!(o.status.code(), Some(6), "{}", stderr(&o));
         assert!(stderr(&o).starts_with("ordin: error: the request can't be met:\n"));
         assert!(!d.join("disk.raw").exists());
-        let attached = run("losetup", &["--list", "--raw", "--output", "BACK-FILE"]);
-        assert!(!attached.contains(&d.display().to_string()), "{attached}");
+        assert_nothing_attached(d);
 
         let o = image(
             d,
@@ -417,8 +512,7 @@ mod image {
             run("sfdisk", &["--verify", disk.to_str().unwrap()]).contains("No errors detected.")
         );
         // Nothing is left attached.
-        let attached = run("losetup", &["--list", "--raw", "--output", "BACK-FILE"]);
-        assert!(!attached.contains(&d.display().to_string()), "{attached}");
+        assert_nothing_attached(d);
 
         let mut undo = Undo::default();
         // The EFI system partition is a clean FAT file system.
