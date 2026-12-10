@@ -356,9 +356,25 @@ jobs:
           # The suite reads the expected failures next to the entrypoint.
           cp crates/ordin-tuf-conformance/expected-failures \
             target/debug/ordin-tuf-conformance.xfails
-      - uses: theupdateframework/tuf-conformance@1bc18916ee35f753b6eb8ee19dabb98449ca7326 # v2.5.0
+      # The suite runs as its action would, without the action: only
+      # yoxela's and GitHub's own actions are allowed here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          entrypoint: ${{ github.workspace }}/target/debug/ordin-tuf-conformance
+          repository: theupdateframework/tuf-conformance
+          ref: 1bc18916ee35f753b6eb8ee19dabb98449ca7326 # v2.5.0
+          path: tuf-conformance
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Install the suite
+        run: |
+          sudo apt-get install -y faketime
+          python -m pip install ./tuf-conformance
+      - name: Run the suite
+        run: >
+          pytest -q tuf-conformance/tuf_conformance
+          --entrypoint "$GITHUB_WORKSPACE/target/debug/ordin-tuf-conformance"
 
   deny:
     name: cargo deny
