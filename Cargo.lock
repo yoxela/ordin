@@ -1832,6 +1832,7 @@ version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "blake3",
+ "futures-core",
  "jiff",
  "ordin-core",
  "ordin-sign",
@@ -1840,6 +1841,22 @@ dependencies = [
  "thiserror",
  "tokio",
  "tough",
+ "url",
+]
+
+[[package]]
+name = "ordin-tuf-conformance"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "clap",
+ "jiff",
+ "ordin-sign",
+ "ordin-tuf",
+ "reqwest",
+ "tempfile",
+ "tokio",
  "url",
 ]
 

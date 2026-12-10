@@ -2,13 +2,14 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! What `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
-//! grants` (ORD-301) and `ordin repo gc` (ORD-302) print.
+//! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
+//! (ORD-310) print.
 
 use ordin_core::json::{self, Value};
 use ordin_repo::{Count, Swept};
 
 use super::{count, int, object, show, text};
-use crate::repo::{Cleaned, Done, Granted, Made};
+use crate::repo::{Cleaned, Done, Granted, Made, Verified};
 
 /// `ordin repo init`'s result as text.
 #[must_use]
@@ -264,4 +265,151 @@ pub fn gc_json(c: &Cleaned) -> String {
         ("snapshots", swept_json(g.snapshots)),
         ("waiting", list(&g.waiting)),
     ]))
+}
+
+/// `ordin repo verify`'s result as text.
+#[must_use]
+pub fn verify_text(v: &Verified) -> String {
+    let c = &v.checked;
+    let n = |x: u64| usize::try_from(x).unwrap_or(usize::MAX);
+    let mut lines = vec![
+        show::safe(&format!("verified repository {}", v.dir.display())),
+        format!("root {}", v.root),
+        format!(
+            "snapshot {}: {} checked, under {}",
+            c.snapshot,
+            count(n(c.packages), "package"),
+            count(c.namespaces, "namespace")
+        ),
+        format!(
+            "versions: root {}, targets {}, snapshot {}, timestamp {}",
+            c.versions.root, c.versions.targets, c.versions.snapshot, c.versions.timestamp
+        ),
+        format!("timestamp expires {}", c.timestamp_expires),
+    ];
+    if let Some(state) = &v.state {
+        lines.push(show::safe(&format!(
+            "trusted state kept in {}",
+            state.display()
+        )));
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// `ordin repo verify`'s result as JSON.
+#[must_use]
+pub fn verify_json(v: &Verified) -> String {
+    let c = &v.checked;
+    let stale = c
+        .stale
+        .iter()
+        .map(|s| object([("expired", text(s.expired)), ("role", text(&s.role))]))
+        .collect();
+    json::canonical(&object([
+        ("namespaces", int(c.namespaces as u64)),
+        ("packages", int(c.packages)),
+        ("repository", text(v.dir.display())),
+        ("root", text(v.root)),
+        ("snapshot", text(&c.snapshot)),
+        ("stale", Value::Array(stale)),
+        (
+            "state",
+            v.state.as_ref().map_or(Value::Null, |s| text(s.display())),
+        ),
+        ("timestamp_expires", text(c.timestamp_expires)),
+        (
+            "versions",
+            object([
+                ("root", int(c.versions.root)),
+                ("snapshot", int(c.versions.snapshot)),
+                ("targets", int(c.versions.targets)),
+                ("timestamp", int(c.versions.timestamp)),
+            ]),
+        ),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use jiff::Timestamp;
+    use ordin_repo::{Checked, RootPin, Stale, Versions};
+
+    use super::*;
+
+    fn verified(stale: Vec<Stale>, state: Option<PathBuf>) -> Verified {
+        Verified {
+            dir: PathBuf::from("repo"),
+            root: RootPin::of(b"root"),
+            state,
+            checked: Checked {
+                snapshot: "20261209T120000Z".to_owned(),
+                versions: Versions {
+                    root: 2,
+                    targets: 3,
+                    snapshot: 4,
+                    timestamp: 5,
+                },
+                timestamp_expires: "2026-12-16T12:00:00Z".parse::<Timestamp>().unwrap(),
+                stale,
+                packages: 1,
+                namespaces: 2,
+            },
+        }
+    }
+
+    #[test]
+    fn a_check_says_what_it_trusted_and_checked() {
+        let v = verified(Vec::new(), None);
+        assert_eq!(
+            verify_text(&v),
+            format!(
+                "verified repository repo\nroot {}\nsnapshot 20261209T120000Z: 1 package checked, under 2 namespaces\nversions: root 2, targets 3, snapshot 4, timestamp 5\ntimestamp expires 2026-12-16T12:00:00Z\n",
+                RootPin::of(b"root")
+            )
+        );
+        assert!(v.warnings().is_empty());
+        let json: Value = json::parse(&verify_json(&v)).unwrap();
+        let Value::Object(m) = json else {
+            panic!("not an object")
+        };
+        assert_eq!(m["state"], Value::Null);
+        assert_eq!(m["stale"], Value::Array(Vec::new()));
+        assert_eq!(m["packages"], Value::Int(1));
+        assert_eq!(m["namespaces"], Value::Int(2));
+        assert_eq!(m["root"], text(RootPin::of(b"root")));
+        assert_eq!(m["timestamp_expires"], text("2026-12-16T12:00:00Z"));
+    }
+
+    #[test]
+    fn stale_metadata_accepted_is_warned_about_and_listed() {
+        let expired: Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
+        let v = verified(
+            vec![Stale {
+                role: "timestamp".to_owned(),
+                expired,
+            }],
+            Some(PathBuf::from("/var/lib/ordin/trust")),
+        );
+        assert_eq!(
+            v.warnings(),
+            [
+                "the timestamp metadata expired at 2026-12-01T00:00:00Z; it was accepted only because --allow-stale was given"
+            ]
+        );
+        assert!(
+            verify_text(&v).ends_with("trusted state kept in /var/lib/ordin/trust\n"),
+            "{}",
+            verify_text(&v)
+        );
+        assert_eq!(
+            verify_json(&v),
+            format!(
+                r#"{{"namespaces":2,"packages":1,"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
+                RootPin::of(b"root")
+            )
+        );
+    }
 }

@@ -22,7 +22,7 @@ use ordin_tree::chunk::ChunkRef;
 use ordin_tuf::{GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location, OnlineKeys};
 
 use crate::error::Error;
-use crate::grants::{Grants, Signer};
+use crate::grants::Grants;
 use crate::index::{
     self, Entry, FIELDS, FormatError, Identity, IndexFile, KeylessRef, MAX_PACKAGES, Shard,
     ShardRef, SignatureRef, decompress, shard_of,
@@ -433,19 +433,7 @@ fn entry_of(file: &Path, reader: &mut Reader<File>) -> Result<(Entry, BTreeSet<S
         keyless,
     )
     .map_err(|e| refused(file, e.0))?;
-    let mut keys = BTreeSet::from([entry.identity().name.clone()]);
-    if let Some(Value::Array(provides)) = entry.fields.get("provides") {
-        keys.extend(provides.iter().filter_map(|p| {
-            match p {
-                Value::Str(text) => Some(
-                    text.split_once(" = ")
-                        .map_or(text.as_str(), |(a, _)| a)
-                        .to_owned(),
-                ),
-                _ => None,
-            }
-        }));
-    }
+    let keys = entry.keys();
     if let Some(key) = keys.iter().find(|k| !index::key_fits(k)) {
         return Err(refused(
             file,
@@ -456,11 +444,8 @@ fn entry_of(file: &Path, reader: &mut Reader<File>) -> Result<(Entry, BTreeSet<S
 }
 
 /// Refuses the package `file` unless one of its signers is granted every
-/// key of `keys`, its name and each atom it provides. Its signers are the
-/// key of each signature, every one of which the reader verified, and the
-/// identity of each bundle whose identity and issuer `grants` pins and
-/// that verifies against `root` with that pin. A bundle is verified only
-/// if its identity would be granted every key.
+/// key of `keys`, as [`Grants::check_signers`] decides: the reader
+/// verified every signature.
 fn check_granted(
     file: &Path,
     reader: &Reader<File>,
@@ -468,39 +453,9 @@ fn check_granted(
     grants: &Grants,
     root: &TrustedRoot,
 ) -> Result<(), Error> {
-    let mut why = Vec::new();
-    for signature in reader.signatures() {
-        let signer = Signer::Key(signature.key());
-        match grants.first_ungranted(&signer, keys) {
-            None => return Ok(()),
-            Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
-        }
-    }
-    for bundle in reader.bundles() {
-        let Some(pin) = grants.pin(bundle.identity(), bundle.issuer()) else {
-            why.push(format!(
-                "{} from {} isn't in the grants",
-                bundle.identity(),
-                bundle.issuer()
-            ));
-            continue;
-        };
-        let signer = Signer::Identity(pin.clone());
-        match grants.first_ungranted(&signer, keys) {
-            Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
-            None => match bundle.verify(root, Some(pin)) {
-                Ok(()) => return Ok(()),
-                Err(e) => why.push(format!("{signer}: its bundle doesn't verify: {e}")),
-            },
-        }
-    }
-    Err(refused(
-        file,
-        format!(
-            "none of its signers is granted every name it is listed under: {}",
-            why.join("; ")
-        ),
-    ))
+    grants
+        .check_signers(reader.signatures(), reader.bundles(), keys, root)
+        .map_err(|why| refused(file, why))
 }
 
 /// Opens the package `file`, reading only what [`Reader::open`] reads.

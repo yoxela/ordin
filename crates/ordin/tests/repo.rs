@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
-//! grants` (ORD-301) and `ordin repo gc` (ORD-302), with keys from `ordin
-//! key generate` and packages from `ordin pack` and `ordin sign`.
+//! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
+//! (ORD-310), with keys from `ordin key generate` and packages from
+//! `ordin pack` and `ordin sign`.
 
 #[cfg(test)]
 mod repo {
@@ -699,6 +700,112 @@ mod repo {
                 .as_str()
                 .unwrap()
                 .contains("isn't a repository")
+        );
+    }
+
+    /// The pin of `repo`'s first root.
+    fn pin(d: &Path) -> String {
+        ordin_repo::RootPin::of(&fs::read(d.join("repo/metadata/1.root.json")).unwrap()).to_string()
+    }
+
+    #[test]
+    fn verify_checks_a_repository_as_a_host_would() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        ok(&publish(d, &["pkgs/app.ordin"], &[]));
+        let pin = pin(d);
+        let verify = |extra: &[&str]| {
+            let mut args = vec!["repo", "verify", "repo", "--root", &pin];
+            args.extend(extra);
+            ordin(d, &args)
+        };
+        let out = verify(&[]);
+        ok(&out);
+        let text = stdout(&out);
+        assert!(text.starts_with("verified repository repo\n"), "{text}");
+        assert!(text.contains(&format!("\nroot {pin}\n")), "{text}");
+        assert!(
+            text.contains(": 1 package checked, under 1 namespace\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nversions: root 1, targets 1, snapshot 2, timestamp 2\n"),
+            "{text}"
+        );
+        assert!(!text.contains("trusted state"), "{text}");
+        assert_eq!(stderr(&out), "");
+
+        // JSON, with the state kept.
+        let out = verify(&["--json", "--state", "trust"]);
+        ok(&out);
+        let j = json(&out);
+        assert_eq!(j["packages"], 1);
+        assert_eq!(j["root"], pin.as_str());
+        assert_eq!(j["state"], "trust");
+        assert_eq!(j["stale"], serde_json::json!([]));
+        assert_eq!(j["versions"]["timestamp"], 2);
+        assert!(d.join("trust/pin").is_file());
+        // The kept state is for this root only.
+        let other = format!("sha256:{}", "0".repeat(64));
+        let out = ordin(
+            d,
+            &[
+                "repo", "verify", "repo", "--root", &other, "--state", "trust",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("remove the directory"),
+            "{}",
+            stderr(&out)
+        );
+        // Without it, the wrong root trusts nothing.
+        let out = ordin(d, &["repo", "verify", "repo", "--root", &other, "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            json(&out)["error"]
+                .as_str()
+                .unwrap()
+                .contains("no root version of the repository is the pinned root"),
+            "{}",
+            stdout(&out)
+        );
+        // A pin is sha256: and 64 lowercase hex digits.
+        let out = ordin(d, &["repo", "verify", "repo", "--root", "9f2c"]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            stderr(&out).contains("isn't a root pin"),
+            "{}",
+            stderr(&out)
+        );
+
+        // The grants change: the snapshot's package is refused.
+        grant(d, "alice", "\"other\"");
+        ok(&ordin(
+            d,
+            &[
+                "repo",
+                "grants",
+                "repo",
+                "grants.toml",
+                "--targets-key",
+                "targets",
+                "--index-key",
+                "index",
+                "--snapshot-key",
+                "snapshot",
+                "--timestamp-key",
+                "timestamp",
+            ],
+        ));
+        let out = verify(&["--state", "trust"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("none of its signers is granted every name it is listed under"),
+            "{}",
+            stderr(&out)
         );
     }
 }

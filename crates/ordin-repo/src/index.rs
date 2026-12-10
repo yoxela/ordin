@@ -7,7 +7,7 @@
 //! wouldn't write: another layout, an unknown or missing member, a value
 //! of another type, and anything over a limit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ordin_archive::{WINDOW_LOG_MAX, zstd_window};
 use ordin_core::json::{self, Value};
@@ -479,6 +479,26 @@ impl Entry {
     #[must_use]
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// The keys the package is listed under: its name and each atom it
+    /// provides, without a provided version.
+    #[must_use]
+    pub fn keys(&self) -> BTreeSet<String> {
+        let mut keys = BTreeSet::from([self.identity.name.clone()]);
+        if let Some(Value::Array(provides)) = self.fields.get("provides") {
+            keys.extend(provides.iter().filter_map(|p| {
+                match p {
+                    Value::Str(text) => Some(
+                        text.split_once(" = ")
+                            .map_or(text.as_str(), |(a, _)| a)
+                            .to_owned(),
+                    ),
+                    _ => None,
+                }
+            }));
+        }
+        keys
     }
 
     fn from_value(value: &Value, what: &str) -> Result<Self, FormatError> {

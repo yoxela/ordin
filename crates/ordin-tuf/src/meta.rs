@@ -81,10 +81,42 @@ pub enum Error {
     /// A time is outside what TUF metadata can hold.
     #[error("an expiry time is out of range: {0}")]
     Time(String),
+    /// A root pin can't be read, or no root of the repository is the one
+    /// pinned.
+    #[error("{0}")]
+    Pin(String),
+    /// A host's trusted state can't be used.
+    #[error("the trusted state {path}: {why}")]
+    State {
+        /// The file or directory.
+        path: String,
+        /// What is wrong with it.
+        why: String,
+    },
+    /// Metadata a host read has expired, and stale metadata wasn't
+    /// allowed.
+    #[error(
+        "the {role} metadata has expired; a host refuses expired metadata, so that nobody can freeze it on an old snapshot, unless stale metadata is allowed explicitly"
+    )]
+    Stale {
+        /// The role.
+        role: String,
+    },
+    /// The clock is more than five minutes behind the latest time the
+    /// trusted state was used at.
+    #[error(
+        "the clock reads {now}, more than 5 minutes earlier than {latest}, when this host last trusted the repository's metadata; a clock set back could make expired metadata look current"
+    )]
+    Clock {
+        /// The time the clock read.
+        now: String,
+        /// The latest time the state was used at.
+        latest: String,
+    },
 }
 
 /// `tough`'s error, with every cause under it.
-fn tuf(e: &dyn std::error::Error) -> Error {
+pub(crate) fn tuf(e: &dyn std::error::Error) -> Error {
     let mut text = e.to_string();
     let mut source = e.source();
     while let Some(cause) = source {
@@ -95,7 +127,7 @@ fn tuf(e: &dyn std::error::Error) -> Error {
     Error::Tuf(text)
 }
 
-fn io(path: &Path, e: &std::io::Error) -> Error {
+pub(crate) fn io(path: &Path, e: &std::io::Error) -> Error {
     Error::Io {
         path: path.display().to_string(),
         why: e.to_string(),
@@ -292,7 +324,7 @@ fn file_target(length: u64, sha256: &[u8; 32], custom: &[(&str, &str)]) -> Targe
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -335,7 +367,7 @@ fn key_id(key: &RoleKey) -> Result<Decoded<Hex>, Error> {
     key.tuf_key().key_id().map_err(|e| tuf(&e))
 }
 
-fn url(dir: &Path) -> Result<Url, Error> {
+pub(crate) fn url(dir: &Path) -> Result<Url, Error> {
     Url::from_directory_path(dir).map_err(|()| Error::Io {
         path: dir.display().to_string(),
         why: "isn't an absolute path".to_owned(),
@@ -721,7 +753,7 @@ fn unexpired(repo: &Repository, roles: &[&'static str], now: Timestamp) -> Resul
 }
 
 /// What `repo` holds now.
-async fn current(repo: &Repository) -> Result<Current, Error> {
+pub(crate) async fn current(repo: &Repository) -> Result<Current, Error> {
     let (index_version, index, bytes) = index_of(repo).await?;
     let (grants, grants_bytes) = grants_of(repo).await?;
     Ok(Current {

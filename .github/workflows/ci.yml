@@ -328,6 +328,54 @@ jobs:
           path: ${{ runner.temp }}/sigstore/hello.ordin
           retention-days: 7
 
+  # ORD-310: theupdateframework/tuf-conformance drives ordin-tuf's client
+  # through ordin-tuf-conformance. Each expected failure is listed, with its
+  # reason, in crates/ordin-tuf-conformance/expected-failures; the suite
+  # marks them strict, so one that starts to pass fails this job too.
+  tuf-conformance:
+    name: TUF conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-tuf-conformance-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build the client
+        run: |
+          cargo build --locked -p ordin-tuf-conformance
+          # The suite reads the expected failures next to the entrypoint.
+          cp crates/ordin-tuf-conformance/expected-failures \
+            target/debug/ordin-tuf-conformance.xfails
+      # The suite runs as its action would, without the action: only
+      # yoxela's and GitHub's own actions are allowed here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: theupdateframework/tuf-conformance
+          ref: 1bc18916ee35f753b6eb8ee19dabb98449ca7326 # v2.5.0
+          path: tuf-conformance
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Install the suite
+        run: |
+          sudo apt-get install -y faketime
+          python -m pip install ./tuf-conformance
+      - name: Run the suite
+        run: >
+          pytest -q tuf-conformance/tuf_conformance
+          --entrypoint "$GITHUB_WORKSPACE/target/debug/ordin-tuf-conformance"
+
   deny:
     name: cargo deny
     runs-on: ubuntu-24.04

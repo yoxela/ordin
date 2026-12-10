@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
-//! grants` (ORD-301) and `ordin repo gc` (ORD-302): a repository in a
-//! local directory, as `ordin-repo` makes it, publishes to it, changes its
-//! grants and collects its garbage.
+//! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
+//! (ORD-310): a repository in a local directory, as `ordin-repo` makes
+//! it, publishes to it, changes its grants, collects its garbage, and
+//! checks it as a host would.
 
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
@@ -15,12 +16,14 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
-    Collected, GrantKeys, GrantsSet, InitKeys, Initialized, Lifetimes, LocalDir, OnlineKeys,
-    Published, Retention, RoleKey,
+    Checked, Collected, Freshness, GrantKeys, GrantsSet, InitKeys, Initialized, Lifetimes,
+    LocalDir, OnlineKeys, Published, Retention, RoleKey, RootPin,
 };
 use ordin_sign::PublicKey;
 
-use crate::cli::{OnlineKeyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs, RepoPublishArgs};
+use crate::cli::{
+    OnlineKeyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs, RepoPublishArgs, RepoVerifyArgs,
+};
 use crate::{files, keys, verify};
 
 /// What `ordin repo init` made.
@@ -65,6 +68,37 @@ pub struct Cleaned {
     pub collected: Collected,
     /// Whether it was a dry run, which removed nothing.
     pub dry_run: bool,
+}
+
+/// What `ordin repo verify` checked.
+#[derive(Debug)]
+pub struct Verified {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The root trusted.
+    pub root: RootPin,
+    /// Where the metadata that verified is kept, if anywhere.
+    pub state: Option<PathBuf>,
+    /// What was checked.
+    pub checked: Checked,
+}
+
+impl Verified {
+    /// A warning for each role whose metadata had expired, accepted only
+    /// because `--allow-stale` was given.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        self.checked
+            .stale
+            .iter()
+            .map(|s| {
+                format!(
+                    "the {} metadata expired at {}; it was accepted only because --allow-stale was given",
+                    s.role, s.expired
+                )
+            })
+            .collect()
+    }
 }
 
 /// Reads the grants file `path`, written by people as TOML.
@@ -211,6 +245,37 @@ pub fn set_grants(args: &RepoGrantsArgs) -> Result<Granted> {
 ///
 /// The repository couldn't be opened, or garbage collection failed: see
 /// [`ordin_repo::collect`].
+/// Runs `ordin repo verify`.
+///
+/// # Errors
+///
+/// The `--trusted-root` file isn't a trusted root, no temporary directory
+/// could be made, or the repository doesn't verify.
+pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
+    let sigstore = verify::trusted_root(args.trusted_root.as_deref())?;
+    let freshness = if args.allow_stale {
+        Freshness::AllowStale
+    } else {
+        Freshness::Enforce
+    };
+    // Without --state, the state lives only as long as the check.
+    let temporary;
+    let state = match &args.state {
+        Some(dir) => dir.clone(),
+        None => {
+            temporary = tempfile::tempdir().context("no temporary directory")?;
+            temporary.path().join("state")
+        }
+    };
+    let checked = ordin_repo::verify(&args.dir, &state, &args.root, freshness, &sigstore)?;
+    Ok(Verified {
+        dir: args.dir.clone(),
+        root: args.root,
+        state: args.state.clone(),
+        checked,
+    })
+}
+
 pub fn gc(args: &RepoGcArgs) -> Result<Cleaned> {
     let mut out = if args.dry_run {
         LocalDir::inspect(&args.dir)?

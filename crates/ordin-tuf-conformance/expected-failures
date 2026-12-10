@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 The Ordin Authors
+#
+# The TUF conformance tests ordin-tuf's client is expected to fail, one per
+# line, as the suite names them, each after a comment saying why. The suite
+# marks them strict: a test listed here that passes fails the CI job, so
+# the list stays exact.
+#
+# Each failure below fails closed: the refresh or the download is refused,
+# never accepted wrongly. They are tough's (awslabs/tough 0.24.0), which
+# ordin-tuf wraps, not Ordin's format: Ordin's repositories use Ed25519
+# keys, SHA-256 hashes, target names without "/", and one delegated role.
+
+# The repository signs a new timestamp with the trusted one's version.
+# Current TUF keeps the trusted timestamp; tough takes the new one, then
+# refuses the refresh when the snapshot it names isn't there.
+test_timestamp_content_changes
+
+# tough stores the metadata it verified serialized again, not the bytes it
+# received. The signed content is the same; only the bytes differ.
+test_metadata_bytes_match
+
+# A target name with "/": tough puts the hash before the whole name, not
+# before its last part, so it fetches a file the repository doesn't have.
+# The tuf-on-ci repository's target is "delegatedrole/artifact".
+test_client_downloads_expected_file_in_sub_dir
+test_static_repository[tuf-on-ci-0.11]
+
+# A target listed with a SHA-512 hash and no SHA-256 one: tough requires
+# SHA-256.
+test_download_with_hash_algorithms[hashes1]
+
+# Key types and schemes tough doesn't support.
+test_rsa_keytype_and_scheme[rsa/rsassa-pss-sha384]
+test_rsa_keytype_and_scheme[rsa/rsassa-pss-sha512]
+test_ecdsa_keytype_and_scheme[ecdsa/ecdsa-sha2-nistp384]
+test_mldsa_keytype_and_scheme[ml-dsa/ml-dsa-44/1]
+test_mldsa_keytype_and_scheme[ml-dsa/ml-dsa-65/1]
+test_mldsa_keytype_and_scheme[ml-dsa/ml-dsa-87/1]
+
+# tough loads every delegated role when it loads the repository, rather
+# than searching the delegations for each target in TUF's order, so it
+# fetches roles the search would never reach, in another order.
+test_graph_traversal[two-level-test-DFS-order-of-traversal]
+test_graph_traversal[three-level-delegation-test-DFS-order-of-traversal]
+test_graph_traversal[two-level-terminating-ignores-all-but-roles-descendants]
+test_graph_traversal[three-level-terminating-ignores-all-but-roles-descendants]
+test_graph_traversal[two-level-ignores-all-branches-not-matching-paths]
+test_graph_traversal[three-level-ignores-all-branches-not-matching-paths]
+test_graph_traversal[two-roles-delegating-to-a-third]
+test_delegation_not_in_snapshot
+
+# tough refuses the whole repository when a delegated role lists a target
+# outside the paths delegated to it, where TUF ignores that target.
+test_targetfile_search[no delegations]
+test_targetfile_search[targetpath matches wildcard]
+test_targetfile_search[targetpath with separators x]
+test_targetfile_search[targetpath with separators y]
+test_targetfile_search[targetpath is not delegated by all roles in the chain]
+test_targetfile_search[wildcard does not match path separator]
+test_targetfile_search[targetpath matches question mark wildcard]
+test_targetfile_search[targetpath does not match question mark wildcard]
+test_targetfile_search[targetpath matching is case sensitive]
