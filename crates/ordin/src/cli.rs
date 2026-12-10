@@ -57,7 +57,8 @@ pub enum Command {
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
-    /// Make a repository, publish packages to one, or change its grants.
+    /// Make a repository, publish packages to one, change its grants,
+    /// collect its garbage, or check it as a host would.
     #[command(subcommand)]
     Repo(RepoCommand),
 }
@@ -78,6 +79,10 @@ pub enum RepoCommand {
     /// neither current nor current within the window, and every object and
     /// chunk nothing kept refers to, once it is older than the grace.
     Gc(RepoGcArgs),
+    /// Check a repository as a host would: its TUF metadata from a pinned
+    /// root, then every package of its current snapshot, against the
+    /// snapshot's grants.
+    Verify(RepoVerifyArgs),
 }
 
 /// The online roles' keys, which every publish signs with.
@@ -176,6 +181,34 @@ pub struct RepoGcArgs {
     /// Say what would be removed, and remove nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo verify`.
+#[derive(Debug, Args)]
+pub struct RepoVerifyArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The root to trust, as `sha256:` and the SHA-256 digest of one of
+    /// the repository's root files (`metadata/N.root.json`). Nothing is
+    /// trusted on first use: without the right pin, nothing verifies.
+    #[arg(long, value_name = "PIN")]
+    pub root: ordin_repo::RootPin,
+    /// Keep the metadata that verified in this directory, so that a later
+    /// check starts from it and can't be rolled back. It is made,
+    /// owner-only, if it isn't there. Without it, nothing is kept.
+    #[arg(long, value_name = "DIR")]
+    pub state: Option<PathBuf>,
+    /// Accept metadata that has expired, and say so. Every signature and
+    /// version is still checked; only a person should ever allow this.
+    #[arg(long)]
+    pub allow_stale: bool,
+    /// Check sigstore signatures against this trusted root
+    /// (trusted_root.json) instead of Sigstore's public-good instance.
+    #[arg(long, value_name = "FILE")]
+    pub trusted_root: Option<PathBuf>,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

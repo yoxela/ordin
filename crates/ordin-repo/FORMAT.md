@@ -237,6 +237,34 @@ Kept snapshots are found from the current one back, through each index file's `p
 
 **What it frees.** In format 1 a snapshot holds every package of the one before it, so a snapshot that leaves the window frees only its index file and the shards no kept snapshot shares. Objects and chunks are freed when a publish was interrupted, and, once a later format removes packages, when no kept snapshot holds a package any more.
 
+## Clients
+
+A host reads a repository as TUF's client workflow says (ORD-310), and checks every package it takes against the grants of the snapshot it resolved from. `ordin repo verify` does both for every package of a local repository's current snapshot.
+
+**No trust on first use.** A host trusts a repository from a root it pinned before fetching anything: `sha256:` and the 64 lowercase hex digits of the SHA-256 digest of one root version's exact bytes, any `metadata/N.root.json`. The first refresh fetches `1.root.json`, `2.root.json` and on until one has the pinned digest (at most 1,024), or takes the root file it is given, as an image that ships its repository's root does. Every later root must follow from it, each signed by a threshold of the keys of the one before and of its own. A pin that matches no root trusts nothing.
+
+**The trusted state.** A host keeps what it trusts in a directory of its own, owner-only; a directory others may write to is refused, since whoever can change it can roll the host back:
+
+| File | Holds |
+| --- | --- |
+| `pin` | The root pin the state was made for, and a newline. Written last when the state is made, so a state without it is incomplete. A refresh with another pin is refused; to trust another root, the directory is removed. |
+| `root.json` | The newest root that verified. |
+| `timestamp.json`, `snapshot.json`, `targets.json` | The newest of each that verified. |
+| `<version>.index.json` | The newest `index` metadata that verified. |
+| `latest-known-time` | The latest time the state was used at, as an RFC 3339 time in a JSON string. A clock more than 5 minutes earlier than it is refused, so a clock set back can't make expired metadata look current; the 5 minutes allow for a clock that NTP steps back. It never goes back itself: a refresh keeps the later of it and the clock. |
+
+Each refresh starts from the newest root the state holds, checks every new version against the state's (a version may never go down), and keeps what verified even when a later step fails, as TUF requires. Each file is replaced atomically. A file that doesn't parse is refused, never skipped: a host that silently lost its last timestamp would accept a rollback. When the timestamp or snapshot keys change, the state's timestamp and snapshot are removed, as TUF requires, so a repository can recover from a fast-forward attack.
+
+**Freshness.** Expired metadata of any role is refused, so nobody can freeze a host on an old snapshot. A person may allow it explicitly (`--allow-stale`): every signature and version is still checked, and each role that had expired is reported.
+
+**Each package**, before a host takes it:
+- it is listed under exactly its keys: its name and each atom it provides
+- its manifest, from `objects/`, is its entry's `manifest` and `manifest-size`, and has exactly its entry's `fields`
+- each signature and bundle its entry lists, from `objects/`, is the size and digest listed, verifies for this package, and is by the key, or the identity and issuer, listed
+- it has at least one, and one of its signers is granted every key it is listed under (see Grants); bundles verify against the host's sigstore trusted root
+
+**Conformance.** `ordin-tuf-conformance` is the client CI runs the TUF conformance suite against. Its known deviations, each `tough`'s and each failing closed, are listed with their reasons in that crate's `expected-failures`.
+
 ## Limits
 
 | Limit | Value |

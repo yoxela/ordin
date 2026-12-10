@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Repositories: their layout, index shards, publishing (ORD-300), and
-//! retention and garbage collection (ORD-302).
+//! Repositories: their layout, index shards, publishing (ORD-300),
+//! retention and garbage collection (ORD-302), and checking one as a host
+//! would (ORD-310).
 //!
 //! The format is `FORMAT.md` in this crate. [`init`] makes a repository,
 //! [`publish`] adds a snapshot to one, and [`collect`] removes what no
@@ -22,6 +23,7 @@ mod layout;
 mod local;
 mod output;
 mod publish;
+mod verify;
 
 pub use error::Error;
 pub use gc::{Collected, DEFAULT_GRACE_DAYS, DEFAULT_WINDOW_DAYS, Retention, Swept, collect};
@@ -29,6 +31,8 @@ pub use layout::{
     CHUNKS, LOCK, METADATA, OBJECTS, RepoPath, SNAPSHOTS, TEMP_PREFIX, snapshot_name, snapshot_time,
 };
 pub use local::LocalDir;
+pub use ordin_tuf::{Freshness, RootPin, Stale, Versions};
 pub use ordin_tuf::{GrantKeys, GrantsTarget, InitKeys, Lifetimes, OnlineKeys, RoleKey};
 pub use output::{Created, Kind, Listed, Output};
 pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};
+pub use verify::{Checked, verify};

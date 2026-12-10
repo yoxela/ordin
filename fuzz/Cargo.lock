@@ -1136,10 +1136,12 @@ name = "ordin-tuf"
 version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
+ "futures-core",
  "jiff",
  "ordin-core",
  "ordin-sign",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tough",
  "url",

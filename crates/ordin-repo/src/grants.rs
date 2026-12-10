@@ -10,7 +10,7 @@ use std::fmt;
 use std::ops::Range;
 
 use ordin_core::json::{self, Value};
-use ordin_sign::{Pin, PublicKey};
+use ordin_sign::{Bundle, Pin, PublicKey, Signature, TrustedRoot};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
@@ -116,6 +116,56 @@ impl Grants {
         keys.iter()
             .map(String::as_str)
             .find(|k| !self.grants(signer, k))
+    }
+
+    /// Checks the rule a publish and a client both apply: one of the
+    /// package's signers is granted every key of `keys`, its name and each
+    /// atom it provides. Its signers are the key of each signature in
+    /// `signatures`, each of which must already have verified, and the
+    /// identity of each bundle in `bundles` that these grants pin and that
+    /// verifies against `root` with that pin. A bundle is verified only if
+    /// its identity would be granted every key.
+    ///
+    /// # Errors
+    ///
+    /// No signer is granted every key: why not, for each signer.
+    pub fn check_signers(
+        &self,
+        signatures: &[Signature],
+        bundles: &[Bundle],
+        keys: &[String],
+        root: &TrustedRoot,
+    ) -> Result<(), String> {
+        let mut why = Vec::new();
+        for signature in signatures {
+            let signer = Signer::Key(signature.key());
+            match self.first_ungranted(&signer, keys) {
+                None => return Ok(()),
+                Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
+            }
+        }
+        for bundle in bundles {
+            let Some(pin) = self.pin(bundle.identity(), bundle.issuer()) else {
+                why.push(format!(
+                    "{} from {} isn't in the grants",
+                    bundle.identity(),
+                    bundle.issuer()
+                ));
+                continue;
+            };
+            let signer = Signer::Identity(pin.clone());
+            match self.first_ungranted(&signer, keys) {
+                Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
+                None => match bundle.verify(root, Some(pin)) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => why.push(format!("{signer}: its bundle doesn't verify: {e}")),
+                },
+            }
+        }
+        Err(format!(
+            "none of its signers is granted every name it is listed under: {}",
+            why.join("; ")
+        ))
     }
 
     /// The identity some namespace lists as `identity` from `issuer`.

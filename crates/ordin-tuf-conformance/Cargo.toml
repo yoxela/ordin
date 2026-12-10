@@ -1,0 +1,33 @@
+[package]
+name = "ordin-tuf-conformance"
+description = "The client the TUF conformance suite drives, over ordin-tuf: for CI only, never released"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.ordin]
+layer = 3
+
+[[bin]]
+name = "ordin-tuf-conformance"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aws-lc-rs.workspace = true
+clap.workspace = true
+ordin-tuf = { path = "../ordin-tuf" }
+reqwest.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+jiff.workspace = true
+ordin-sign = { path = "../ordin-sign" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

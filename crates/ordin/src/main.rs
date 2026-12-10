@@ -276,6 +276,18 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(&e, args.json),
         },
+        Command::Repo(RepoCommand::Verify(args)) => match repo::verify(&args) {
+            Ok(verified) => {
+                let warnings = verified.warnings();
+                if args.json {
+                    output::print(&output::repo::verify_json(&verified), &warnings);
+                } else {
+                    output::print(&output::repo::verify_text(&verified), &warnings);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
         Command::Repo(RepoCommand::Publish(args)) => match repo::publish(&args) {
             Ok(done) => {
                 if args.json {

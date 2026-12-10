@@ -1902,4 +1902,497 @@ mod publish {
         let c = gc(&repo, &window, now, false).unwrap();
         assert_eq!(c.kept, [s3, s2]);
     }
+
+    /// Checking a repository as a host would (ORD-310).
+    mod verify {
+        use super::*;
+        use ordin_repo::index::{Entry as IndexEntry, KeylessRef, SignatureRef};
+        use ordin_repo::{Checked, Freshness, RootPin};
+
+        /// The repository's pin: its first root.
+        fn pin(repo: &Repo) -> RootPin {
+            RootPin::of(&fs::read(repo.path.join("metadata/1.root.json")).unwrap())
+        }
+
+        /// Checks `repo` from a new trusted state.
+        fn check(repo: &Repo) -> Result<Checked, Error> {
+            let state = tempfile::tempdir().unwrap();
+            ordin_repo::verify(
+                &repo.path,
+                &state.path().join("state"),
+                &pin(repo),
+                Freshness::Enforce,
+                &repo.sigstore,
+            )
+        }
+
+        /// The entry of the package `name` in the current snapshot.
+        fn entry(repo: &Repo, name: &str) -> IndexEntry {
+            repo.shard(name).keys[name][0].clone()
+        }
+
+        /// Writes `bytes` as an object.
+        fn put(repo: &Repo, bytes: &[u8]) -> Digest {
+            let mut out = LocalDir::open(&repo.path).unwrap();
+            let digest = Digest::blake3(bytes);
+            out.create(&RepoPath::object(&digest), bytes).unwrap();
+            digest
+        }
+
+        /// Publishes, with the online keys alone, a snapshot whose shards
+        /// list `listing` and whose index file says it holds `packages`:
+        /// what a thief of the online keys could publish.
+        fn recraft(repo: &Repo, listing: &[(&str, &IndexEntry)], packages: u64) {
+            let mut out = LocalDir::open(&repo.path).unwrap();
+            let mut shards: BTreeMap<u8, Shard> =
+                (0..=u8::MAX).map(|n| (n, Shard::new(n))).collect();
+            for (key, entry) in listing {
+                let list = shards
+                    .get_mut(&shard_of(key))
+                    .unwrap()
+                    .keys
+                    .entry((*key).to_owned())
+                    .or_default();
+                list.push((*entry).clone());
+                list.sort_by_key(|a| a.manifest);
+            }
+            let records = shards
+                .values()
+                .map(|shard| {
+                    let (bytes, record) = shard.compress().unwrap();
+                    out.create(&RepoPath::object(&record.digest), &bytes)
+                        .unwrap();
+                    record
+                })
+                .collect();
+            let current = repo.current();
+            let hours = i64::try_from(current.versions[0]).unwrap() + 1;
+            let snapshot = snapshot_name(repo.at(hours * 3600));
+            let bytes = IndexFile {
+                snapshot: snapshot.clone(),
+                previous: None,
+                packages,
+                shards: records,
+            }
+            .to_bytes();
+            let target = IndexTarget::of(&snapshot, &bytes);
+            out.create(&RepoPath::snapshot(&target.file_name()).unwrap(), &bytes)
+                .unwrap();
+            let root = fs::read(repo.path.join("metadata/1.root.json")).unwrap();
+            let (metadata, snapshots) = (repo.path.join("metadata"), repo.path.join("snapshots"));
+            let work = tempfile::tempdir().unwrap();
+            let signed = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(ordin_tuf::publish(
+                    work.path(),
+                    &Location {
+                        metadata: &metadata,
+                        snapshots: &snapshots,
+                        root: &root,
+                    },
+                    &repo.online(),
+                    &target,
+                    [current.versions[0] + 1, current.versions[1] + 1],
+                    Timestamp::now(),
+                    &Lifetimes::default(),
+                ))
+                .unwrap();
+            for (name, bytes) in &signed.files {
+                let at = RepoPath::metadata(name).unwrap();
+                if name == "timestamp.json" {
+                    out.replace(&at, bytes).unwrap();
+                } else {
+                    out.create(&at, bytes).unwrap();
+                }
+            }
+        }
+
+        /// The refusal of the package of `entry`, without its prefix.
+        fn refusal(e: Error, entry: &IndexEntry) -> String {
+            let prefix = format!("package {} ({}): ", entry.manifest, entry.identity());
+            assert!(matches!(e, Error::Refused { .. }), "{e}");
+            let text = e.to_string();
+            assert!(text.starts_with(&prefix), "{text}");
+            text[prefix.len()..].to_owned()
+        }
+
+        #[test]
+        fn a_host_checks_every_package_of_the_current_snapshot() {
+            let repo = Repo::new();
+            let empty = check(&repo).unwrap();
+            assert_eq!(empty.packages, 0);
+            assert_eq!(empty.namespaces, 1);
+            repo.set(
+                &grants(vec![
+                    namespace("all", &["*"], &[repo.signer.public_key()], &[]),
+                    namespace("ci", &["*"], &[], &[keyless_pin()]),
+                ]),
+                1,
+            )
+            .unwrap();
+            let one = web(&repo, "1.0", 1, &[&repo.signer]);
+            let keyless = repo.add("keyless.ordin", KEYLESS);
+            repo.publish(&[one, keyless], 2).unwrap();
+            let checked = check(&repo).unwrap();
+            let current = repo.current();
+            assert_eq!(checked.snapshot, current.index.snapshot);
+            assert_eq!(checked.packages, 2);
+            assert_eq!(checked.namespaces, 2);
+            assert_eq!(checked.versions.timestamp, current.versions[2]);
+            assert_eq!(checked.versions.targets, current.targets_version);
+            assert_eq!(checked.versions.root, 1);
+            assert!(checked.stale.is_empty());
+            assert!(checked.timestamp_expires > Timestamp::now());
+            // An empty path names no repository.
+            let state = tempfile::tempdir().unwrap();
+            let e = ordin_repo::verify(
+                Path::new(""),
+                &state.path().join("s"),
+                &pin(&repo),
+                Freshness::AllowStale,
+                &repo.sigstore,
+            )
+            .unwrap_err();
+            assert!(matches!(e, Error::Io { .. }), "{e}");
+        }
+
+        #[test]
+        fn a_package_is_checked_against_the_grants_of_its_snapshot() {
+            let repo = Repo::new();
+            let one = web(&repo, "1.0", 1, &[&repo.signer]);
+            repo.publish(&[one], 1).unwrap();
+            check(&repo).unwrap();
+            // The grants change, and the snapshot doesn't: a host refuses
+            // what the grants no longer allow.
+            repo.set(
+                &grants(vec![namespace(
+                    "web",
+                    &["web"],
+                    &[repo.signer.public_key()],
+                    &[],
+                )]),
+                2,
+            )
+            .unwrap();
+            let web = entry(&repo, "web");
+            assert_eq!(
+                refusal(check(&repo).unwrap_err(), &web),
+                format!(
+                    "none of its signers is granted every name it is listed under: key {} isn't granted \"cap:http\"",
+                    repo.signer.public_key()
+                )
+            );
+        }
+
+        #[test]
+        fn a_thief_of_the_online_keys_cant_list_a_package_outside_its_grants() {
+            let repo = Repo::new();
+            let one = web(&repo, "1.0", 1, &[&repo.signer]);
+            repo.publish(&[one], 1).unwrap();
+            let web = entry(&repo, "web");
+            // Listed under a key it doesn't provide.
+            recraft(
+                &repo,
+                &[("web", &web), ("cap:http", &web), ("sshd", &web)],
+                1,
+            );
+            assert_eq!(
+                refusal(check(&repo).unwrap_err(), &web),
+                "it is listed under {\"cap:http\", \"sshd\", \"web\"}, but its name and provides are {\"cap:http\", \"web\"}"
+            );
+            // Not listed under one it provides.
+            recraft(&repo, &[("web", &web)], 1);
+            assert!(
+                refusal(check(&repo).unwrap_err(), &web)
+                    .starts_with("it is listed under {\"web\"}"),
+            );
+            // Its entry's fields aren't its manifest's.
+            let mut fields = web.fields.clone();
+            fields.insert(
+                "summary".to_owned(),
+                ordin_core::json::Value::Str("other".to_owned()),
+            );
+            let changed = IndexEntry::new(
+                (web.manifest, web.manifest_size),
+                fields,
+                (web.chunk_index, web.chunk_index_size),
+                web.signatures.clone(),
+                web.keyless.clone(),
+            );
+            // `summary` isn't an entry field; `kind` is.
+            assert!(changed.is_err());
+            let mut fields = web.fields.clone();
+            fields.insert(
+                "kind".to_owned(),
+                ordin_core::json::Value::Str("update".to_owned()),
+            );
+            let changed = IndexEntry::new(
+                (web.manifest, web.manifest_size),
+                fields,
+                (web.chunk_index, web.chunk_index_size),
+                web.signatures.clone(),
+                web.keyless.clone(),
+            )
+            .unwrap();
+            recraft(&repo, &[("web", &changed), ("cap:http", &changed)], 1);
+            assert_eq!(
+                refusal(check(&repo).unwrap_err(), &changed),
+                "its manifest's fields aren't the ones its entry in the index gives"
+            );
+            // Its signatures taken away.
+            let unsigned = IndexEntry::new(
+                (web.manifest, web.manifest_size),
+                web.fields.clone(),
+                (web.chunk_index, web.chunk_index_size),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            recraft(&repo, &[("web", &unsigned), ("cap:http", &unsigned)], 1);
+            assert_eq!(
+                refusal(check(&repo).unwrap_err(), &unsigned),
+                "it isn't signed"
+            );
+            recraft(&repo, &[("web", &web), ("cap:http", &web)], 1);
+            check(&repo).unwrap();
+        }
+
+        /// `web`'s entry with its signatures `signatures` and bundles
+        /// `keyless`.
+        fn signed_as(
+            web: &IndexEntry,
+            signatures: Vec<SignatureRef>,
+            keyless: Vec<KeylessRef>,
+        ) -> IndexEntry {
+            IndexEntry::new(
+                (web.manifest, web.manifest_size),
+                web.fields.clone(),
+                (web.chunk_index, web.chunk_index_size),
+                signatures,
+                keyless,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn every_signature_listed_must_be_one_for_the_package() {
+            let repo = Repo::new();
+            let other = SecretKey::generate().unwrap();
+            let one = web(&repo, "1.0", 1, &[&repo.signer]);
+            let two = web(&repo, "2.0", 2, &[&other]);
+            let published = repo.publish(&[one], 1).unwrap();
+            let web = entry(&repo, "web");
+            assert_eq!(published.packages[0].package, web.manifest);
+            // A signature by another key, listed as by the signer.
+            let theirs = {
+                let mut reader =
+                    ordin_archive::Reader::open(fs::File::open(&two).unwrap()).unwrap();
+                reader.verify().unwrap();
+                reader.signatures()[0].to_bytes()
+            };
+            let digest = put(&repo, &theirs);
+            let mut listed = web.signatures[0].clone();
+            listed.digest = digest;
+            listed.size = theirs.len() as u64;
+            let forged = signed_as(&web, vec![listed.clone()], Vec::new());
+            recraft(&repo, &[("web", &forged), ("cap:http", &forged)], 1);
+            let why = refusal(check(&repo).unwrap_err(), &forged);
+            assert!(
+                why.starts_with(&format!(
+                    "its signature listed as by {} is by {} for package ",
+                    repo.signer.public_key(),
+                    other.public_key()
+                )),
+                "{why}"
+            );
+            // The right key, for another package.
+            let mine = repo
+                .signer
+                .sign(&Digest::blake3(b"another package"))
+                .unwrap()
+                .to_bytes();
+            listed.digest = put(&repo, &mine);
+            listed.size = mine.len() as u64;
+            let forged = signed_as(&web, vec![listed.clone()], Vec::new());
+            recraft(&repo, &[("web", &forged), ("cap:http", &forged)], 1);
+            let why = refusal(check(&repo).unwrap_err(), &forged);
+            assert!(
+                why.ends_with(&format!(
+                    "for package {}",
+                    Digest::blake3(b"another package")
+                )),
+                "{why}"
+            );
+            // Not a signature at all.
+            listed.digest = web.manifest;
+            listed.size = web.manifest_size;
+            let forged = signed_as(&web, vec![listed], Vec::new());
+            recraft(&repo, &[("web", &forged), ("cap:http", &forged)], 1);
+            let why = refusal(check(&repo).unwrap_err(), &forged);
+            assert!(
+                why.starts_with(&format!("its signature by {}: ", repo.signer.public_key())),
+                "{why}"
+            );
+        }
+
+        #[test]
+        fn every_bundle_listed_must_be_the_identity_it_is_listed_as() {
+            let repo = Repo::new();
+            repo.set(
+                &grants(vec![namespace("ci", &["*"], &[], &[keyless_pin()])]),
+                1,
+            )
+            .unwrap();
+            let keyless = repo.add("keyless.ordin", KEYLESS);
+            let published = repo.publish(&[keyless], 2).unwrap();
+            let name = published.packages[0].identity.name.clone();
+            let good = entry(&repo, &name);
+            let keys = good.keys();
+            let listing = |e: &IndexEntry| -> Vec<(String, IndexEntry)> {
+                keys.iter().map(|k| (k.clone(), e.clone())).collect()
+            };
+            let craft = |e: &IndexEntry| {
+                let l = listing(e);
+                let refs: Vec<(&str, &IndexEntry)> =
+                    l.iter().map(|(k, e)| (k.as_str(), e)).collect();
+                recraft(&repo, &refs, 1);
+            };
+            check(&repo).unwrap();
+            // Listed under another identity.
+            let mut listed = good.keyless[0].clone();
+            listed.identity = "https://example.test/other".to_owned();
+            let forged = signed_as(&good, Vec::new(), vec![listed.clone()]);
+            craft(&forged);
+            let why = refusal(check(&repo).unwrap_err(), &forged);
+            assert!(
+                why.starts_with("its bundle listed as https://example.test/other from "),
+                "{why}"
+            );
+            // Not a bundle at all.
+            listed = good.keyless[0].clone();
+            listed.digest = good.manifest;
+            listed.size = good.manifest_size;
+            let forged = signed_as(&good, Vec::new(), vec![listed]);
+            craft(&forged);
+            let why = refusal(check(&repo).unwrap_err(), &forged);
+            assert!(
+                why.starts_with(&format!(
+                    "its bundle from {} by {}: ",
+                    good.keyless[0].issuer, good.keyless[0].identity
+                )),
+                "{why}"
+            );
+        }
+
+        #[test]
+        fn a_snapshot_must_be_whole_and_its_objects_what_they_say() {
+            let repo = Repo::new();
+            let one = web(&repo, "1.0", 1, &[&repo.signer]);
+            repo.publish(&[one], 1).unwrap();
+            let web = entry(&repo, "web");
+            // The count is the packages its shards list.
+            recraft(&repo, &[("web", &web), ("cap:http", &web)], 2);
+            let e = check(&repo).unwrap_err();
+            assert!(
+                e.to_string()
+                    .ends_with("says the snapshot holds 2 packages, but its shards list 1"),
+                "{e}"
+            );
+            // One package, one entry.
+            let other = signed_as(&web, Vec::new(), Vec::new());
+            recraft(&repo, &[("web", &web), ("cap:http", &other)], 1);
+            let e = check(&repo).unwrap_err();
+            assert!(matches!(e, Error::Corrupt { .. }), "{e}");
+            assert!(
+                e.to_string().ends_with(&format!(
+                    "lists package {} with an entry other than another shard's",
+                    web.manifest
+                )),
+                "{e}"
+            );
+            recraft(&repo, &[("web", &web), ("cap:http", &web)], 1);
+            check(&repo).unwrap();
+            // A manifest that isn't JSON, under its own name.
+            let text = put(&repo, b"[1]");
+            let fake = IndexEntry::new(
+                (text, 3),
+                web.fields.clone(),
+                (web.chunk_index, web.chunk_index_size),
+                web.signatures.clone(),
+                Vec::new(),
+            )
+            .unwrap();
+            recraft(&repo, &[("web", &fake), ("cap:http", &fake)], 1);
+            assert_eq!(
+                refusal(check(&repo).unwrap_err(), &fake),
+                "its manifest isn't a JSON object"
+            );
+            recraft(&repo, &[("web", &web), ("cap:http", &web)], 1);
+            // A manifest changed, missing, or not a file.
+            let at = repo.path.join(RepoPath::object(&web.manifest).to_string());
+            let good = fs::read(&at).unwrap();
+            let mut bad = good.clone();
+            bad[0] ^= 1;
+            fs::write(&at, &bad).unwrap();
+            assert_eq!(
+                check(&repo).unwrap_err().to_string(),
+                format!(
+                    "{}: isn't the {} bytes its name and the index give",
+                    RepoPath::object(&web.manifest),
+                    web.manifest_size
+                )
+            );
+            fs::write(&at, [good.as_slice(), b" "].concat()).unwrap();
+            assert!(check(&repo).unwrap_err().to_string().contains("isn't the"));
+            fs::remove_file(&at).unwrap();
+            assert_eq!(
+                check(&repo).unwrap_err().to_string(),
+                format!("{}: is missing", RepoPath::object(&web.manifest))
+            );
+            fs::create_dir(&at).unwrap();
+            assert_eq!(
+                check(&repo).unwrap_err().to_string(),
+                format!("{}: isn't a regular file", RepoPath::object(&web.manifest))
+            );
+            fs::remove_dir(&at).unwrap();
+            symlink("/nonexistent", &at).unwrap();
+            assert_eq!(
+                check(&repo).unwrap_err().to_string(),
+                format!("{}: is missing", RepoPath::object(&web.manifest))
+            );
+            fs::remove_file(&at).unwrap();
+            symlink(&at, &at).unwrap();
+            let e = check(&repo).unwrap_err();
+            assert!(matches!(e, Error::Io { .. }), "{e}");
+        }
+
+        #[test]
+        fn a_snapshots_index_file_must_be_the_one_its_target_names() {
+            let name = ordin_repo::snapshot_name(Timestamp::now());
+            let repo = crafted(&name, 0, "20200101T000000Z");
+            let e = check(&repo).unwrap_err();
+            assert!(
+                e.to_string()
+                    .ends_with(".index.json: is snapshot 20200101T000000Z's index file"),
+                "{e}"
+            );
+        }
+
+        #[test]
+        fn the_chain_comes_first() {
+            let repo = Repo::new();
+            let state = tempfile::tempdir().unwrap();
+            let e = ordin_repo::verify(
+                &repo.path,
+                &state.path().join("s"),
+                &RootPin::of(b"not the root"),
+                Freshness::Enforce,
+                &repo.sigstore,
+            )
+            .unwrap_err();
+            assert!(matches!(e, Error::Tuf(ordin_tuf::Error::Pin(_))), "{e}");
+        }
+    }
 }
