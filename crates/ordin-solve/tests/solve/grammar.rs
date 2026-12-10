@@ -553,8 +553,9 @@ fn a_condition_over_many_providers_stays_shallow() {
     assert_eq!(installed(&lock), ["app 1", "extra 1"]);
 }
 
-/// The packages on which resolvo 0.12.2 drops a conditional requirement
-/// and returns an invalid solution (resolvo#316), as proptest shrank them.
+/// The packages on which resolvo 0.12.2 dropped a conditional requirement
+/// and returned an invalid solution (resolvo#316, fixed in 0.13.0), as
+/// proptest shrank them.
 /// `cap:xb` can't be met: only `pd` provides it, `pd` needs `pa`, and `pa`
 /// conflicts with `cap:xb`.
 fn dropped() -> Vec<Candidate> {

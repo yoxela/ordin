@@ -4,9 +4,10 @@
 //! Checking a lock against the dependency language itself, without the
 //! solver's model.
 //!
-//! resolvo is trusted to search, not to be right: 0.12.2 can drop a
-//! conditional requirement and return a solution that breaks it
-//! (resolvo#316). So every lock is checked here before anything uses it:
+//! resolvo is trusted to search, not to be right: before 0.13.0 it could
+//! drop a conditional requirement and return a solution that breaks it
+//! (resolvo#316, fixed by resolvo#347), and the next bug may be another.
+//! So every lock is checked here before anything uses it:
 //! one version of each package, each for the machine, and the request,
 //! every wish, and every package's requirements and conflicts as written.
 //!

@@ -24,9 +24,10 @@
 //! stops after the request's budget, and a panic inside resolvo is caught
 //! and returned as an error. Nor is its answer taken on trust: every lock is
 //! checked against the request and its packages' own expressions (the
-//! `check` module), because resolvo 0.12.2 can drop a conditional
-//! requirement (resolvo#316). A lock that fails is solved again without
-//! resolvo's conditions, and checked again.
+//! `check` module): resolvo before 0.13.0 could drop a conditional
+//! requirement (resolvo#316), and a check costs little next to a wrong
+//! install. A lock that fails is solved again without resolvo's
+//! conditions, and checked again.
 //!
 //! Recommends and supplements are resolved after the hard requirements,
 //! and never change what those chose: see the `soft` module. `obsoletes`
