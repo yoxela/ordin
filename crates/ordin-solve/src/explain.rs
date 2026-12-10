@@ -37,8 +37,8 @@ use petgraph::graph::{EdgeIndex, NodeIndex};
 use petgraph::visit::EdgeRef;
 use resolvo::conflict::{ConflictCause, ConflictEdge, ConflictGraph, ConflictNode};
 use resolvo::{
-    Condition, ConditionId, DenseIndex, LogicalOperator, NameId, Requirement, SolvableId,
-    VersionSetId, VersionSetUnionId,
+    Condition, ConditionId, ConditionalRequirement, DenseIndex, LogicalOperator, NameId,
+    Requirement, SolvableId, VersionSetId, VersionSetUnionId,
 };
 
 use crate::model::{NameKind, Pred, SolvableKind, Universe};
@@ -180,7 +180,13 @@ impl Writer<'_, '_> {
             return out;
         }
         for e in self.graph.graph.edges_directed(node, Direction::Outgoing) {
-            if matches!(e.weight(), ConflictEdge::Requires(Requirement::Single(_))) {
+            if matches!(
+                e.weight(),
+                ConflictEdge::Requires(ConditionalRequirement {
+                    requirement: Requirement::Single(_),
+                    ..
+                })
+            ) {
                 out.push(e.target());
             }
         }
@@ -196,7 +202,11 @@ impl Writer<'_, '_> {
         let mut by_union: BTreeMap<usize, (VersionSetUnionId, Vec<NodeIndex>)> = BTreeMap::new();
         for m in members {
             for e in self.graph.graph.edges_directed(*m, Direction::Outgoing) {
-                if let ConflictEdge::Requires(Requirement::Union(id)) = e.weight() {
+                if let ConflictEdge::Requires(ConditionalRequirement {
+                    requirement: Requirement::Union(id),
+                    ..
+                }) = e.weight()
+                {
                     by_union
                         .entry(id.to_index())
                         .or_insert_with(|| (*id, Vec::new()))
@@ -683,7 +693,7 @@ mod tests {
             candidate("aa", "2", &[], &[]),
         ];
         let u = Universe::new(&cands, &request(&["aa = 1"]), &[], Conditions::Native);
-        let requirement = u.root.requirements[0].requirement;
+        let requirement = u.root.requirements[0];
         let mut g = graph();
         let one = g
             .graph
@@ -709,7 +719,7 @@ mod tests {
     fn nodes_and_edges_never_told_have_plain_texts() {
         let cands = [candidate("aa", "1", &[], &[])];
         let u = Universe::new(&cands, &request(&["aa"]), &[], Conditions::Native);
-        let requirement = u.root.requirements[0].requirement;
+        let requirement = u.root.requirements[0];
         let mut g = graph();
         let nothing = g.graph.add_node(ConflictNode::UnresolvedDependency);
         let edge = g

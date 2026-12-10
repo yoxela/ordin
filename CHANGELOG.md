@@ -115,6 +115,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Changed
 
+- resolvo 0.13.0, in the workspace and the fuzz targets. It fixes resolvo#316, where a conditional requirement could be dropped after backtracking (resolvo#347), and changes how conditions are encoded (resolvo#351). `ordin-solve` still checks every lock and solves again without resolvo's conditions if one fails, as it has since ORD-210, and keeps its condition proxies and the 64-group bound. resolvo's conflict graph now gives each requirement with its condition; `ordin-solve`'s explanations take the requirement from it and still show each `if` from the package's own expressions, so they read as before. Every lock of the pinned Debian sample is the same package for package, and no explanation changed.
 - `cargo deny` no longer warns about duplicate crates. Each old version comes from the latest release of what links it, so no update removes it: tough 0.24.0 needs pem 3, which needs base64 0.22; cms 0.2.3, der 0.7 and x509-cert 0.2, under sigstore 0.17, need const-oid 0.9; petgraph 0.8.3 needs hashbrown 0.15, which needs foldhash 0.1; and aws-lc-rs 1.19.0 needs untrusted 0.7. `deny.toml` skips exactly `pem@3.0.6`, `base64@0.22.1`, `const-oid@0.9.6`, `hashbrown@0.15.5`, `foldhash@0.1.5` and `untrusted@0.7.1`, each with its reason, so any other duplicate, or a newer version of one of these, still warns.
 
 ### Fixed

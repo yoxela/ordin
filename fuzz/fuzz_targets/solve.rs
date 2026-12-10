@@ -82,12 +82,11 @@ fuzz_target!(|data: &[u8]| {
     let candidates: Vec<Candidate> = lines.take(32).filter_map(candidate).collect();
     let mut r = Request::new(Arch::X86_64, request);
     r.budget = Duration::from_secs(2);
-    // resolvo 0.12.2 has a debug assertion in its conflict explanation
-    // (conflict.rs:348) that some unsolvable requests trip. ordin-solve
-    // catches it and still reports the request as unsolvable, but
-    // libFuzzer's panic hook aborts on any panic, caught or not. So while
-    // solve() runs, a silent hook stands in; libFuzzer's comes back before
-    // anything here is checked, and an internal error still fails.
+    // ordin-solve catches a panic inside resolvo, while solving or while
+    // explaining, and reports it as an error, but libFuzzer's panic hook
+    // aborts on any panic, caught or not. So while solve() runs, a silent
+    // hook stands in; libFuzzer's comes back before anything here is
+    // checked, and what was caught still fails below.
     let fuzzer_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let solved = solve(&candidates, &r);
@@ -96,13 +95,13 @@ fuzz_target!(|data: &[u8]| {
         Ok(lock) => lock,
         Err(Error::Internal(e)) => panic!("the solver failed: {e}"),
         Err(Error::Unsolvable(why)) => {
-            // Only resolvo's own assertion may stop an explanation; one
-            // that Ordin writes never fails, and stays short.
+            // An explanation never fails, and stays short. resolvo 0.12.2
+            // had a debug assertion in its conflict explanation
+            // (conflict.rs:348) that some unsolvable requests tripped, and
+            // was let through here; 0.13.0 has no such assertion, so any
+            // panic while explaining is a finding.
             if let Some(panic) = why.strip_prefix("the solver couldn't explain it: ") {
-                assert!(
-                    panic.contains("assertion `left != right` failed"),
-                    "the explanation failed: {panic}"
-                );
+                panic!("the explanation failed: {panic}");
             }
             assert!(why.lines().count() <= 40, "{why}");
             return;

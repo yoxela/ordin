@@ -57,8 +57,9 @@ pub(crate) const MAX_CONDITION: u64 = 64;
 pub(crate) enum Conditions {
     /// As a conditional requirement, where it can be.
     Native,
-    /// Always as `a or not b`, for when resolvo drops a conditional
-    /// requirement (resolvo#316).
+    /// Always as `a or not b`, for when resolvo's answer fails the check:
+    /// before 0.13.0 it could drop a conditional requirement
+    /// (resolvo#316).
     Written,
 }
 
