@@ -221,12 +221,14 @@ fn put_metadata(
 
 /// Makes a repository in `out`, which must be empty: 256 empty shards, an
 /// empty first snapshot, the grants file of `grants`, and the first
-/// metadata, signed with every role's key. `timestamp.json` is written
-/// last; until it is, `out` is no repository.
+/// metadata, signed with every role's key. The keys are checked before
+/// anything is written, so keys that are refused leave `out` empty.
+/// `timestamp.json` is written last; until it is, `out` is no repository.
 ///
 /// # Errors
 ///
-/// A file couldn't be written, one key is given for two roles, or the
+/// The keys break the format's rules (one key for two roles, or a
+/// threshold its keys can't meet), a file couldn't be written, or the
 /// metadata couldn't be signed.
 pub fn init(
     out: &mut dyn Output,
@@ -235,6 +237,7 @@ pub fn init(
     now: Timestamp,
     life: &Lifetimes,
 ) -> Result<Initialized, Error> {
+    ordin_tuf::check_init_keys(keys)?;
     let snapshot = snapshot_name(now);
     let mut shards = Vec::with_capacity(256);
     for n in 0..=u8::MAX {
@@ -313,6 +316,8 @@ pub fn set_grants(
         root: &root,
     };
     let current = run(ordin_tuf::load_for_grants(&at, now))??;
+    // Refused keys leave the repository as it was.
+    run(ordin_tuf::check_grant_keys(&at, keys))??;
     let bytes = grants.to_bytes();
     let next = GrantsTarget::of(&bytes);
     put_named(out, &RepoPath::snapshot(&next.file_name())?, &bytes)?;
@@ -593,6 +598,9 @@ pub fn publish(
         root: &root,
     };
     let current = run(ordin_tuf::load(&at, now))??;
+    // Refused keys leave the repository as it was, so a retry with the
+    // right ones succeeds at once.
+    run(ordin_tuf::check_online_keys(&at, keys))??;
     let index_path = RepoPath::snapshot(&current.index.file_name())?;
     let index = IndexFile::from_bytes(&current.bytes).map_err(format_error(&index_path))?;
     if index.snapshot != current.index.snapshot {

@@ -53,9 +53,10 @@ pub fn draft_root(
 /// Drafts the next `targets` of the repository `out`, listing `grants`, or
 /// the current grants if `None`, and delegating the index files to
 /// `index`, or the current `index` key if `None`: see
-/// [`ordin_tuf::draft_targets`]. The new grants file is written into the
-/// repository, where nothing refers to it until the draft is applied; its
-/// version is the first above the current one that no file has yet.
+/// [`ordin_tuf::draft_targets`]. Once the draft is made, the new grants
+/// file is written into the repository, where nothing refers to it until
+/// the draft is applied; a draft refused writes nothing. Its version is
+/// the first above the current one that no file has yet.
 ///
 /// # Errors
 ///
@@ -70,21 +71,19 @@ pub fn draft_targets(
     life: &Lifetimes,
 ) -> Result<Draft, Error> {
     let current = located(out, |at| Ok(run(ordin_tuf::inspect(at))??))?;
-    let next = match grants {
-        Some(grants) => {
-            let bytes = grants.to_bytes();
-            let target = GrantsTarget::of(&bytes);
-            put_named(out, &RepoPath::snapshot(&target.file_name())?, &bytes)?;
-            target
-        }
-        None => current.grants,
-    };
+    let bytes = grants.map(Grants::to_bytes);
+    let next = bytes.as_deref().map_or(current.grants, GrantsTarget::of);
     let number = free_version(out, "targets", current.targets_version)?;
-    located(out, |at| {
+    let draft = located(out, |at| {
         Ok(run(ordin_tuf::draft_targets(
             at, &next, index, number, now, life,
         ))??)
-    })
+    })?;
+    // Only a draft that was made puts its grants file in place.
+    if let Some(bytes) = bytes {
+        put_named(out, &RepoPath::snapshot(&next.file_name())?, &bytes)?;
+    }
+    Ok(draft)
 }
 
 /// Checks that the grants file `target` names is in the repository, is

@@ -16,10 +16,11 @@ mod draft {
     use jiff::{SignedDuration, Timestamp};
     use ordin_sign::{PublicKey, SecretKey};
     use ordin_tuf::{
-        Applied, Contents, Draft, Drafts, Error, Freshness, GrantsTarget, IndexTarget, InitKeys,
-        Lifetimes, Location, MAX_DRAFT, MAX_ROLE_KEYS, OfflineKeys, OnlineKeys, RoleKey,
-        RootChange, RootPin, Signers, Source, apply, draft_root, draft_targets, init, inspect,
-        inspect_applying, publish, refresh,
+        Applied, Contents, Draft, Drafts, Error, Freshness, GrantKeys, GrantsTarget, IndexTarget,
+        InitKeys, Lifetimes, Location, MAX_DRAFT, MAX_ROLE_KEYS, OfflineKeys, OnlineKeys, RoleKey,
+        RootChange, RootPin, Signers, Source, apply, check_grant_keys, check_init_keys,
+        check_online_keys, draft_root, draft_targets, init, inspect, inspect_applying, publish,
+        refresh,
     };
     use serde_json::Value;
 
@@ -656,6 +657,109 @@ mod draft {
         assert_eq!((applied.root, applied.versions), ([1, 2], [2, 2, 2]));
         assert_eq!(repo.refresh().unwrap().versions().root, 2);
         repo.publish(&online).unwrap();
+    }
+
+    /// The keys checks run before anything is written (ORD-303).
+    #[test]
+    fn keys_are_checked_before_anything_is_signed() {
+        // Init: each role its own keys, each threshold met.
+        let fresh = |targets: OfflineKeys| InitKeys {
+            root: OfflineKeys::one(key()),
+            targets,
+            index: key(),
+            snapshot: key(),
+            timestamp: key(),
+        };
+        check_init_keys(&fresh(OfflineKeys::one(key()))).unwrap();
+        let shared = fresh(OfflineKeys::one(key()));
+        let twice = InitKeys {
+            snapshot: shared.timestamp.clone(),
+            ..shared
+        };
+        let e = check_init_keys(&twice).unwrap_err();
+        assert!(e.to_string().contains("already another role's key"), "{e}");
+        let e = check_init_keys(&fresh(OfflineKeys {
+            keys: vec![key()],
+            threshold: n(2),
+        }))
+        .unwrap_err();
+        assert!(e.to_string().contains("needs 2 signatures"), "{e}");
+
+        // Online keys: only the ones trusted.
+        let mut repo = Repo::new(1, 1);
+        repo.with_at(|at| run(check_online_keys(at, &repo.online)))
+            .unwrap();
+        let wrong = OnlineKeys {
+            snapshot: key(),
+            ..repo.online.clone()
+        };
+        let e = repo
+            .with_at(|at| run(check_online_keys(at, &wrong)))
+            .unwrap_err();
+        assert!(
+            matches!(&e, Error::Keys(w) if w.contains("snapshot key given")),
+            "{e}"
+        );
+
+        // Grants: targets keys trusted, each once, at least the threshold.
+        let targets = keys(3);
+        let change = RootChange {
+            targets: Some(public(&targets)),
+            targets_threshold: Some(n(2)),
+            ..RootChange::default()
+        };
+        let root = signed(repo.draft_root(&change).unwrap(), &[&repo.root[0]]);
+        let listed = signed(
+            repo.draft_targets(GRANTS, None).unwrap(),
+            &[&targets[0], &targets[2]],
+        );
+        repo.apply(
+            Drafts {
+                root: Some(&root),
+                targets: Some(&listed),
+            },
+            &repo.online.clone(),
+        )
+        .unwrap();
+        let grant_keys = |given: &[&RoleKey]| GrantKeys {
+            targets: given.iter().map(|k| (*k).clone()).collect(),
+            index: repo.online.index.clone(),
+            snapshot: repo.online.snapshot.clone(),
+            timestamp: repo.online.timestamp.clone(),
+        };
+        let check = |keys: &GrantKeys| repo.with_at(|at| run(check_grant_keys(at, keys)));
+        check(&grant_keys(&[&targets[0], &targets[1]])).unwrap();
+        check(&grant_keys(&[&targets[2], &targets[0], &targets[1]])).unwrap();
+        for (given, why) in [
+            (
+                vec![&targets[1]],
+                "the targets role needs 2 signatures; 1 targets key was given",
+            ),
+            (
+                Vec::new(),
+                "the targets role needs 2 signatures; 0 targets keys were given",
+            ),
+            (vec![&targets[1], &targets[1]], "is given twice"),
+            (
+                vec![&targets[1], &repo.targets[0]],
+                "the targets key given isn't one the repository trusts for targets",
+            ),
+        ] {
+            let e = check(&grant_keys(&given)).unwrap_err();
+            assert!(
+                matches!(&e, Error::Keys(w) if w.contains(why)),
+                "{e} / {why}"
+            );
+        }
+        let e = check(&GrantKeys {
+            index: key(),
+            ..grant_keys(&[&targets[0], &targets[1]])
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&e, Error::Keys(w) if w.contains("index key given")),
+            "{e}"
+        );
     }
 
     #[test]
