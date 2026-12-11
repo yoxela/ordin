@@ -16,7 +16,7 @@ mod core {
     use ordin_sign::SecretKey;
     use ordin_tuf::{
         Current, Error, GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location,
-        OnlineKeys, RoleKey, grants, init, load, load_for_grants, publish,
+        OfflineKeys, OnlineKeys, RoleKey, grants, init, load, load_for_grants, publish,
     };
 
     fn key() -> RoleKey {
@@ -117,7 +117,7 @@ mod core {
         }
         fn grant_keys(&self) -> GrantKeys {
             GrantKeys {
-                targets: self.keys.targets.clone(),
+                targets: self.keys.targets.keys.clone(),
                 index: self.keys.index.clone(),
                 snapshot: self.keys.snapshot.clone(),
                 timestamp: self.keys.timestamp.clone(),
@@ -219,8 +219,8 @@ mod core {
 
     fn keys() -> InitKeys {
         InitKeys {
-            root: key(),
-            targets: key(),
+            root: OfflineKeys::one(key()),
+            targets: OfflineKeys::one(key()),
             index: key(),
             snapshot: key(),
             timestamp: key(),
@@ -338,9 +338,9 @@ mod core {
         let shared = key();
         for role in 1..5 {
             let mut keys = keys();
-            keys.root = shared.clone();
+            keys.root = OfflineKeys::one(shared.clone());
             match role {
-                1 => keys.targets = shared.clone(),
+                1 => keys.targets = OfflineKeys::one(shared.clone()),
                 2 => keys.index = shared.clone(),
                 3 => keys.snapshot = shared.clone(),
                 _ => keys.timestamp = shared.clone(),
@@ -387,7 +387,7 @@ mod core {
         }
         // The offline keys aren't online keys either.
         let mut online = repo.online();
-        online.index = repo.keys.targets.clone();
+        online.index = repo.keys.targets.keys[0].clone();
         assert!(matches!(repo.publish(&online, &next), Err(Error::Keys(_))));
     }
 
@@ -495,10 +495,10 @@ mod core {
         for role in ["targets", "index", "snapshot", "timestamp"] {
             let mut keys = repo.grant_keys();
             match role {
-                "targets" => keys.targets = repo.keys.index.clone(),
-                "index" => keys.index = repo.keys.targets.clone(),
+                "targets" => keys.targets = vec![repo.keys.index.clone()],
+                "index" => keys.index = repo.keys.targets.keys[0].clone(),
                 "snapshot" => keys.snapshot = key(),
-                _ => keys.timestamp = repo.keys.root.clone(),
+                _ => keys.timestamp = repo.keys.root.keys[0].clone(),
             }
             assert_eq!(
                 repo.grant(&keys, &next, [2, 2, 2], now).unwrap_err(),
@@ -633,7 +633,7 @@ mod core {
                 .timestamp_expires(later);
             let signed = editor
                 .sign(&[
-                    Box::new(repo.keys.targets.clone()) as Box<dyn KeySource>,
+                    Box::new(repo.keys.targets.keys[0].clone()) as Box<dyn KeySource>,
                     Box::new(repo.keys.snapshot.clone()),
                     Box::new(repo.keys.timestamp.clone()),
                 ])

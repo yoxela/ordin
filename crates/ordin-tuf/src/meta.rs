@@ -3,7 +3,7 @@
 
 //! Making, loading and advancing a repository's TUF metadata.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -16,29 +16,33 @@ use tough::editor::signed::SignedRole;
 use tough::editor::targets::TargetsEditor;
 use tough::key_source::KeySource;
 use tough::schema::decoded::{Decoded, Hex};
-use tough::schema::{Hashes, KeyHolder, PathPattern, PathSet, RoleKeys, RoleType, Root, Target};
-use tough::{ExpirationEnforcement, IntoVec, Repository, RepositoryLoader, TargetName};
+use tough::schema::{Hashes, KeyHolder, PathPattern, PathSet, RoleType, Target};
+use tough::{
+    ExpirationEnforcement, FilesystemTransport, IntoVec, Repository, RepositoryLoader, TargetName,
+    Transport, TransportError, TransportErrorKind, TransportStream,
+};
 use url::Url;
 
+use crate::draft::{RootKeys, Signers, check_apart, root_keys};
 use crate::key::RoleKey;
 
 /// The delegated role that signs the index files.
-const INDEX_ROLE: &str = "index";
+pub(crate) const INDEX_ROLE: &str = "index";
 
 /// The index files' target names: `<snapshot>.index.json`, with no `/`.
-const INDEX_SUFFIX: &str = ".index.json";
+pub(crate) const INDEX_SUFFIX: &str = ".index.json";
 
 /// The TUF specification version written.
-const SPEC_VERSION: &str = "1.0.0";
+pub(crate) const SPEC_VERSION: &str = "1.0.0";
 
 /// The largest index file, as `ordin-repo`'s format allows.
 const MAX_INDEX: u64 = 1 << 20;
 
 /// The one target `targets` lists itself: the repository's grants.
-const GRANTS: &str = "grants.json";
+pub(crate) const GRANTS: &str = "grants.json";
 
 /// The largest grants file, as `ordin-repo`'s format allows.
-const MAX_GRANTS: u64 = 1 << 20;
+pub(crate) const MAX_GRANTS: u64 = 1 << 20;
 
 /// Why TUF metadata couldn't be made, loaded or advanced.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -47,10 +51,15 @@ pub enum Error {
     /// `tough` refused, with its reason and each cause under it.
     #[error("TUF metadata: {0}")]
     Tuf(String),
-    /// The keys given aren't the ones the repository trusts, or one key
-    /// was given for two roles.
+    /// The keys given aren't the ones the repository trusts, one key was
+    /// given for two roles, or a role's keys or threshold break the
+    /// format's rules.
     #[error("{0}")]
     Keys(String),
+    /// A draft of offline metadata can't be read, or isn't one this
+    /// repository can take.
+    #[error("the draft: {0}")]
+    Draft(String),
     /// An offline role's metadata has expired: no client would accept
     /// anything published under it.
     #[error(
@@ -164,18 +173,38 @@ impl Default for Lifetimes {
     }
 }
 
-fn expires(now: Timestamp, life: SignedDuration) -> Result<Timestamp, Error> {
+pub(crate) fn expires(now: Timestamp, life: SignedDuration) -> Result<Timestamp, Error> {
     now.checked_add(life)
         .map_err(|e| Error::Time(e.to_string()))
 }
 
-/// Every role's key, for making a repository.
+/// An offline role's keys, and how many of them must sign.
+#[derive(Clone, Debug)]
+pub struct OfflineKeys {
+    /// The keys, at most [`MAX_ROLE_KEYS`](crate::MAX_ROLE_KEYS).
+    pub keys: Vec<RoleKey>,
+    /// How many of them must sign.
+    pub threshold: NonZeroU64,
+}
+
+impl OfflineKeys {
+    /// One key, which alone signs.
+    #[must_use]
+    pub fn one(key: RoleKey) -> Self {
+        Self {
+            keys: vec![key],
+            threshold: NonZeroU64::MIN,
+        }
+    }
+}
+
+/// Every role's keys, for making a repository.
 #[derive(Clone, Debug)]
 pub struct InitKeys {
-    /// `root`, offline.
-    pub root: RoleKey,
-    /// `targets`, offline.
-    pub targets: RoleKey,
+    /// `root`, offline, signed by a threshold of its keys.
+    pub root: OfflineKeys,
+    /// `targets`, offline, signed by a threshold of its keys.
+    pub targets: OfflineKeys,
     /// `index`, online.
     pub index: RoleKey,
     /// `snapshot`, online.
@@ -188,8 +217,8 @@ pub struct InitKeys {
 /// the online `index`, `snapshot` and `timestamp`.
 #[derive(Clone, Debug)]
 pub struct GrantKeys {
-    /// `targets`.
-    pub targets: RoleKey,
+    /// `targets`: as many of its keys as its threshold needs.
+    pub targets: Vec<RoleKey>,
     /// `index`.
     pub index: RoleKey,
     /// `snapshot`.
@@ -249,7 +278,7 @@ impl IndexTarget {
         format!("{}.{}", hex(&self.sha256), self.name())
     }
 
-    fn target(&self) -> Result<(TargetName, Target), Error> {
+    pub(crate) fn target(&self) -> Result<(TargetName, Target), Error> {
         // A name is one path segment, and holds no `:`: before a `:`, a
         // name that starts with a letter would be a URL scheme.
         let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._".contains(&b);
@@ -300,7 +329,7 @@ impl GrantsTarget {
         format!("{}.{GRANTS}", hex(&self.sha256))
     }
 
-    fn target(&self) -> Result<(TargetName, Target), Error> {
+    pub(crate) fn target(&self) -> Result<(TargetName, Target), Error> {
         let name = TargetName::new(GRANTS).map_err(|e| tuf(&e))?;
         let target = file_target(self.length, &self.sha256, &[("blake3", &self.blake3)]);
         Ok((name, target))
@@ -353,17 +382,17 @@ pub struct Current {
     pub grants_bytes: Vec<u8>,
 }
 
-fn boxed(keys: &[&RoleKey]) -> Vec<Box<dyn KeySource>> {
+pub(crate) fn boxed(keys: &[&RoleKey]) -> Vec<Box<dyn KeySource>> {
     keys.iter()
         .map(|k| Box::new((*k).clone()) as Box<dyn KeySource>)
         .collect()
 }
 
-fn version(n: u64) -> Result<NonZeroU64, Error> {
+pub(crate) fn version(n: u64) -> Result<NonZeroU64, Error> {
     NonZeroU64::new(n).ok_or_else(|| Error::Tuf("a version can't be 0".to_owned()))
 }
 
-fn key_id(key: &RoleKey) -> Result<Decoded<Hex>, Error> {
+pub(crate) fn key_id(key: &RoleKey) -> Result<Decoded<Hex>, Error> {
     key.tuf_key().key_id().map_err(|e| tuf(&e))
 }
 
@@ -374,12 +403,12 @@ pub(crate) fn url(dir: &Path) -> Result<Url, Error> {
     })
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|e| io(path, &e))
 }
 
 /// Reads the files `names` that `tough` wrote into `dir`.
-fn collect(dir: &Path, names: Vec<String>) -> Result<Signed, Error> {
+pub(crate) fn collect(dir: &Path, names: Vec<String>) -> Result<Signed, Error> {
     let files = names
         .into_iter()
         .map(|name| read(&dir.join(&name)).map(|bytes| (name, bytes)))
@@ -411,55 +440,29 @@ pub async fn init(
     now: Timestamp,
     life: &Lifetimes,
 ) -> Result<Signed, Error> {
-    let roles = [
-        ("root", &keys.root),
-        ("targets", &keys.targets),
-        ("index", &keys.index),
-        ("snapshot", &keys.snapshot),
-        ("timestamp", &keys.timestamp),
-    ];
-    let mut seen = BTreeSet::new();
-    for (role, key) in roles {
-        if !seen.insert(hex(key_id(key)?.as_ref())) {
-            return Err(Error::Keys(format!(
-                "the {role} key is already another role's key; each role needs its own"
-            )));
-        }
-    }
     let one = version(1)?;
-    let mut ids = HashMap::new();
-    let mut top = HashMap::new();
-    for (role, key) in [
-        (RoleType::Root, &keys.root),
-        (RoleType::Targets, &keys.targets),
-        (RoleType::Snapshot, &keys.snapshot),
-        (RoleType::Timestamp, &keys.timestamp),
-    ] {
-        let id = key_id(key)?;
-        ids.insert(id.clone(), key.tuf_key());
-        top.insert(
-            role,
-            RoleKeys {
-                keyids: vec![id],
-                threshold: one,
-                _extra: HashMap::new(),
-            },
-        );
-    }
-    let root = Root {
-        spec_version: SPEC_VERSION.to_owned(),
-        consistent_snapshot: true,
-        version: one,
-        expires: expires(now, life.root)?,
-        keys: ids,
-        roles: top,
-        _extra: HashMap::new(),
+    let public = |keys: &[RoleKey]| keys.iter().map(RoleKey::public_key).collect::<Vec<_>>();
+    let layout = RootKeys {
+        root: Signers {
+            keys: public(&keys.root.keys),
+            threshold: keys.root.threshold,
+        },
+        targets: Signers {
+            keys: public(&keys.targets.keys),
+            threshold: keys.targets.threshold,
+        },
+        snapshot: keys.snapshot.public_key(),
+        timestamp: keys.timestamp.public_key(),
     };
+    let root = layout.root_metadata(one, expires(now, life.root)?)?;
+    root_keys(&root)?;
+    check_apart(&layout, &keys.index.public_key())?;
     let rng = SystemRandom::new();
+    let root_signers: Vec<&RoleKey> = keys.root.keys.iter().collect();
     let signed_root = SignedRole::new(
         root.clone(),
         &KeyHolder::Root(root),
-        &boxed(&[&keys.root]),
+        &boxed(&root_signers),
         &rng,
     )
     .await
@@ -496,8 +499,9 @@ pub async fn init(
         )
         .await
         .map_err(|e| tuf(&e))?;
+    let targets_signers: Vec<&RoleKey> = keys.targets.keys.iter().collect();
     editor
-        .sign_targets_editor(&boxed(&[&keys.targets]))
+        .sign_targets_editor(&boxed(&targets_signers))
         .await
         .map_err(|e| tuf(&e))?
         .change_delegated_targets(INDEX_ROLE)
@@ -559,8 +563,45 @@ pub struct Location<'a> {
 }
 
 /// Loads the metadata at `at`.
-async fn load_repo(at: &Location<'_>, enforce: ExpirationEnforcement) -> Result<Repository, Error> {
+pub(crate) async fn load_repo(
+    at: &Location<'_>,
+    enforce: ExpirationEnforcement,
+) -> Result<Repository, Error> {
     RepositoryLoader::new(&at.root, url(at.metadata)?, url(at.snapshots)?)
+        .expiration_enforcement(enforce)
+        .load()
+        .await
+        .map_err(|e| tuf(&e))
+}
+
+/// A file transport that answers that one file, at `.0`, isn't there.
+#[derive(Clone, Debug)]
+struct Hiding(Url);
+
+#[tough::async_trait]
+impl Transport for Hiding {
+    async fn fetch(&self, url: Url) -> Result<TransportStream, TransportError> {
+        if url == self.0 {
+            Err(TransportError::new(TransportErrorKind::FileNotFound, url))
+        } else {
+            FilesystemTransport.fetch(url).await
+        }
+    }
+}
+
+/// Loads the repository at `at` as [`load_repo`] does, but as if its
+/// metadata file `name` weren't there.
+pub(crate) async fn load_repo_hiding(
+    at: &Location<'_>,
+    enforce: ExpirationEnforcement,
+    name: &str,
+) -> Result<Repository, Error> {
+    let metadata = url(at.metadata)?;
+    let hidden = metadata
+        .join(name)
+        .map_err(|e| Error::Tuf(format!("{name}: {e}")))?;
+    RepositoryLoader::new(&at.root, metadata, url(at.snapshots)?)
+        .transport(Hiding(hidden))
         .expiration_enforcement(enforce)
         .load()
         .await
@@ -736,6 +777,20 @@ pub async fn load_for_grants(at: &Location<'_>, now: Timestamp) -> Result<Curren
     current(&repo).await
 }
 
+/// Loads a repository's current metadata through its chain from the first
+/// root, whatever has expired: for drafting and applying new versions of
+/// the offline roles, which renew them.
+///
+/// # Errors
+///
+/// The chain doesn't verify, the `index` role doesn't list exactly one
+/// index file of the format's kind, or `targets` doesn't list the grants
+/// file alone.
+pub async fn inspect(at: &Location<'_>) -> Result<Current, Error> {
+    let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
+    current(&repo).await
+}
+
 /// Refuses metadata of `roles`, `root` or `targets`, that has expired.
 fn unexpired(repo: &Repository, roles: &[&'static str], now: Timestamp) -> Result<(), Error> {
     for (role, at) in [
@@ -773,7 +828,7 @@ pub(crate) async fn current(repo: &Repository) -> Result<Current, Error> {
 /// Loads the metadata at `at` as a client would, with expiry enforced,
 /// and checks it lists `expected` and `grants`, and that its timestamp
 /// is still valid at `now`, the time it was signed for.
-async fn check(
+pub(crate) async fn check(
     at: &Location<'_>,
     expected: &IndexTarget,
     grants: &GrantsTarget,
@@ -806,7 +861,7 @@ async fn check(
 }
 
 /// The key IDs `root` trusts for `role`.
-fn trusted(repo: &Repository, role: RoleType) -> Vec<Decoded<Hex>> {
+pub(crate) fn trusted(repo: &Repository, role: RoleType) -> Vec<Decoded<Hex>> {
     repo.root()
         .signed
         .roles
@@ -837,7 +892,7 @@ fn check_keys(repo: &Repository, online: &OnlineKeys) -> Result<(), Error> {
 }
 
 /// Checks that each key is one of the key IDs trusted for its role.
-fn check_trusted(keys: &[(&str, &RoleKey, Vec<Decoded<Hex>>)]) -> Result<(), Error> {
+pub(crate) fn check_trusted(keys: &[(&str, &RoleKey, Vec<Decoded<Hex>>)]) -> Result<(), Error> {
     for (role, key, ids) in keys {
         if !ids.contains(&key_id(key)?) {
             return Err(Error::Keys(format!(
@@ -961,7 +1016,12 @@ pub async fn publish(
 /// from the stored files, whose bytes the new snapshot must match; with
 /// the stored ones in place, `out` loads exactly as `metadata` will once
 /// the new files are in it.
-fn as_stored(metadata: &Path, out: &Path, root_version: u64, kept: &[String]) -> Result<(), Error> {
+pub(crate) fn as_stored(
+    metadata: &Path,
+    out: &Path,
+    root_version: u64,
+    kept: &[String],
+) -> Result<(), Error> {
     let roots = (1..=root_version).map(|v| format!("{v}.root.json"));
     for name in roots.chain(kept.iter().cloned()) {
         let from = metadata.join(&name);
@@ -1010,8 +1070,11 @@ pub async fn grants(
         .delegated_role(INDEX_ROLE)
         .map(|r| r.keyids.clone())
         .unwrap_or_default();
+    let targets_ids = trusted(&repo, RoleType::Targets);
+    for key in &keys.targets {
+        check_trusted(&[("targets", key, targets_ids.clone())])?;
+    }
     check_trusted(&[
-        ("targets", &keys.targets, trusted(&repo, RoleType::Targets)),
         ("index", &keys.index, index_ids),
         (
             "snapshot",
@@ -1081,10 +1144,9 @@ pub async fn grants(
         .snapshot_expires(expires(now, life.snapshot)?)
         .timestamp_version(version(timestamp_version)?)
         .timestamp_expires(expires(now, life.timestamp)?);
-    let signed = editor
-        .sign(&boxed(&[&keys.targets, &keys.snapshot, &keys.timestamp]))
-        .await
-        .map_err(|e| tuf(&e))?;
+    let mut signers: Vec<&RoleKey> = keys.targets.iter().collect();
+    signers.extend([&keys.snapshot, &keys.timestamp]);
+    let signed = editor.sign(&boxed(&signers)).await.map_err(|e| tuf(&e))?;
     let out = work.join("signed");
     signed.write(&out).await.map_err(|e| tuf(&e))?;
     let files = collect(

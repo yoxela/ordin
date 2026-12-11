@@ -2,29 +2,33 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
-//! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
-//! (ORD-310): a repository in a local directory, as `ordin-repo` makes
-//! it, publishes to it, changes its grants, collects its garbage, and
-//! checks it as a host would.
+//! grants` (ORD-301), `ordin repo gc` (ORD-302), `ordin repo verify`
+//! (ORD-310), and `ordin repo root`, `targets`, `sign` and `apply`
+//! (ORD-311): a repository in a local directory, as `ordin-repo` makes
+//! it, publishes to it, changes its grants and keys, collects its
+//! garbage, and checks it as a host would.
 
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
+use std::num::NonZeroU64;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
-    Checked, Collected, Freshness, GrantKeys, GrantsSet, InitKeys, Initialized, Lifetimes,
-    LocalDir, OnlineKeys, Published, Retention, RoleKey, RootPin,
+    Applied, Checked, Collected, Contents, Draft, Freshness, GrantKeys, GrantsSet, GrantsTarget,
+    InitKeys, Initialized, Lifetimes, LocalDir, MAX_DRAFT, OfflineKeys, OnlineKeys, Published,
+    Retention, RoleKey, RootChange, RootPin,
 };
 use ordin_sign::PublicKey;
 
 use crate::cli::{
-    OnlineKeyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs, RepoPublishArgs, RepoVerifyArgs,
+    OnlineKeyArgs, RepoApplyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs, RepoPublishArgs,
+    RepoRootArgs, RepoSignArgs, RepoTargetsArgs, RepoVerifyArgs,
 };
-use crate::{files, keys, verify};
+use crate::{files, keys, output, passphrase, sign, verify};
 
 /// What `ordin repo init` made.
 #[derive(Debug)]
@@ -35,8 +39,43 @@ pub struct Made {
     pub init: Initialized,
     /// How many namespaces its grants have.
     pub namespaces: usize,
-    /// Each role, and the public key of its key.
+    /// Each role, and the public key of each of its keys.
     pub keys: Vec<(&'static str, PublicKey)>,
+    /// How many keys of `root` and of `targets` must sign.
+    pub thresholds: [NonZeroU64; 2],
+}
+
+/// A draft `ordin repo root` or `ordin repo targets` wrote.
+#[derive(Debug)]
+pub struct Drafted {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The draft file.
+    pub out: PathBuf,
+    /// The draft.
+    pub draft: Draft,
+}
+
+/// What `ordin repo sign` signed.
+#[derive(Debug)]
+pub struct SignedDraft {
+    /// The draft file.
+    pub path: PathBuf,
+    /// The draft, signed.
+    pub draft: Draft,
+    /// The key it was signed with.
+    pub key: PublicKey,
+    /// The grants a `targets` draft lists.
+    pub grants: Option<Grants>,
+}
+
+/// What `ordin repo apply` did.
+#[derive(Debug)]
+pub struct AppliedDrafts {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// What was signed and written.
+    pub applied: Applied,
 }
 
 /// What `ordin repo publish` did.
@@ -132,6 +171,11 @@ fn online(args: &OnlineKeyArgs) -> Result<(OnlineKeys, [PublicKey; 3])> {
     ))
 }
 
+/// The secret keys at `paths`, with their public keys.
+fn roles(paths: &[PathBuf], passphrase: Option<&Path>) -> Result<Vec<(PublicKey, RoleKey)>> {
+    paths.iter().map(|path| role(path, passphrase)).collect()
+}
+
 /// Runs `ordin repo init`: the grants are read and every key is loaded
 /// first, then the directory is made if it isn't there, and the
 /// repository is made in it.
@@ -139,14 +183,27 @@ fn online(args: &OnlineKeyArgs) -> Result<(OnlineKeys, [PublicKey; 3])> {
 /// # Errors
 ///
 /// The grants file breaks its format, a key couldn't be loaded, two roles
-/// were given the same key, the directory isn't empty or isn't safe, or a
-/// file couldn't be written.
+/// were given the same key, a threshold is above its keys, the directory
+/// isn't empty or isn't safe, or a file couldn't be written.
 pub fn init(args: &RepoInitArgs) -> Result<Made> {
     let grants = grants(&args.grants)?;
     let p = args.online.passphrase_file.as_deref();
-    let (root_public, root) = role(&args.root_key, p)?;
-    let (targets_public, targets) = role(&args.targets_key, p)?;
+    let root = roles(&args.root_key, p)?;
+    let targets = roles(&args.targets_key, p)?;
     let (online, [index_public, snapshot_public, timestamp_public]) = online(&args.online)?;
+    let mut made_keys: Vec<(&'static str, PublicKey)> = Vec::new();
+    for (name, list) in [("root", &root), ("targets", &targets)] {
+        made_keys.extend(list.iter().map(|(public, _)| (name, *public)));
+    }
+    made_keys.extend([
+        ("index", index_public),
+        ("snapshot", snapshot_public),
+        ("timestamp", timestamp_public),
+    ]);
+    let offline = |list: Vec<(PublicKey, RoleKey)>, threshold| OfflineKeys {
+        keys: list.into_iter().map(|(_, key)| key).collect(),
+        threshold,
+    };
     match DirBuilder::new().mode(0o755).create(&args.dir) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
@@ -154,8 +211,8 @@ pub fn init(args: &RepoInitArgs) -> Result<Made> {
     }
     let mut out = LocalDir::create(&args.dir)?;
     let keys = InitKeys {
-        root,
-        targets,
+        root: offline(root, args.root_threshold),
+        targets: offline(targets, args.targets_threshold),
         index: online.index,
         snapshot: online.snapshot,
         timestamp: online.timestamp,
@@ -171,13 +228,8 @@ pub fn init(args: &RepoInitArgs) -> Result<Made> {
         dir: args.dir.clone(),
         init,
         namespaces: grants.namespaces().len(),
-        keys: vec![
-            ("root", root_public),
-            ("targets", targets_public),
-            ("index", index_public),
-            ("snapshot", snapshot_public),
-            ("timestamp", timestamp_public),
-        ],
+        keys: made_keys,
+        thresholds: [args.root_threshold, args.targets_threshold],
     })
 }
 
@@ -214,10 +266,10 @@ pub fn publish(args: &RepoPublishArgs) -> Result<Done> {
 /// change failed: see [`ordin_repo::set_grants`].
 pub fn set_grants(args: &RepoGrantsArgs) -> Result<Granted> {
     let grants = grants(&args.grants)?;
-    let (_, targets) = role(&args.targets_key, args.online.passphrase_file.as_deref())?;
+    let targets = roles(&args.targets_key, args.online.passphrase_file.as_deref())?;
     let (online, _) = online(&args.online)?;
     let keys = GrantKeys {
-        targets,
+        targets: targets.into_iter().map(|(_, key)| key).collect(),
         index: online.index,
         snapshot: online.snapshot,
         timestamp: online.timestamp,
@@ -237,14 +289,6 @@ pub fn set_grants(args: &RepoGrantsArgs) -> Result<Granted> {
     })
 }
 
-/// Runs `ordin repo gc`. A dry run takes the repository's lock but leaves
-/// every file as it is, even the temporary files an interrupted publish
-/// left.
-///
-/// # Errors
-///
-/// The repository couldn't be opened, or garbage collection failed: see
-/// [`ordin_repo::collect`].
 /// Runs `ordin repo verify`.
 ///
 /// # Errors
@@ -276,6 +320,14 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
     })
 }
 
+/// Runs `ordin repo gc`. A dry run takes the repository's lock but leaves
+/// every file as it is, even the temporary files an interrupted publish
+/// left.
+///
+/// # Errors
+///
+/// The repository couldn't be opened, or garbage collection failed: see
+/// [`ordin_repo::collect`].
 pub fn gc(args: &RepoGcArgs) -> Result<Cleaned> {
     let mut out = if args.dry_run {
         LocalDir::inspect(&args.dir)?
@@ -293,4 +345,289 @@ pub fn gc(args: &RepoGcArgs) -> Result<Cleaned> {
         collected,
         dry_run: args.dry_run,
     })
+}
+
+/// The public keys in the files `paths`, or `None` if there are none.
+fn public_keys(paths: &[PathBuf]) -> Result<Option<Vec<PublicKey>>> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    paths
+        .iter()
+        .map(|path| verify::trusted_key(path))
+        .collect::<Result<_>>()
+        .map(Some)
+}
+
+/// The public key in the file `path`, if one is given.
+fn public_key(path: Option<&Path>) -> Result<Option<PublicKey>> {
+    path.map(verify::trusted_key).transpose()
+}
+
+/// Reads the draft file `path`.
+fn read_draft(path: &Path) -> Result<Draft> {
+    let bytes = files::read_small(path, MAX_DRAFT, "a draft")?;
+    Draft::from_bytes(&bytes).with_context(|| path.display().to_string())
+}
+
+/// Writes `draft` as the new file `out`.
+fn write_draft(out: &Path, draft: &Draft) -> Result<()> {
+    files::write_new(out, &draft.to_bytes()?, 0o644)
+}
+
+/// Runs `ordin repo root`: every key is read first, then the repository
+/// is locked, and the draft made and written. The repository is left as
+/// it is.
+///
+/// # Errors
+///
+/// A public key file couldn't be read, the repository couldn't be opened
+/// or doesn't verify, the new root would break the format's rules, or the
+/// draft file exists or couldn't be written.
+pub fn draft_root(args: &RepoRootArgs) -> Result<Drafted> {
+    let change = RootChange {
+        root: public_keys(&args.root_key)?,
+        root_threshold: args.root_threshold,
+        targets: public_keys(&args.targets_key)?,
+        targets_threshold: args.targets_threshold,
+        snapshot: public_key(args.snapshot_key.as_deref())?,
+        timestamp: public_key(args.timestamp_key.as_deref())?,
+    };
+    let mut out = LocalDir::inspect(&args.dir)?;
+    let draft = ordin_repo::draft_root(&mut out, &change, Timestamp::now(), &Lifetimes::default())?;
+    write_draft(&args.out, &draft)?;
+    Ok(Drafted {
+        dir: args.dir.clone(),
+        out: args.out.clone(),
+        draft,
+    })
+}
+
+/// Runs `ordin repo targets`: the grants and key are read first, then
+/// the repository is locked, the new grants file written into it, and the
+/// draft made and written.
+///
+/// # Errors
+///
+/// The grants file breaks its format, the public key file couldn't be
+/// read, the repository couldn't be opened or doesn't verify, the draft
+/// would break the format's rules, or a file exists or couldn't be
+/// written.
+pub fn draft_targets(args: &RepoTargetsArgs) -> Result<Drafted> {
+    let grants = args.grants.as_deref().map(grants).transpose()?;
+    let index = public_key(args.index_key.as_deref())?;
+    let mut out = LocalDir::open(&args.dir)?;
+    let draft = ordin_repo::draft_targets(
+        &mut out,
+        grants.as_ref(),
+        index.as_ref(),
+        Timestamp::now(),
+        &Lifetimes::default(),
+    )?;
+    write_draft(&args.out, &draft)?;
+    Ok(Drafted {
+        dir: args.dir.clone(),
+        out: args.out.clone(),
+        draft,
+    })
+}
+
+/// The grants a `targets` draft lists, read from `path`, which must be
+/// exactly them; none for a root draft.
+fn draft_grants(draft: &Draft, path: Option<&Path>) -> Result<Option<Grants>> {
+    match (draft.contents(), path) {
+        (Contents::Targets(layout), Some(path)) => {
+            let grants = grants(path)?;
+            if GrantsTarget::of(&grants.to_bytes()) != layout.grants {
+                bail!(
+                    "{}: aren't the grants the draft lists, {}",
+                    path.display(),
+                    layout.grants.file_name()
+                );
+            }
+            Ok(Some(grants))
+        }
+        (Contents::Targets(_), None) => {
+            bail!("a targets draft is signed only with --grants, the grants it lists, to show them")
+        }
+        (Contents::Root(_), Some(_)) => {
+            bail!("a root draft lists no grants; --grants is for a targets draft")
+        }
+        (Contents::Root(_), None) => Ok(None),
+    }
+}
+
+/// Runs `ordin repo sign`: the draft, its grants and the key are read,
+/// what the draft says is shown and the signer asked, unless `--yes`, and
+/// the draft file is replaced with the draft signed.
+///
+/// # Errors
+///
+/// The draft or grants file couldn't be read or breaks its format, the
+/// grants aren't the draft's, the key couldn't be loaded, the signer said
+/// no or couldn't be asked, the draft has expired or is signed with the
+/// key already, or the file couldn't be written.
+pub fn sign(args: &RepoSignArgs) -> Result<SignedDraft> {
+    sign_asking(args, passphrase::confirm)
+}
+
+/// [`sign`], asking with `ask`, which shows its first argument and asks
+/// its second.
+fn sign_asking(
+    args: &RepoSignArgs,
+    ask: impl FnOnce(&str, &str) -> Result<bool>,
+) -> Result<SignedDraft> {
+    let mut draft = read_draft(&args.draft)?;
+    let grants = draft_grants(&draft, args.grants.as_deref())?;
+    let key = keys::load(&args.key, args.passphrase_file.as_deref())?;
+    let public = key.public_key();
+    if !args.yes {
+        let shown = output::repo::draft_review(&draft, grants.as_ref());
+        let question = format!("Sign this draft with {public}? [y/N] ");
+        if !ask(&shown, &question)? {
+            bail!("{}: not signed", args.draft.display());
+        }
+    }
+    draft.sign(&RoleKey::new(key), Timestamp::now())?;
+    let bytes = draft.to_bytes()?;
+    sign::replace(&args.draft, |w| Ok(w.write_all(&bytes)?))?;
+    Ok(SignedDraft {
+        path: args.draft.clone(),
+        draft,
+        key: public,
+        grants,
+    })
+}
+
+/// Runs `ordin repo apply`: the drafts are read and the online keys
+/// loaded first, then the repository is locked and the drafts applied.
+///
+/// # Errors
+///
+/// A draft couldn't be read or breaks its format, a key couldn't be
+/// loaded, or applying failed: see [`ordin_repo::apply`].
+pub fn apply(args: &RepoApplyArgs) -> Result<AppliedDrafts> {
+    let drafts = args
+        .drafts
+        .iter()
+        .map(|path| read_draft(path))
+        .collect::<Result<Vec<_>>>()?;
+    let (online, _) = online(&args.online)?;
+    let mut out = LocalDir::open(&args.dir)?;
+    let applied = ordin_repo::apply(
+        &mut out,
+        &drafts,
+        &online,
+        Timestamp::now(),
+        &Lifetimes::default(),
+    )?;
+    Ok(AppliedDrafts {
+        dir: args.dir.clone(),
+        applied,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use ordin_repo::grants::Namespace;
+    use ordin_sign::{SecretKey, SecretKeyFile};
+
+    use super::*;
+
+    /// A repository in `d`, its root key in the file `d/root`, and a draft
+    /// of its next root in `d/root.draft`, with the draft and the root's
+    /// public key.
+    fn drafted(d: &Path) -> (Draft, PublicKey) {
+        let root = SecretKey::generate().unwrap();
+        let sealed = SecretKeyFile::seal(&root, None).unwrap().to_bytes();
+        files::write_new(&d.join("root"), &sealed, 0o600).unwrap();
+        let public = root.public_key();
+        let role = || RoleKey::new(SecretKey::generate().unwrap());
+        let keys = InitKeys {
+            root: OfflineKeys::one(RoleKey::new(root)),
+            targets: OfflineKeys::one(role()),
+            index: role(),
+            snapshot: role(),
+            timestamp: role(),
+        };
+        let grants = Grants::new(vec![Namespace {
+            name: "all".to_owned(),
+            provides: vec!["*".to_owned()],
+            keys: vec![SecretKey::generate().unwrap().public_key()],
+            identities: Vec::new(),
+        }])
+        .unwrap();
+        let repo = d.join("repo");
+        fs::create_dir(&repo).unwrap();
+        let mut out = LocalDir::create(&repo).unwrap();
+        ordin_repo::init(
+            &mut out,
+            &keys,
+            &grants,
+            Timestamp::now(),
+            &Lifetimes::default(),
+        )
+        .unwrap();
+        drop(out);
+        let draft = ordin_repo::draft_root(
+            &mut LocalDir::inspect(&repo).unwrap(),
+            &RootChange::default(),
+            Timestamp::now(),
+            &Lifetimes::default(),
+        )
+        .unwrap();
+        write_draft(&d.join("root.draft"), &draft).unwrap();
+        (draft, public)
+    }
+
+    #[test]
+    fn a_draft_is_signed_only_once_the_signer_says_yes() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let (draft, public) = drafted(d);
+        let path = d.join("root.draft");
+        let mut args = RepoSignArgs {
+            draft: path.clone(),
+            key: d.join("root"),
+            grants: None,
+            yes: false,
+            passphrase_file: None,
+            json: false,
+        };
+        let asked = RefCell::new(Vec::new());
+        let e = sign_asking(&args, |shown, question| {
+            asked
+                .borrow_mut()
+                .push((shown.to_owned(), question.to_owned()));
+            Ok(false)
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), format!("{}: not signed", path.display()));
+        assert_eq!(fs::read(&path).unwrap(), draft.to_bytes().unwrap());
+        let asked = asked.into_inner();
+        assert_eq!(asked.len(), 1);
+        let (shown, question) = &asked[0];
+        assert!(shown.starts_with("root version 2, expires "), "{shown}");
+        assert!(shown.ends_with("\n0 signatures\n"), "{shown}");
+        assert_eq!(*question, format!("Sign this draft with {public}? [y/N] "));
+        // A question that can't be asked signs nothing either.
+        let e = sign_asking(&args, |_, _| bail!("no terminal")).unwrap_err();
+        assert_eq!(e.to_string(), "no terminal");
+        assert_eq!(fs::read(&path).unwrap(), draft.to_bytes().unwrap());
+        // Yes signs it, in place, readable by all.
+        let signed = sign_asking(&args, |_, _| Ok(true)).unwrap();
+        assert!(signed.draft.signed_by(&public).unwrap());
+        assert_eq!(signed.key, public);
+        assert_eq!(read_draft(&path).unwrap().signature_count(), 1);
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        // With --yes, nothing is asked.
+        args.yes = true;
+        let e = sign_asking(&args, |_, _| bail!("asked")).unwrap_err();
+        assert!(e.to_string().contains("already"), "{e}");
+    }
 }

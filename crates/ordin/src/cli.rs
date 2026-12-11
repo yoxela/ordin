@@ -3,6 +3,7 @@
 
 //! The command line.
 
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand};
@@ -57,8 +58,8 @@ pub enum Command {
     /// Manage signing keys.
     #[command(subcommand)]
     Key(KeyCommand),
-    /// Make a repository, publish packages to one, change its grants,
-    /// collect its garbage, or check it as a host would.
+    /// Make a repository, publish packages to one, change its grants or
+    /// keys, collect its garbage, or check it as a host would.
     #[command(subcommand)]
     Repo(RepoCommand),
 }
@@ -73,8 +74,22 @@ pub enum RepoCommand {
     /// online roles' keys.
     Publish(RepoPublishArgs),
     /// Change who may publish what to a repository: its grants, signed
-    /// with the `targets` key and the online roles' keys.
+    /// with the `targets` keys and the online roles' keys, on one machine.
     Grants(RepoGrantsArgs),
+    /// Draft the next root of a repository, to be signed offline one key
+    /// at a time with `ordin repo sign`: new keys or thresholds for its
+    /// roles, or the same ones renewed.
+    Root(RepoRootArgs),
+    /// Draft the next `targets` metadata of a repository, to be signed
+    /// offline one key at a time with `ordin repo sign`: new grants, a new
+    /// `index` key, or the same ones renewed.
+    Targets(RepoTargetsArgs),
+    /// Sign a draft with one key, after showing what it says. The draft
+    /// file is replaced with the draft signed.
+    Sign(RepoSignArgs),
+    /// Apply drafts signed by their thresholds, a root, a `targets` or
+    /// both, and sign the online roles anew with their keys.
+    Apply(RepoApplyArgs),
     /// Remove what no kept snapshot reaches: every snapshot that is
     /// neither current nor current within the window, and every object and
     /// chunk nothing kept refers to, once it is older than the grace.
@@ -113,12 +128,20 @@ pub struct RepoInitArgs {
     /// identities may publish which names.
     #[arg(long, value_name = "FILE")]
     pub grants: PathBuf,
-    /// The secret key file of the `root` role. Keep it offline.
-    #[arg(long, value_name = "NAME")]
-    pub root_key: PathBuf,
-    /// The secret key file of the `targets` role. Keep it offline.
-    #[arg(long, value_name = "NAME")]
-    pub targets_key: PathBuf,
+    /// A secret key file of the `root` role; give it once for each root
+    /// key. Keep them offline.
+    #[arg(long, value_name = "NAME", required = true)]
+    pub root_key: Vec<PathBuf>,
+    /// How many of the root keys must sign each new root.
+    #[arg(long, value_name = "N", default_value = "1")]
+    pub root_threshold: NonZeroU64,
+    /// A secret key file of the `targets` role; give it once for each
+    /// `targets` key. Keep them offline.
+    #[arg(long, value_name = "NAME", required = true)]
+    pub targets_key: Vec<PathBuf>,
+    /// How many of the `targets` keys must sign each new `targets`.
+    #[arg(long, value_name = "N", default_value = "1")]
+    pub targets_threshold: NonZeroU64,
     /// The online roles' keys.
     #[command(flatten)]
     pub online: OnlineKeyArgs,
@@ -155,10 +178,110 @@ pub struct RepoGrantsArgs {
     /// The new grants, a TOML file, as `ordin repo init --grants` takes.
     /// The same grants again renew the `targets` metadata.
     pub grants: PathBuf,
-    /// The secret key file of the `targets` role.
-    #[arg(long, value_name = "NAME")]
-    pub targets_key: PathBuf,
+    /// A secret key file of the `targets` role; give it once for each
+    /// key that signs, as many as the threshold.
+    #[arg(long, value_name = "NAME", required = true)]
+    pub targets_key: Vec<PathBuf>,
     /// The online roles' keys.
+    #[command(flatten)]
+    pub online: OnlineKeyArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo root`.
+#[derive(Debug, Args)]
+pub struct RepoRootArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// Write the draft to this file, which mustn't exist yet.
+    #[arg(long, value_name = "FILE")]
+    pub out: PathBuf,
+    /// A public key file of the `root` role, for the new root; give it
+    /// once for each key, the whole new set. Without it, the root keys
+    /// stay as they are.
+    #[arg(long, value_name = "FILE")]
+    pub root_key: Vec<PathBuf>,
+    /// How many of the root keys must sign each new root.
+    #[arg(long, value_name = "N")]
+    pub root_threshold: Option<NonZeroU64>,
+    /// A public key file of the `targets` role, for the new root; give it
+    /// once for each key, the whole new set. A `targets` draft signed
+    /// with the new keys must be applied with the root.
+    #[arg(long, value_name = "FILE")]
+    pub targets_key: Vec<PathBuf>,
+    /// How many of the `targets` keys must sign each new `targets`.
+    #[arg(long, value_name = "N")]
+    pub targets_threshold: Option<NonZeroU64>,
+    /// The public key file of a new `snapshot` key.
+    #[arg(long, value_name = "FILE")]
+    pub snapshot_key: Option<PathBuf>,
+    /// The public key file of a new `timestamp` key.
+    #[arg(long, value_name = "FILE")]
+    pub timestamp_key: Option<PathBuf>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo targets`.
+#[derive(Debug, Args)]
+pub struct RepoTargetsArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// Write the draft to this file, which mustn't exist yet.
+    #[arg(long, value_name = "FILE")]
+    pub out: PathBuf,
+    /// The new grants, a TOML file, as `ordin repo init --grants` takes.
+    /// It is written into the repository, where nothing uses it until
+    /// the draft is applied. Without it, the grants stay as they are.
+    #[arg(long, value_name = "FILE")]
+    pub grants: Option<PathBuf>,
+    /// The public key file of a new `index` key.
+    #[arg(long, value_name = "FILE")]
+    pub index_key: Option<PathBuf>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo sign`.
+#[derive(Debug, Args)]
+pub struct RepoSignArgs {
+    /// The draft file, which is replaced with the draft signed.
+    pub draft: PathBuf,
+    /// The secret key file to sign with: a root key for a root draft, or a
+    /// `targets` key for a `targets` draft. A new root is signed by the
+    /// root keys before it and by its own.
+    #[arg(long, value_name = "NAME")]
+    pub key: PathBuf,
+    /// The grants a `targets` draft lists, a TOML file, to be shown before
+    /// signing. Needed for a `targets` draft: its grants are signed, not
+    /// only named.
+    #[arg(long, value_name = "FILE")]
+    pub grants: Option<PathBuf>,
+    /// Sign without showing the draft and asking first.
+    #[arg(long)]
+    pub yes: bool,
+    /// Read the key's passphrase from this file instead of asking for it.
+    #[arg(long, value_name = "FILE")]
+    pub passphrase_file: Option<PathBuf>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin repo apply`.
+#[derive(Debug, Args)]
+pub struct RepoApplyArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The signed drafts: a root, a `targets`, or one of each. Running
+    /// an interrupted apply again finishes it.
+    #[arg(required = true)]
+    pub drafts: Vec<PathBuf>,
+    /// The online roles' keys, as the root in effect after trusts them.
     #[command(flatten)]
     pub online: OnlineKeyArgs,
     /// Print the result as JSON.

@@ -151,7 +151,16 @@ mod repo {
         let grants = made["grants"].as_str().unwrap();
         assert!(grants.ends_with(".grants.json"), "{grants}");
         assert!(d.join("repo/snapshots").join(grants).is_file());
-        for role in ROLES {
+        // The offline roles may have several keys, the online ones one.
+        for role in ["root", "targets"] {
+            assert_eq!(
+                made["keys"][role],
+                serde_json::json!([public(d, role)]),
+                "{role}"
+            );
+            assert_eq!(made["thresholds"][role], 1, "{role}");
+        }
+        for role in ["index", "snapshot", "timestamp"] {
             assert_eq!(made["keys"][role], public(d, role), "{role}");
         }
         let first = made["snapshot"].as_str().unwrap().to_owned();
@@ -217,10 +226,14 @@ mod repo {
             lines[2].starts_with("grants ") && lines[2].ends_with(".grants.json (1 namespace)"),
             "{text}"
         );
-        assert_eq!(lines.len(), 3 + ROLES.len());
+        assert_eq!(lines.len(), 3 + ROLES.len() + 2);
         for (line, role) in lines[3..].iter().zip(ROLES) {
             assert_eq!(*line, format!("{role} key {}", public(d, role)));
         }
+        assert_eq!(
+            lines[8..],
+            ["root threshold 1 of 1", "targets threshold 1 of 1"]
+        );
         // A directory that can't be made says why.
         use std::os::unix::fs::PermissionsExt;
         fs::create_dir(d.join("ro")).unwrap();
@@ -807,5 +820,354 @@ mod repo {
             "{}",
             stderr(&out)
         );
+    }
+
+    /// Runs `ordin repo sign DRAFT --key KEY --yes` with `extra`.
+    fn sign_draft(d: &Path, draft: &str, key: &str, extra: &[&str]) -> Output {
+        let mut args = vec!["repo", "sign", draft, "--key", key, "--yes"];
+        args.extend(extra);
+        ordin(d, &args)
+    }
+
+    /// Runs `ordin repo apply repo DRAFTS` with the online keys `online`.
+    fn apply_drafts(d: &Path, drafts: &[&str], online: [&str; 3], extra: &[&str]) -> Output {
+        let mut args = vec!["repo", "apply", "repo"];
+        args.extend(drafts);
+        let [index, snapshot, timestamp] = online;
+        args.extend([
+            "--index-key",
+            index,
+            "--snapshot-key",
+            snapshot,
+            "--timestamp-key",
+            timestamp,
+        ]);
+        args.extend(extra);
+        ordin(d, &args)
+    }
+
+    /// Runs `ordin repo publish repo FILES` with the online keys `online`.
+    fn publish_with(d: &Path, files: &[&str], online: [&str; 3]) -> Output {
+        let mut args = vec!["repo", "publish", "repo"];
+        args.extend(files);
+        let [index, snapshot, timestamp] = online;
+        args.extend([
+            "--index-key",
+            index,
+            "--snapshot-key",
+            snapshot,
+            "--timestamp-key",
+            timestamp,
+        ]);
+        ordin(d, &args)
+    }
+
+    /// Checks `repo` as a host would, from its first root.
+    fn host(d: &Path) -> Value {
+        let out = ordin(d, &["repo", "verify", "repo", "--root", &pin(d), "--json"]);
+        ok(&out);
+        json(&out)
+    }
+
+    #[test]
+    fn offline_keys_sign_drafts_one_at_a_time_up_to_their_thresholds() {
+        let dir = fixture();
+        let d = dir.path();
+        for name in ["root2", "root3", "targets2", "snapshot2", "index2"] {
+            ok(&ordin(d, &["key", "generate", name, "--no-passphrase"]));
+        }
+        let made = init(
+            d,
+            &[
+                "--root-key",
+                "root2",
+                "--root-key",
+                "root3",
+                "--root-threshold",
+                "2",
+                "--targets-key",
+                "targets2",
+                "--targets-threshold",
+                "2",
+                "--json",
+            ],
+        );
+        ok(&made);
+        let made = json(&made);
+        let roots: Vec<String> = ["root", "root2", "root3"].map(|k| public(d, k)).into();
+        assert_eq!(made["keys"]["root"], serde_json::json!(roots));
+        assert_eq!(made["thresholds"]["root"], 2);
+        assert_eq!(made["thresholds"]["targets"], 2);
+        // A threshold above the keys is refused.
+        let out = ordin(
+            d,
+            &[
+                "repo",
+                "init",
+                "other",
+                "--grants",
+                "grants.toml",
+                "--root-key",
+                "root",
+                "--root-threshold",
+                "2",
+                "--targets-key",
+                "targets",
+                "--index-key",
+                "index",
+                "--snapshot-key",
+                "snapshot",
+                "--timestamp-key",
+                "timestamp",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).ends_with("needs 2 signatures, but has only 1 key\n"),
+            "{}",
+            stderr(&out)
+        );
+        // Grants on one machine need the targets threshold too.
+        let out = set_grants(d, &[]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        ok(&set_grants(d, &["--targets-key", "targets2"]));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        ok(&publish(d, &["pkgs/app.ordin"], &[]));
+        assert_eq!(host(d)["packages"], 1);
+
+        // A new root with a new snapshot key, drafted without any secret key.
+        let out = ordin(
+            d,
+            &[
+                "repo",
+                "root",
+                "repo",
+                "--out",
+                "root.draft",
+                "--snapshot-key",
+                "snapshot2.pub",
+                "--json",
+            ],
+        );
+        ok(&out);
+        let drafted = json(&out);
+        assert_eq!(drafted["role"], "root");
+        assert_eq!(drafted["version"], 2);
+        assert_eq!(drafted["signatures"], 0);
+        assert_eq!(drafted["draft"], "root.draft");
+        assert_eq!(drafted["contents"]["root"]["threshold"], 2);
+        assert_eq!(drafted["contents"]["snapshot"], public(d, "snapshot2"));
+        let again = ordin(d, &["repo", "root", "repo", "--out", "root.draft"]);
+        assert_eq!(again.status.code(), Some(1));
+        assert!(
+            stderr(&again).contains("root.draft: File exists"),
+            "{}",
+            stderr(&again)
+        );
+        // A secret key file isn't a public one.
+        let out = ordin(
+            d,
+            &["repo", "root", "repo", "--out", "x", "--root-key", "root2"],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!d.join("x").exists());
+
+        // Signing asks first, and a script must say --yes.
+        let before = fs::read(d.join("root.draft")).unwrap();
+        let out = ordin(d, &["repo", "sign", "root.draft", "--key", "root"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains("give --yes"), "{}", stderr(&out));
+        assert_eq!(fs::read(d.join("root.draft")).unwrap(), before);
+        let out = sign_draft(d, "root.draft", "root", &["--json"]);
+        ok(&out);
+        let signed = json(&out);
+        assert_eq!(signed["signatures"], 1);
+        assert_eq!(signed["key"], public(d, "root"));
+        let out = sign_draft(d, "root.draft", "root", &[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains("already"), "{}", stderr(&out));
+        let out = sign_draft(d, "root.draft", "root", &["--grants", "grants.toml"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("a root draft lists no grants"),
+            "{}",
+            stderr(&out)
+        );
+        // One signature of a threshold of two isn't enough.
+        let online = ["index", "snapshot2", "timestamp"];
+        let out = apply_drafts(d, &["root.draft"], online, &[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("isn't signed by enough keys"),
+            "{}",
+            stderr(&out)
+        );
+        let out = sign_draft(d, "root.draft", "root3", &[]);
+        ok(&out);
+        let text = stdout(&out);
+        assert!(
+            text.starts_with(&format!(
+                "signed root.draft with {}\nroot version 2, expires ",
+                public(d, "root3")
+            )),
+            "{text}"
+        );
+        assert!(text.contains("root: 2 of 3 keys must sign\n"), "{text}");
+        assert!(
+            text.contains(&format!("  key {} (signed)\n", public(d, "root3"))),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("  key {}\n", public(d, "root2"))),
+            "{text}"
+        );
+        assert!(text.ends_with("2 signatures\n"), "{text}");
+        // The old snapshot key is no longer trusted.
+        let out = apply_drafts(d, &["root.draft"], ["index", "snapshot", "timestamp"], &[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("snapshot key given"),
+            "{}",
+            stderr(&out)
+        );
+        let out = apply_drafts(d, &["root.draft"], online, &["--json"]);
+        ok(&out);
+        let applied = json(&out);
+        assert_eq!(
+            applied["root"],
+            serde_json::json!({"before": 1, "after": 2})
+        );
+        assert_eq!(
+            applied["targets"],
+            serde_json::json!({"before": 2, "after": 2})
+        );
+        let checked = host(d);
+        assert_eq!(
+            (
+                checked["versions"]["root"].clone(),
+                checked["packages"].clone()
+            ),
+            (2.into(), 1.into())
+        );
+        // Publishing goes on with the new snapshot key.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(publish(d, &[], &[]).status.code(), Some(1));
+        // A refused publish has written that second's index file already.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        ok(&publish_with(d, &[], online));
+
+        // New grants and a new index key, in a targets draft.
+        pack(d, "tool", "1.0");
+        fs::write(
+            d.join("grants2.toml"),
+            format!(
+                "[namespace.alice]\nprovides = [\"app\", \"tool\"]\nkeys = [\"{}\"]\nidentities = [{{ identity = \"https://ci.example/build\\u001b[2J\", issuer = \"https://issuer.example\" }}]\n",
+                public(d, "alice")
+            ),
+        )
+        .unwrap();
+        let out = ordin(
+            d,
+            &[
+                "repo",
+                "targets",
+                "repo",
+                "--out",
+                "targets.draft",
+                "--grants",
+                "grants2.toml",
+                "--index-key",
+                "index2.pub",
+            ],
+        );
+        ok(&out);
+        let text = stdout(&out);
+        assert!(
+            text.starts_with("drafted targets version 3 of repo in targets.draft\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("\nindex: key {}\n", public(d, "index2"))),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("sign it with ordin repo sign, then apply it with ordin repo apply\n"),
+            "{text}"
+        );
+        // Its grants are shown, and must be the ones it lists.
+        let out = sign_draft(d, "targets.draft", "targets", &[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains("--grants"), "{}", stderr(&out));
+        let out = sign_draft(d, "targets.draft", "targets", &["--grants", "grants.toml"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("aren't the grants the draft lists"),
+            "{}",
+            stderr(&out)
+        );
+        let out = sign_draft(d, "targets.draft", "targets", &["--grants", "grants2.toml"]);
+        ok(&out);
+        let text = stdout(&out);
+        assert!(
+            text.contains("\n  namespace alice: may publish app, tool\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("\n    key {}\n", public(d, "alice"))),
+            "{text}"
+        );
+        // What the grants say is shown safely for a terminal.
+        assert!(
+            text.contains("\n    sigstore identity https://ci.example/build\\u{1b}[2J (issuer https://issuer.example)\n"),
+            "{text}"
+        );
+        ok(&sign_draft(
+            d,
+            "targets.draft",
+            "targets2",
+            &["--grants", "grants2.toml", "--json"],
+        ));
+        let online = ["index2", "snapshot2", "timestamp"];
+        let out = apply_drafts(d, &["targets.draft"], online, &[]);
+        ok(&out);
+        let text = stdout(&out);
+        assert!(
+            text.starts_with(
+                "applied drafts to repo\nroot version 2, as it was\ntargets version 2 -> 3\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(host(d)["packages"], 1);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        ok(&publish_with(d, &["pkgs/tool.ordin"], online));
+        assert_eq!(host(d)["packages"], 2);
+
+        // A draft is read strictly, and something must be applied.
+        fs::write(d.join("bad.draft"), b"{}").unwrap();
+        let out = apply_drafts(d, &["bad.draft"], online, &["--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            json(&out)["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("bad.draft: "),
+            "{}",
+            stdout(&out)
+        );
+        let out = ordin(
+            d,
+            &[
+                "repo",
+                "apply",
+                "repo",
+                "--index-key",
+                "index2",
+                "--snapshot-key",
+                "snapshot2",
+                "--timestamp-key",
+                "timestamp",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2));
     }
 }

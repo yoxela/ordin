@@ -29,7 +29,7 @@ mod publish {
     use ordin_sign::{Pin, PublicKey, SecretKey, TrustedRoot};
     use ordin_tree::chunk::ChunkParams;
     use ordin_tree::{Entry, File, Kind, Tree, TreePath, Xattrs, file_digests};
-    use ordin_tuf::{Current, IndexTarget, Location};
+    use ordin_tuf::{Current, IndexTarget, Location, OfflineKeys};
 
     const DAY: i64 = 86_400;
 
@@ -189,8 +189,8 @@ mod publish {
             fs::create_dir(&path).unwrap();
             fs::create_dir(&packages).unwrap();
             let keys = InitKeys {
-                root: role_key(),
-                targets: role_key(),
+                root: OfflineKeys::one(role_key()),
+                targets: OfflineKeys::one(role_key()),
                 index: role_key(),
                 snapshot: role_key(),
                 timestamp: role_key(),
@@ -215,7 +215,7 @@ mod publish {
 
         fn grant_keys(&self) -> GrantKeys {
             GrantKeys {
-                targets: self.keys.targets.clone(),
+                targets: self.keys.targets.keys.clone(),
                 index: self.keys.index.clone(),
                 snapshot: self.keys.snapshot.clone(),
                 timestamp: self.keys.timestamp.clone(),
@@ -959,7 +959,7 @@ mod publish {
         // A repository's roles each need their own key.
         let dir = tempfile::tempdir().unwrap();
         let mut keys = repo.keys.clone();
-        keys.timestamp = keys.root.clone();
+        keys.timestamp = keys.root.keys[0].clone();
         let mut out = LocalDir::create(dir.path()).unwrap();
         let e = init(
             &mut out,
@@ -1403,7 +1403,7 @@ mod publish {
             &[],
         )]);
         let mut keys = repo.grant_keys();
-        keys.targets = repo.keys.index.clone();
+        keys.targets = vec![repo.keys.index.clone()];
         let mut out = LocalDir::open(&repo.path).unwrap();
         let e = set_grants(&mut out, &next, &keys, repo.at(1), &Lifetimes::default()).unwrap_err();
         assert_eq!(
@@ -2393,6 +2393,451 @@ mod publish {
             )
             .unwrap_err();
             assert!(matches!(e, Error::Tuf(ordin_tuf::Error::Pin(_))), "{e}");
+        }
+    }
+
+    /// Drafts of the offline roles, signed one key at a time, and applied
+    /// with the online keys (ORD-311).
+    mod drafts {
+        use super::*;
+        use ordin_repo::{Draft, Freshness, RootChange, RootPin, apply, draft_root, draft_targets};
+        use std::num::NonZeroU64;
+
+        fn n(v: u64) -> NonZeroU64 {
+            NonZeroU64::new(v).unwrap()
+        }
+
+        fn keys(count: usize) -> Vec<RoleKey> {
+            (0..count).map(|_| role_key()).collect()
+        }
+
+        fn public(keys: &[RoleKey]) -> Vec<PublicKey> {
+            keys.iter().map(RoleKey::public_key).collect()
+        }
+
+        fn open(repo: &Repo) -> LocalDir {
+            LocalDir::open(&repo.path).unwrap()
+        }
+
+        /// `draft`, signed by each of `by`.
+        fn sign(mut draft: Draft, by: &[&RoleKey]) -> Draft {
+            for key in by {
+                draft.sign(key, Timestamp::now()).unwrap();
+            }
+            draft
+        }
+
+        /// Checks `repo` as a host would, from its first root.
+        fn host(repo: &Repo) -> Result<ordin_repo::Checked, Error> {
+            let state = tempfile::tempdir().unwrap();
+            ordin_repo::verify(
+                &repo.path,
+                &state.path().join("state"),
+                &RootPin::of(&fs::read(repo.path.join("metadata/1.root.json")).unwrap()),
+                Freshness::Enforce,
+                &repo.sigstore,
+            )
+        }
+
+        /// Publishes `files` with `online`, `seconds` after the repository
+        /// was made.
+        fn publish_with(
+            repo: &Repo,
+            online: &OnlineKeys,
+            files: &[PathBuf],
+            seconds: i64,
+        ) -> Result<Published, Error> {
+            publish(
+                &mut open(repo),
+                files,
+                online,
+                &repo.sigstore,
+                repo.at(seconds),
+                &Lifetimes::default(),
+            )
+        }
+
+        #[test]
+        fn root_keys_thresholds_and_online_keys_are_rotated_and_a_host_follows() {
+            let repo = Repo::new();
+            let first = web(&repo, "1.0", 1, &[&repo.signer]);
+            repo.publish(&[first], 1).unwrap();
+            let root = keys(3);
+            let online = OnlineKeys {
+                snapshot: role_key(),
+                ..repo.online()
+            };
+            let change = RootChange {
+                root: Some(public(&root)),
+                root_threshold: Some(n(2)),
+                snapshot: Some(online.snapshot.public_key()),
+                ..RootChange::default()
+            };
+            let draft =
+                draft_root(&mut open(&repo), &change, repo.at(2), &Lifetimes::default()).unwrap();
+            assert_eq!((draft.role(), draft.version()), ("root", 2));
+            // Nothing is written by drafting.
+            let before = repo.files();
+            // The old root's key and one new one aren't enough.
+            let one = sign(draft.clone(), &[&repo.keys.root.keys[0], &root[0]]);
+            let e = apply(
+                &mut open(&repo),
+                &[one],
+                &online,
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("by its own keys"), "{e}");
+            assert_eq!(repo.files(), before);
+            let draft = sign(draft, &[&repo.keys.root.keys[0], &root[0], &root[2]]);
+            // The old snapshot key is no longer trusted.
+            let e = apply(
+                &mut open(&repo),
+                std::slice::from_ref(&draft),
+                &repo.online(),
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("snapshot key given"), "{e}");
+            let applied = apply(
+                &mut open(&repo),
+                std::slice::from_ref(&draft),
+                &online,
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!((applied.root, applied.targets), ([1, 2], [1, 1]));
+            assert_eq!(host(&repo).unwrap().packages, 1);
+            // Publishing goes on with the new online keys only.
+            let second = web(&repo, "2.0", 2, &[&repo.signer]);
+            assert!(publish_with(&repo, &repo.online(), std::slice::from_ref(&second), 4).is_err());
+            publish_with(&repo, &online, &[second], 5).unwrap();
+            assert_eq!(host(&repo).unwrap().packages, 2);
+            // The next root needs two of the new root keys: the old one no
+            // longer counts.
+            let renew = draft_root(
+                &mut open(&repo),
+                &RootChange::default(),
+                repo.at(6),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(renew.version(), 3);
+            let short = sign(renew.clone(), &[&repo.keys.root.keys[0], &root[1]]);
+            assert!(
+                apply(
+                    &mut open(&repo),
+                    &[short],
+                    &online,
+                    repo.at(6),
+                    &Lifetimes::default()
+                )
+                .is_err()
+            );
+            let renew = sign(renew, &[&root[1], &root[2]]);
+            let applied = apply(
+                &mut open(&repo),
+                &[renew],
+                &online,
+                repo.at(6),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(applied.root, [2, 3]);
+            assert_eq!(host(&repo).unwrap().packages, 2);
+        }
+
+        #[test]
+        fn a_targets_draft_brings_its_grants_file_and_apply_needs_it() {
+            let repo = Repo::new();
+            let other = SecretKey::generate().unwrap();
+            let next = grants(vec![namespace(
+                "all",
+                &["*"],
+                &[repo.signer.public_key(), other.public_key()],
+                &[],
+            )]);
+            let target = GrantsTarget::of(&next.to_bytes());
+            let file = repo.path.join("snapshots").join(target.file_name());
+            let draft = draft_targets(
+                &mut open(&repo),
+                Some(&next),
+                None,
+                repo.at(1),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!((draft.role(), draft.version()), ("targets", 2));
+            assert_eq!(fs::read(&file).unwrap(), next.to_bytes());
+            // An index key that is another role's is refused.
+            let e = draft_targets(
+                &mut open(&repo),
+                None,
+                Some(&repo.keys.snapshot.public_key()),
+                repo.at(1),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("already another role's key"), "{e}");
+            let draft = sign(draft, &[&repo.keys.targets.keys[0]]);
+            let drafts = std::slice::from_ref(&draft);
+            // Without its grants file, or with another in its place, it
+            // isn't applied.
+            fs::remove_file(&file).unwrap();
+            let e = apply(
+                &mut open(&repo),
+                drafts,
+                &repo.online(),
+                repo.at(2),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("isn't in the repository"), "{e}");
+            fs::write(&file, repo.grants.to_bytes()).unwrap();
+            let e = apply(
+                &mut open(&repo),
+                drafts,
+                &repo.online(),
+                repo.at(2),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(
+                e.to_string().contains("isn't the file its name says"),
+                "{e}"
+            );
+            fs::write(&file, b"{}").unwrap();
+            let e = draft_targets(
+                &mut open(&repo),
+                Some(&next),
+                None,
+                repo.at(1),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(
+                e.to_string().contains("isn't the file its name says"),
+                "{e}"
+            );
+            // Drafting again with the same grants puts it back.
+            fs::remove_file(&file).unwrap();
+            let again = draft_targets(
+                &mut open(&repo),
+                Some(&next),
+                None,
+                repo.at(1),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(again.version(), 2);
+            let applied = apply(
+                &mut open(&repo),
+                drafts,
+                &repo.online(),
+                repo.at(2),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!((applied.targets, &applied.grants), ([1, 2], &target));
+            assert_eq!(repo.current().grants, target.clone());
+            host(&repo).unwrap();
+            // A package signed by the new key alone is now granted.
+            let package = web(&repo, "1.0", 1, &[&other]);
+            repo.publish(&[package], 3).unwrap();
+            assert_eq!(host(&repo).unwrap().packages, 1);
+            // A draft of the current grants and a new index key keeps the
+            // grants.
+            let index = role_key();
+            let draft = draft_targets(
+                &mut open(&repo),
+                None,
+                Some(&index.public_key()),
+                repo.at(4),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(draft.version(), 3);
+            let draft = sign(draft, &[&repo.keys.targets.keys[0]]);
+            let online = OnlineKeys {
+                index,
+                ..repo.online()
+            };
+            let applied = apply(
+                &mut open(&repo),
+                &[draft],
+                &online,
+                repo.at(5),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(applied.grants, target);
+            assert_eq!(host(&repo).unwrap().packages, 1);
+        }
+
+        #[test]
+        fn drafts_are_applied_at_most_one_of_each_role() {
+            let repo = Repo::new();
+            let draft = |seconds| {
+                sign(
+                    draft_root(
+                        &mut open(&repo),
+                        &RootChange::default(),
+                        repo.at(seconds),
+                        &Lifetimes::default(),
+                    )
+                    .unwrap(),
+                    &[&repo.keys.root.keys[0]],
+                )
+            };
+            let (a, b) = (draft(1), draft(2));
+            let e = apply(
+                &mut open(&repo),
+                &[a, b],
+                &repo.online(),
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "two root drafts were given; apply one at a time"
+            );
+            let e = apply(
+                &mut open(&repo),
+                &[],
+                &repo.online(),
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert_eq!(e.to_string(), "no draft was given to apply");
+        }
+
+        #[test]
+        fn an_interrupted_apply_is_finished_by_running_it_again() {
+            let repo = Repo::new();
+            let first = web(&repo, "1.0", 1, &[&repo.signer]);
+            repo.publish(&[first], 1).unwrap();
+            // A new root with new targets and timestamp keys, and a targets
+            // draft signed by the new targets keys.
+            let targets = keys(2);
+            let online = OnlineKeys {
+                timestamp: role_key(),
+                ..repo.online()
+            };
+            let change = RootChange {
+                targets: Some(public(&targets)),
+                targets_threshold: Some(n(2)),
+                timestamp: Some(online.timestamp.public_key()),
+                ..RootChange::default()
+            };
+            let root =
+                draft_root(&mut open(&repo), &change, repo.at(2), &Lifetimes::default()).unwrap();
+            let root = sign(root, &[&repo.keys.root.keys[0]]);
+            let next = grants(vec![namespace(
+                "all",
+                &["*"],
+                &[repo.signer.public_key()],
+                &[],
+            )]);
+            let listed = draft_targets(
+                &mut open(&repo),
+                Some(&next),
+                None,
+                repo.at(2),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            // Signed by the current targets key alone, the new root doesn't
+            // trust it.
+            let old = sign(listed.clone(), &[&repo.keys.targets.keys[0]]);
+            let e = apply(
+                &mut open(&repo),
+                &[root.clone(), old],
+                &online,
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(
+                e.to_string()
+                    .contains("by the targets keys of the root in effect"),
+                "{e}"
+            );
+            // Without a targets draft, the current targets isn't trusted by
+            // the new root either.
+            let e = apply(
+                &mut open(&repo),
+                std::slice::from_ref(&root),
+                &online,
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert!(
+                e.to_string()
+                    .contains("by the targets keys of the root in effect"),
+                "{e}"
+            );
+            let listed = sign(listed, &[&targets[1], &targets[0]]);
+            let drafts = [root, listed];
+            // Interrupted before the snapshot, with the new root, targets and
+            // index already written.
+            let mut watched = Watched::new(&repo.path, |path: &RepoPath, _| {
+                if path.to_string().ends_with(".snapshot.json") {
+                    Action::Fail
+                } else {
+                    Action::Write
+                }
+            });
+            let e = apply(
+                &mut watched,
+                &drafts,
+                &online,
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            assert_eq!(e.to_string(), "interrupted");
+            drop(watched);
+            for name in ["2.root.json", "2.targets.json", "3.index.json"] {
+                assert!(repo.path.join("metadata").join(name).exists(), "{name}");
+            }
+            // A host can't follow it until it is finished.
+            assert!(host(&repo).is_err());
+            let applied = apply(
+                &mut open(&repo),
+                &drafts,
+                &online,
+                repo.at(4),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!((applied.root, applied.targets), ([1, 2], [1, 2]));
+            // The index version the interrupted apply took is skipped.
+            assert_eq!(applied.versions[0], 4);
+            assert_eq!(host(&repo).unwrap().packages, 1);
+            // The grants change with both new targets keys.
+            let keys = GrantKeys {
+                targets: targets.clone(),
+                ..repo.grant_keys()
+            };
+            let keys = GrantKeys {
+                timestamp: online.timestamp.clone(),
+                ..keys
+            };
+            set_grants(
+                &mut open(&repo),
+                &repo.grants,
+                &keys,
+                repo.at(5),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(host(&repo).unwrap().packages, 1);
         }
     }
 }

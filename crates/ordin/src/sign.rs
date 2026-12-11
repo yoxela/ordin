@@ -81,7 +81,7 @@ fn temp_file_in(dir: &Path) -> io::Result<NamedTempFile> {
 
 /// Writes `out` from a temporary file in its directory, so a failure
 /// leaves the old file as it was, and syncs the rename.
-fn replace(out: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
+pub(crate) fn replace(out: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
     let shown = || out.display().to_string();
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),

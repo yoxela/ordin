@@ -2,14 +2,16 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! What `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
-//! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
-//! (ORD-310) print.
+//! grants` (ORD-301), `ordin repo gc` (ORD-302), `ordin repo verify`
+//! (ORD-310), and `ordin repo root`, `targets`, `sign` and `apply`
+//! (ORD-311) print.
 
 use ordin_core::json::{self, Value};
-use ordin_repo::{Count, Swept};
+use ordin_repo::grants::Grants;
+use ordin_repo::{Contents, Count, Draft, Signers, Swept};
 
 use super::{count, int, object, show, text};
-use crate::repo::{Cleaned, Done, Granted, Made, Verified};
+use crate::repo::{AppliedDrafts, Cleaned, Done, Drafted, Granted, Made, SignedDraft, Verified};
 
 /// `ordin repo init`'s result as text.
 #[must_use]
@@ -26,6 +28,10 @@ pub fn init_text(m: &Made) -> String {
     for (role, key) in &m.keys {
         lines.push(format!("{role} key {key}"));
     }
+    for (role, threshold) in ["root", "targets"].into_iter().zip(m.thresholds) {
+        let keys = m.keys.iter().filter(|(r, _)| *r == role).count();
+        lines.push(format!("{role} threshold {threshold} of {keys}"));
+    }
     lines.push(String::new());
     lines.join("\n")
 }
@@ -33,11 +39,21 @@ pub fn init_text(m: &Made) -> String {
 /// `ordin repo init`'s result as JSON.
 #[must_use]
 pub fn init_json(m: &Made) -> String {
-    let keys = m
-        .keys
-        .iter()
-        .map(|(role, key)| ((*role).to_owned(), text(key)))
-        .collect();
+    // The offline roles may have several keys, the online ones one each.
+    let mut keys = std::collections::BTreeMap::new();
+    for (role, key) in &m.keys {
+        if matches!(*role, "root" | "targets") {
+            let list = keys
+                .entry((*role).to_owned())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Value::Array(list) = list {
+                list.push(text(key));
+            }
+        } else {
+            keys.insert((*role).to_owned(), text(key));
+        }
+    }
+    let [root, targets] = m.thresholds;
     json::canonical(&object([
         ("grants", text(m.init.grants.file_name())),
         ("index", text(m.init.index.file_name())),
@@ -45,6 +61,10 @@ pub fn init_json(m: &Made) -> String {
         ("namespaces", int(m.namespaces as u64)),
         ("repository", text(m.dir.display())),
         ("snapshot", text(&m.init.snapshot)),
+        (
+            "thresholds",
+            object([("root", int(root.get())), ("targets", int(targets.get()))]),
+        ),
     ]))
 }
 
@@ -325,6 +345,197 @@ pub fn verify_json(v: &Verified) -> String {
                 ("snapshot", int(c.versions.snapshot)),
                 ("targets", int(c.versions.targets)),
                 ("timestamp", int(c.versions.timestamp)),
+            ]),
+        ),
+    ]))
+}
+
+/// What `draft` says, one line each, each made safe to show: its role,
+/// version and expiry, then the keys of a root or the grants of a
+/// `targets`, with `grants`' namespaces if given.
+fn draft_lines(draft: &Draft, grants: Option<&Grants>) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} version {}, expires {}",
+        draft.role(),
+        draft.version(),
+        draft.expires()
+    )];
+    match draft.contents() {
+        Contents::Root(keys) => {
+            for (role, signers) in [("root", &keys.root), ("targets", &keys.targets)] {
+                lines.push(format!(
+                    "{role}: {} of {} must sign",
+                    signers.threshold,
+                    count(signers.keys.len(), "key")
+                ));
+                for key in &signers.keys {
+                    // Only root keys sign a root.
+                    let signed = role == "root" && draft.signed_by(key).unwrap_or(false);
+                    let mark = if signed { " (signed)" } else { "" };
+                    lines.push(format!("  key {key}{mark}"));
+                }
+            }
+            lines.push(format!("snapshot: key {}", keys.snapshot));
+            lines.push(format!("timestamp: key {}", keys.timestamp));
+        }
+        Contents::Targets(layout) => {
+            lines.push(format!("grants: {}", layout.grants.file_name()));
+            for ns in grants.map(Grants::namespaces).unwrap_or_default() {
+                lines.push(show::safe(&format!(
+                    "  namespace {}: may publish {}",
+                    ns.name,
+                    ns.provides.join(", ")
+                )));
+                for key in &ns.keys {
+                    lines.push(format!("    key {key}"));
+                }
+                for pin in &ns.identities {
+                    lines.push(show::safe(&format!(
+                        "    sigstore identity {} (issuer {})",
+                        pin.identity, pin.issuer
+                    )));
+                }
+            }
+            lines.push(format!("index: key {}", layout.index));
+        }
+    }
+    lines.push(count(draft.signature_count(), "signature"));
+    lines
+}
+
+/// What `ordin repo sign` shows before it asks: the draft, as text.
+#[must_use]
+pub fn draft_review(draft: &Draft, grants: Option<&Grants>) -> String {
+    let mut lines = draft_lines(draft, grants);
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// A role's keys and threshold as JSON.
+fn signers_json(s: &Signers) -> Value {
+    object([
+        ("keys", Value::Array(s.keys.iter().map(text).collect())),
+        ("threshold", int(s.threshold.get())),
+    ])
+}
+
+/// What `draft` says, as JSON fields.
+fn draft_fields(draft: &Draft) -> Vec<(&'static str, Value)> {
+    let contents = match draft.contents() {
+        Contents::Root(keys) => object([
+            ("root", signers_json(&keys.root)),
+            ("snapshot", text(keys.snapshot)),
+            ("targets", signers_json(&keys.targets)),
+            ("timestamp", text(keys.timestamp)),
+        ]),
+        Contents::Targets(layout) => object([
+            ("grants", text(layout.grants.file_name())),
+            ("index", text(layout.index)),
+        ]),
+    };
+    vec![
+        ("contents", contents),
+        ("expires", text(draft.expires())),
+        ("role", text(draft.role())),
+        ("signatures", int(draft.signature_count() as u64)),
+        ("version", int(draft.version())),
+    ]
+}
+
+/// An object of `fields`, in any order.
+fn fields(fields: Vec<(&'static str, Value)>) -> Value {
+    Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+/// `ordin repo root`'s or `ordin repo targets`' result as text.
+#[must_use]
+pub fn drafted_text(d: &Drafted) -> String {
+    let mut lines = vec![show::safe(&format!(
+        "drafted {} version {} of {} in {}",
+        d.draft.role(),
+        d.draft.version(),
+        d.dir.display(),
+        d.out.display()
+    ))];
+    lines.extend(draft_lines(&d.draft, None));
+    lines.push("sign it with ordin repo sign, then apply it with ordin repo apply".to_owned());
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// `ordin repo root`'s or `ordin repo targets`' result as JSON.
+#[must_use]
+pub fn drafted_json(d: &Drafted) -> String {
+    let mut all = draft_fields(&d.draft);
+    all.push(("draft", text(d.out.display())));
+    all.push(("repository", text(d.dir.display())));
+    json::canonical(&fields(all))
+}
+
+/// `ordin repo sign`'s result as text.
+#[must_use]
+pub fn signed_text(s: &SignedDraft) -> String {
+    let mut lines = vec![show::safe(&format!(
+        "signed {} with {}",
+        s.path.display(),
+        s.key
+    ))];
+    lines.extend(draft_lines(&s.draft, s.grants.as_ref()));
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// `ordin repo sign`'s result as JSON.
+#[must_use]
+pub fn signed_json(s: &SignedDraft) -> String {
+    let mut all = draft_fields(&s.draft);
+    all.push(("draft", text(s.path.display())));
+    all.push(("key", text(s.key)));
+    json::canonical(&fields(all))
+}
+
+/// A role's version before and after, as text.
+fn change(role: &str, [before, after]: [u64; 2]) -> String {
+    if before == after {
+        format!("{role} version {after}, as it was")
+    } else {
+        format!("{role} version {before} -> {after}")
+    }
+}
+
+/// `ordin repo apply`'s result as text.
+#[must_use]
+pub fn applied_text(a: &AppliedDrafts) -> String {
+    let p = &a.applied;
+    let [index, snapshot, timestamp] = p.versions;
+    [
+        show::safe(&format!("applied drafts to {}", a.dir.display())),
+        change("root", p.root),
+        change("targets", p.targets),
+        format!("grants {}", p.grants.file_name()),
+        format!("metadata: index {index}, snapshot {snapshot}, timestamp {timestamp}"),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+/// `ordin repo apply`'s result as JSON.
+#[must_use]
+pub fn applied_json(a: &AppliedDrafts) -> String {
+    let p = &a.applied;
+    let [index, snapshot, timestamp] = p.versions;
+    let pair = |[before, after]: [u64; 2]| object([("after", int(after)), ("before", int(before))]);
+    json::canonical(&object([
+        ("grants", text(p.grants.file_name())),
+        ("repository", text(a.dir.display())),
+        ("root", pair(p.root)),
+        ("targets", pair(p.targets)),
+        (
+            "versions",
+            object([
+                ("index", int(index)),
+                ("snapshot", int(snapshot)),
+                ("timestamp", int(timestamp)),
             ]),
         ),
     ]))

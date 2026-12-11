@@ -63,9 +63,10 @@ The metadata follows TUF 1.0 exactly, so any TUF client can check a repository's
 | `snapshot` | The versions of `targets.json` and `index.json` | Online | 30 days |
 | `timestamp` | The version and hashes of the current `snapshot.json` | Online | 7 days |
 
-- **Keys are Ed25519**, as TUF's `ed25519` key type, with SHA-256 key IDs. Each role has a threshold of 1 in format 1's tools; threshold signing for `root` arrives with ORD-311, and TUF already allows it.
-- **Role keys are dedicated.** A key that signs packages must not sign a role, and no key signs two roles. Ordin can't always tell, so this is a rule for publishers, and `ordin repo init` refuses the same key for two roles.
-- **Publishing needs only the online keys.** `targets.json` delegates the path pattern `*.index.json` to `index`, so a publish signs a new `index.json`, `snapshot.json` and `timestamp.json`, and never touches `root.json` or `targets.json`. The offline keys are needed only by `ordin repo init`, by `ordin repo grants`, and later for rotations.
+- **Keys are Ed25519**, as TUF's `ed25519` key type, with SHA-256 key IDs.
+- **Thresholds for the offline roles** (ORD-311). `root` and `targets` each have 1 to 16 keys, and a threshold of at most that many: that many of them must sign each new version. The default is 1 of 1. Each online role, and the `index` delegation, has exactly one key and a threshold of 1.
+- **Role keys are dedicated.** A key that signs packages must not sign a role, and no key signs two roles, nor is listed twice for one. Ordin can't always tell the first, so it is a rule for publishers; every root Ordin writes or applies is refused if it breaks the second.
+- **Publishing needs only the online keys.** `targets.json` delegates the path pattern `*.index.json` to `index`, so a publish signs a new `index.json`, `snapshot.json` and `timestamp.json`, and never touches `root.json` or `targets.json`. The offline keys are needed only by `ordin repo init`, `ordin repo grants`, and `ordin repo sign` (see Offline changes).
 - **What TUF protects, and what it doesn't.** TUF makes sure a client sees a current, consistent snapshot: no rollback, no freeze, no mix of two snapshots. Whether a package is genuine is its own signature's business, checked against the grants (ORD-301, ORD-310). An `index` key that leaks can list a package nobody published, but that package still needs a signature from a key or identity the grants allow for every name it is listed under, and only the offline `targets` key can change the grants.
 
 **The index target.** Each `index.json` version lists exactly one target, the current snapshot's index file:
@@ -215,6 +216,32 @@ A chunk two packages share is stored once.
 
 **What an interruption leaves.** Before step 7, only files nobody refers to yet: chunks, objects, and an index file and metadata versions that no timestamp names. They are harmless, a retry reuses the chunks and objects, and repository garbage collection (ORD-302) removes the rest. Temporary files a crash leaves are removed by the next publish.
 
+## Offline changes
+
+A new root or `targets` version is made as a **draft**, signed offline **one key at a time**, and then **applied** with the online keys (ORD-311). No offline key ever needs to be on the machine that holds the repository, and no two offline keys need to be on one machine.
+
+**What can change.**
+- **A new root** (`ordin repo root`): new keys or a new threshold for `root` or `targets`, a new `snapshot` or `timestamp` key, or nothing but a new expiry. Its version is the current one plus one. Every change of an online key is a change of the root.
+- **A new `targets`** (`ordin repo targets`): new grants, a new `index` key, or nothing but a new expiry. Its version is the first above the current one that no file has yet. The new grants file is written into `snapshots/` when the draft is made; nothing refers to it until the draft is applied.
+
+**The draft file** is the role's TUF signed metadata, `{"signatures": [...], "signed": {...}}`, written as JSON with its object keys sorted, two spaces of indent and a line break at the end, at most 1 MiB. Its signatures are over the TUF canonical JSON of `signed`, as in the repository, and are kept in order of key ID. A reader refuses a draft that isn't byte for byte as Ordin writes it, that holds a field TUF doesn't define, that lists one key's signature twice, or that breaks the rules above for its role: so a draft file can't say one thing to a person and sign another. Signing refuses a draft that has expired, or that the key has signed already.
+
+**Who signs.**
+- **A new root** needs a threshold of the current root's `root` keys **and** a threshold of its own, as TUF requires. A key in both sets signs once and counts for both.
+- **A new `targets`** needs a threshold of the `targets` keys of the root in effect after the apply: the new root's, if one is applied with it. A change of `targets` keys therefore needs a `targets` draft signed by the new keys, applied with the root.
+- `ordin repo sign` shows what the draft says before it asks: its version and expiry, each role's keys and threshold for a root, and for a `targets` draft its grants in full, which the signer gives with `--grants` and which must be exactly the file the draft lists. A signer signs what was shown, not only a digest.
+
+**Applying.** `ordin repo apply` takes a root draft, a `targets` draft, or one of each. It loads the repository through its chain as a client would, whatever has expired, then checks:
+- the root is the next version, signed by both thresholds, and keeps the format's rules for keys;
+- the `targets` is above the current version, signed by its threshold, lists one grants file that is in the repository and is what its name says, and delegates the index files as above;
+- the online keys given are the ones the root in effect trusts, and the `index` key the one `targets` delegates to.
+
+It then signs the current index file again under `index`, and new `snapshot` and `timestamp` versions, and writes, in this order: the new root, the new `targets`, `index.json`, `snapshot.json`, and `timestamp.json` last. Before it returns, it loads the result as a client would, with expiry enforced.
+
+**What an interruption leaves.** Until `timestamp.json` is replaced, a client sees the snapshot before. If the new root was written and it changes an online key, the metadata before doesn't verify under it, and clients can't refresh until the apply is finished. Running the same apply again finishes it: a root or `targets` file already in place with exactly the draft's bytes is kept, and if the repository doesn't load with that root, it is loaded as if that root weren't there yet. Metadata versions an interrupted apply left are skipped, as for a publish.
+
+**On one machine.** `ordin repo init` takes every offline key, each `--root-key` and `--targets-key` given once per key, with `--root-threshold` and `--targets-threshold`, and signs the first root and `targets` with all of them. `ordin repo grants` signs a new `targets` with the `targets` keys given, which must meet the threshold.
+
 ## Retention and garbage collection
 
 `ordin repo gc` removes what no kept snapshot reaches. It holds `.ordin-repo.lock` throughout, so it never runs during a publish or a change of grants, and it signs nothing, so it needs no keys.
@@ -279,5 +306,7 @@ Each refresh starts from the newest root the state holds, checks every new versi
 | Entries under one key | 65,536 |
 | Packages in a snapshot | 4,194,304 |
 | A key | 1 to 4,101 bytes: the longest atom a manifest allows, `file:` and a 4,096-byte path |
+| A draft | 1 MiB |
+| Keys of `root`, and of `targets` | 1 to 16 each |
 
 A reader refuses anything over a limit before reading on.

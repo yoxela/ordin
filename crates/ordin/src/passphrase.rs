@@ -3,7 +3,7 @@
 
 //! Passphrases for secret key files: from a file, or asked for on the
 //! terminal with echo off. Every passphrase is cleared from memory once
-//! dropped.
+//! dropped. And yes-or-no questions, asked on the terminal.
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -64,6 +64,44 @@ fn ask_on(tty: &Path, prompt: &str, confirm: bool) -> Result<Passphrase> {
         bail!("the passphrases differ");
     }
     Ok(first)
+}
+
+/// The longest answer read to a yes-or-no question, in bytes.
+const MAX_ANSWER: u64 = 64;
+
+/// Shows `what` on the terminal and asks `question`, which only a line of
+/// `y` or `yes` answers yes. Only when standard input is a terminal: a script
+/// must say yes itself, with `--yes`.
+pub fn confirm(what: &str, question: &str) -> Result<bool> {
+    if !termios::isatty(std::io::stdin()) {
+        bail!("no terminal to ask on; give --yes to go ahead without asking");
+    }
+    confirm_on(Path::new("/dev/tty"), what, question)
+}
+
+/// Asks on the terminal at `tty`.
+fn confirm_on(tty: &Path, what: &str, question: &str) -> Result<bool> {
+    let shown = || tty.display().to_string();
+    let mut terminal = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tty)
+        .with_context(shown)?;
+    let mut line = Vec::new();
+    (|| -> std::io::Result<()> {
+        terminal.write_all(what.as_bytes())?;
+        terminal.write_all(question.as_bytes())?;
+        terminal.flush()?;
+        BufReader::new((&terminal).take(MAX_ANSWER)).read_until(b'\n', &mut line)?;
+        Ok(())
+    })()
+    .with_context(shown)?;
+    // Only a whole line is an answer: one cut short isn't a yes.
+    if line.pop() != Some(b'\n') {
+        return Ok(false);
+    }
+    let answer = String::from_utf8_lossy(&line).trim().to_ascii_lowercase();
+    Ok(answer == "y" || answer == "yes")
 }
 
 /// Reads one line from the terminal at `tty` with echo off, putting the
@@ -202,6 +240,69 @@ mod tests {
         let file = dir.path().join("plain");
         std::fs::write(&file, b"x\n").unwrap();
         assert!(ask_on(&file, "", false).is_err());
+    }
+
+    /// Asks a question on a terminal of our own, with `typed` typed.
+    fn answered(typed: &[u8]) -> Result<bool> {
+        let (mut control, path) = terminal();
+        let keep = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        control.write_all(typed).unwrap();
+        control.write_all(b"never read\n").unwrap();
+        let asked = confirm_on(&path, "a draft\n", "Sign it? [y/N] ");
+        drop(keep);
+        asked
+    }
+
+    #[test]
+    fn only_yes_says_yes() {
+        for yes in [&b"y\n"[..], b"Y\n", b"yes\n", b" YES \r\n"] {
+            assert!(answered(yes).unwrap(), "{yes:?}");
+        }
+        for no in [
+            &b"\n"[..],
+            b"n\n",
+            b"no\n",
+            b"yes please\n",
+            b"yy\n",
+            b"ye\n",
+        ] {
+            assert!(!answered(no).unwrap(), "{no:?}");
+        }
+        // A long answer is read only so far, and isn't yes.
+        let mut long = b"yes".to_vec();
+        long.extend([b' '; 70]);
+        long.push(b'\n');
+        assert!(!answered(&long).unwrap());
+        let mut longest = b"yes".to_vec();
+        longest.extend([b' '; 60]);
+        longest.push(b'\n');
+        assert_eq!(longest.len(), 64);
+        assert!(answered(&longest).unwrap());
+        let e = confirm_on(Path::new("/nonexistent/tty"), "", "").unwrap_err();
+        assert!(e.to_string().starts_with("/nonexistent/tty"), "{e}");
+    }
+
+    #[test]
+    fn what_is_asked_is_shown_first() {
+        let (mut control, path) = terminal();
+        let keep = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        control.write_all(b"n\n").unwrap();
+        assert!(!confirm_on(&path, "the draft\n", "Sign? ").unwrap());
+        drop(keep);
+        let mut shown = vec![0; 256];
+        let n = std::io::Read::read(&mut control, &mut shown).unwrap();
+        let shown = String::from_utf8_lossy(&shown[..n]);
+        assert!(shown.contains("the draft"), "{shown}");
+        assert!(shown.contains("Sign? "), "{shown}");
+        assert!(shown.find("the draft") < shown.find("Sign? "), "{shown}");
     }
 
     #[test]
