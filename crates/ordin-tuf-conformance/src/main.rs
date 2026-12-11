@@ -206,7 +206,7 @@ mod tests {
 
     use jiff::Timestamp;
     use ordin_sign::SecretKey;
-    use ordin_tuf::{GrantsTarget, IndexTarget, InitKeys, Lifetimes, RoleKey, init};
+    use ordin_tuf::{GrantsTarget, IndexTarget, InitKeys, Lifetimes, OfflineKeys, RoleKey, init};
 
     use super::*;
 
@@ -306,8 +306,8 @@ mod tests {
     fn repository(at: &Path) {
         let key = || RoleKey::new(SecretKey::generate().unwrap());
         let keys = InitKeys {
-            root: key(),
-            targets: key(),
+            root: OfflineKeys::one(key()),
+            targets: OfflineKeys::one(key()),
             index: key(),
             snapshot: key(),
             timestamp: key(),

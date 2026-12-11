@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use aws_lc_rs::rand::SecureRandom;
-use ordin_sign::SecretKey;
+use ordin_sign::{PublicKey, SecretKey};
 use tough::async_trait;
 use tough::key_source::KeySource;
 use tough::schema::decoded::Decoded;
@@ -33,14 +33,33 @@ impl RoleKey {
     /// The public key, as TUF records it.
     #[must_use]
     pub fn tuf_key(&self) -> Key {
-        Key::Ed25519 {
-            keyval: Ed25519Key {
-                public: Decoded::from(self.0.public_key().to_bytes().to_vec()),
-                _extra: HashMap::new(),
-            },
-            scheme: Ed25519Scheme::Ed25519,
+        tuf_public(&self.0.public_key())
+    }
+
+    /// The public key.
+    #[must_use]
+    pub fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+
+    /// Signs `signed`, the canonical form of TUF metadata.
+    pub(crate) fn sign_metadata(&self, signed: &[u8]) -> Result<[u8; 64], crate::Error> {
+        self.0
+            .sign_tuf(signed)
+            .map_err(|e| crate::Error::Keys(e.to_string()))
+    }
+}
+
+/// `key`, as TUF records it.
+#[must_use]
+pub fn tuf_public(key: &PublicKey) -> Key {
+    Key::Ed25519 {
+        keyval: Ed25519Key {
+            public: Decoded::from(key.to_bytes().to_vec()),
             _extra: HashMap::new(),
-        }
+        },
+        scheme: Ed25519Scheme::Ed25519,
+        _extra: HashMap::new(),
     }
 }
 

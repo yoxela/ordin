@@ -265,6 +265,50 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(&e, args.json),
         },
+        Command::Repo(RepoCommand::Root(args)) => match repo::draft_root(&args) {
+            Ok(drafted) => {
+                if args.json {
+                    output::print(&output::repo::drafted_json(&drafted), &[]);
+                } else {
+                    output::print(&output::repo::drafted_text(&drafted), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Repo(RepoCommand::Targets(args)) => match repo::draft_targets(&args) {
+            Ok(drafted) => {
+                if args.json {
+                    output::print(&output::repo::drafted_json(&drafted), &[]);
+                } else {
+                    output::print(&output::repo::drafted_text(&drafted), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Repo(RepoCommand::Sign(args)) => match repo::sign(&args) {
+            Ok(signed) => {
+                if args.json {
+                    output::print(&output::repo::signed_json(&signed), &[]);
+                } else {
+                    output::print(&output::repo::signed_text(&signed), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Repo(RepoCommand::Apply(args)) => match repo::apply(&args) {
+            Ok(applied) => {
+                if args.json {
+                    output::print(&output::repo::applied_json(&applied), &[]);
+                } else {
+                    output::print(&output::repo::applied_text(&applied), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
         Command::Repo(RepoCommand::Gc(args)) => match repo::gc(&args) {
             Ok(cleaned) => {
                 if args.json {

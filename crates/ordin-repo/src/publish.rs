@@ -33,7 +33,7 @@ use crate::output::{Created, Output};
 /// The first root, from which a repository's chain is followed.
 const ROOT: &str = "1.root.json";
 /// The one metadata file that is replaced.
-const TIMESTAMP: &str = "timestamp.json";
+pub(crate) const TIMESTAMP: &str = "timestamp.json";
 /// The largest root metadata read.
 const MAX_ROOT: u64 = 1 << 20;
 /// How many versions a publish skips at most, past files that interrupted
@@ -131,7 +131,7 @@ pub(crate) fn run<F: Future>(f: F) -> Result<F::Output, Error> {
 }
 
 /// A new, empty directory for `tough` to write into, removed when dropped.
-fn work_dir() -> Result<tempfile::TempDir, Error> {
+pub(crate) fn work_dir() -> Result<tempfile::TempDir, Error> {
     tempfile::tempdir().map_err(|e| Error::Repo(format!("no temporary directory: {e}")))
 }
 
@@ -140,7 +140,7 @@ pub(crate) fn format_error(path: impl std::fmt::Display) -> impl FnOnce(FormatEr
 }
 
 /// Writes the new file `path`, which must not exist yet.
-fn create_new(out: &mut dyn Output, path: &RepoPath, bytes: &[u8]) -> Result<(), Error> {
+pub(crate) fn create_new(out: &mut dyn Output, path: &RepoPath, bytes: &[u8]) -> Result<(), Error> {
     match out.create(path, bytes)? {
         Created::Written => Ok(()),
         Created::Existed => Err(Error::Repo(format!(
@@ -189,7 +189,7 @@ fn put_chunk(out: &mut dyn Output, chunk: &ChunkRef, frame: &[u8]) -> Result<Cre
 /// Writes `bytes` as the new file `path`, whose name records their
 /// digest, or checks that the file already there holds exactly them: an
 /// interrupted run may have written it.
-fn put_named(out: &mut dyn Output, path: &RepoPath, bytes: &[u8]) -> Result<(), Error> {
+pub(crate) fn put_named(out: &mut dyn Output, path: &RepoPath, bytes: &[u8]) -> Result<(), Error> {
     if out.create(path, bytes)? == Created::Existed
         && out.read(path, bytes.len() as u64)?.as_deref() != Some(bytes)
     {
@@ -548,7 +548,7 @@ fn copy_package(
 }
 
 /// The first version above `current` that no file of `role` has yet.
-fn free_version(out: &mut dyn Output, role: &str, current: u64) -> Result<u64, Error> {
+pub(crate) fn free_version(out: &mut dyn Output, role: &str, current: u64) -> Result<u64, Error> {
     for v in current.saturating_add(1)..=current.saturating_add(MAX_SKIPPED) {
         if !out.exists(&RepoPath::metadata(&format!("{v}.{role}.json"))?)? {
             return Ok(v);

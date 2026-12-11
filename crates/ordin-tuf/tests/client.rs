@@ -19,8 +19,8 @@ mod client {
     use ordin_sign::SecretKey;
     use ordin_tuf::{
         Error, Fetch, Fetched, Freshness, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location,
-        MAX_CLOCK_SKEW, MAX_FETCH, MAX_ROOT, OnlineKeys, RoleKey, RootPin, Source, Verified,
-        Versions, init, publish, refresh, trust_root, trusted_pin,
+        MAX_CLOCK_SKEW, MAX_FETCH, MAX_ROOT, OfflineKeys, OnlineKeys, RoleKey, RootPin, Source,
+        Verified, Versions, init, publish, refresh, trust_root, trusted_pin,
     };
     use tough::schema::{Hashes, Metafile, Role, Root, Signature, Signed, Snapshot};
     use url::Url;
@@ -56,8 +56,8 @@ mod client {
                 _dir: dir,
                 path,
                 keys: InitKeys {
-                    root: key(),
-                    targets: key(),
+                    root: OfflineKeys::one(key()),
+                    targets: OfflineKeys::one(key()),
                     index: key(),
                     snapshot: key(),
                     timestamp: key(),
@@ -331,7 +331,7 @@ mod client {
             serde_json::from_slice(&repo.file("1.targets.json")).unwrap();
         let target = targets.signed.targets.values_mut().next().unwrap();
         target.length += 1;
-        let bytes = sign(&targets.signed, &[&repo.keys.targets]);
+        let bytes = sign(&targets.signed, &[&repo.keys.targets.keys[0]]);
         repo.write("1.targets.json", &bytes);
         repo.resign_snapshot(|s| {
             metafile(s.meta.get_mut("targets.json").unwrap(), &bytes);
@@ -370,7 +370,7 @@ mod client {
     fn a_later_root_may_be_pinned() {
         let repo = Repo::new();
         let new_root = key();
-        repo.rotate(2, &[&repo.keys.root, &new_root], |r| {
+        repo.rotate(2, &[&repo.keys.root.keys[0], &new_root], |r| {
             trust(r, tough::schema::RoleType::Root, &new_root);
         });
         let pin = RootPin::of(&repo.file("2.root.json"));
@@ -408,7 +408,7 @@ mod client {
         let repo = Repo::new();
         repo.refresh(Freshness::Enforce).unwrap();
         let new_root = key();
-        repo.rotate(2, &[&repo.keys.root, &new_root], |r| {
+        repo.rotate(2, &[&repo.keys.root.keys[0], &new_root], |r| {
             trust(r, tough::schema::RoleType::Root, &new_root);
         });
         let newer = key();
@@ -436,7 +436,7 @@ mod client {
         assert!(matches!(e, Error::Tuf(_)), "{e}");
         assert_eq!(stored_version(&repo.state(), "root.json"), 1);
         // Nor one the new root doesn't sign itself.
-        repo.rotate(2, &[&repo.keys.root], |r| {
+        repo.rotate(2, &[&repo.keys.root.keys[0]], |r| {
             trust(r, tough::schema::RoleType::Root, &new_root);
         });
         assert!(repo.refresh(Freshness::Enforce).is_err());
@@ -450,7 +450,7 @@ mod client {
         // Root 2 trusts a new timestamp key, but the timestamp is still
         // signed with the old one.
         let new_timestamp = key();
-        repo.rotate(2, &[&repo.keys.root], |r| {
+        repo.rotate(2, &[&repo.keys.root.keys[0]], |r| {
             trust(r, tough::schema::RoleType::Timestamp, &new_timestamp);
         });
         let e = repo.refresh(Freshness::Enforce).unwrap_err();

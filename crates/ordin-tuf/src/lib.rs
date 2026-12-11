@@ -13,6 +13,14 @@
 //! `index`, so a publish signs only `index`, `snapshot` and `timestamp`,
 //! and only a change of grants needs the `targets` key.
 //!
+//! The offline roles sign through drafts ([`Draft`], ORD-311): the next
+//! `root` or `targets` version is drafted without any offline key, signed
+//! by each key holder on a machine of their own until it meets its
+//! threshold, and applied with the online keys. `root` and `targets` may
+//! each hold several keys and a threshold; a new root is signed by a
+//! threshold of the current root's keys and of its own, so keys are
+//! rotated, and every role renewed, by publishing a new root version.
+//!
 //! The client side ([`refresh`], ORD-310) trusts a repository from a root
 //! the host pinned, keeps the newest metadata that verified in a
 //! directory of its own, and refuses expired metadata unless told
@@ -25,6 +33,7 @@
 //! name and bytes, to write in the order the format requires.
 
 mod client;
+mod draft;
 mod key;
 mod meta;
 
@@ -32,8 +41,12 @@ pub use client::{
     Fetch, Fetched, Freshness, Listed, MAX_CLOCK_SKEW, MAX_FETCH, MAX_ROOT, MAX_ROOTS, RootPin,
     Source, Stale, Verified, Versions, refresh, trust_root, trusted_pin,
 };
-pub use key::RoleKey;
+pub use draft::{
+    Applied, Contents, Draft, Drafts, MAX_DRAFT, MAX_ROLE_KEYS, RootChange, RootKeys, Signers,
+    TargetsLayout, apply, draft_root, draft_targets, inspect_applying,
+};
+pub use key::{RoleKey, tuf_public};
 pub use meta::{
     Current, Error, GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location,
-    OnlineKeys, Signed, grants, init, load, load_for_grants, publish,
+    OfflineKeys, OnlineKeys, Signed, grants, init, inspect, load, load_for_grants, publish,
 };
