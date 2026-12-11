@@ -307,6 +307,15 @@ pub fn verify_text(v: &Verified) -> String {
         ),
         format!("timestamp expires {}", c.timestamp_expires),
     ];
+    if let Some(d) = &c.contents {
+        lines.push(format!(
+            "contents: {} of {} bytes, from {}, under {}",
+            count(n(d.files), "file"),
+            d.bytes,
+            count(n(d.chunks), "chunk"),
+            count(n(d.trees), "tree")
+        ));
+    }
     if let Some(state) = &v.state {
         lines.push(show::safe(&format!(
             "trusted state kept in {}",
@@ -326,7 +335,16 @@ pub fn verify_json(v: &Verified) -> String {
         .iter()
         .map(|s| object([("expired", text(s.expired)), ("role", text(&s.role))]))
         .collect();
+    let contents = c.contents.map_or(Value::Null, |d| {
+        object([
+            ("bytes", int(d.bytes)),
+            ("chunks", int(d.chunks)),
+            ("files", int(d.files)),
+            ("trees", int(d.trees)),
+        ])
+    });
     json::canonical(&object([
+        ("contents", contents),
         ("namespaces", int(c.namespaces as u64)),
         ("packages", int(c.packages)),
         ("repository", text(v.dir.display())),
@@ -546,7 +564,7 @@ mod tests {
     use std::path::PathBuf;
 
     use jiff::Timestamp;
-    use ordin_repo::{Checked, RootPin, Stale, Versions};
+    use ordin_repo::{Checked, ContentCount, RootPin, Stale, Versions};
 
     use super::*;
 
@@ -567,6 +585,7 @@ mod tests {
                 stale,
                 packages: 1,
                 namespaces: 2,
+                contents: None,
             },
         }
     }
@@ -587,11 +606,42 @@ mod tests {
             panic!("not an object")
         };
         assert_eq!(m["state"], Value::Null);
+        assert_eq!(m["contents"], Value::Null);
         assert_eq!(m["stale"], Value::Array(Vec::new()));
         assert_eq!(m["packages"], Value::Int(1));
         assert_eq!(m["namespaces"], Value::Int(2));
         assert_eq!(m["root"], text(RootPin::of(b"root")));
         assert_eq!(m["timestamp_expires"], text("2026-12-16T12:00:00Z"));
+    }
+
+    #[test]
+    fn a_deep_check_says_what_it_read() {
+        let mut v = verified(Vec::new(), None);
+        v.checked.contents = Some(ContentCount {
+            trees: 1,
+            files: 3,
+            bytes: 12_345,
+            chunks: 4,
+        });
+        assert!(
+            verify_text(&v)
+                .contains("\ncontents: 3 files of 12345 bytes, from 4 chunks, under 1 tree\n"),
+            "{}",
+            verify_text(&v)
+        );
+        let json: Value = json::parse(&verify_json(&v)).unwrap();
+        let Value::Object(m) = json else {
+            panic!("not an object")
+        };
+        assert_eq!(
+            m["contents"],
+            object([
+                ("bytes", int(12_345)),
+                ("chunks", int(4)),
+                ("files", int(3)),
+                ("trees", int(1)),
+            ])
+        );
     }
 
     #[test]
@@ -618,7 +668,7 @@ mod tests {
         assert_eq!(
             verify_json(&v),
             format!(
-                r#"{{"namespaces":2,"packages":1,"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
+                r#"{{"contents":null,"namespaces":2,"packages":1,"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
                 RootPin::of(b"root")
             )
         );

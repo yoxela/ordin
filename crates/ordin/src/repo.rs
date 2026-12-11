@@ -18,9 +18,9 @@ use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
-    Applied, Checked, Collected, Contents, Draft, Freshness, GrantKeys, GrantsSet, GrantsTarget,
-    InitKeys, Initialized, Lifetimes, LocalDir, MAX_DRAFT, OfflineKeys, OnlineKeys, Published,
-    Retention, RoleKey, RootChange, RootPin,
+    Applied, Checked, Collected, Contents, Depth, Draft, Freshness, GrantKeys, GrantsSet,
+    GrantsTarget, InitKeys, Initialized, Lifetimes, LocalDir, MAX_DRAFT, OfflineKeys, OnlineKeys,
+    Published, Retention, RoleKey, RootChange, RootPin,
 };
 use ordin_sign::PublicKey;
 
@@ -311,7 +311,12 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
             temporary.path().join("state")
         }
     };
-    let checked = ordin_repo::verify(&args.dir, &state, &args.root, freshness, &sigstore)?;
+    let depth = if args.deep {
+        Depth::Contents
+    } else {
+        Depth::Packages
+    };
+    let checked = ordin_repo::verify(&args.dir, &state, &args.root, freshness, &sigstore, depth)?;
     Ok(Verified {
         dir: args.dir.clone(),
         root: args.root,

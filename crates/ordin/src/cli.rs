@@ -328,6 +328,12 @@ pub struct RepoVerifyArgs {
     /// version is still checked; only a person should ever allow this.
     #[arg(long)]
     pub allow_stale: bool,
+    /// Also read everything a host would fetch to install each package:
+    /// its chunk index, license texts and trees, and each of its files,
+    /// put together from its chunks and checked against its tree. This
+    /// reads every chunk, so it takes a while on a large repository.
+    #[arg(long)]
+    pub deep: bool,
     /// Check sigstore signatures against this trusted root
     /// (trusted_root.json) instead of Sigstore's public-good instance.
     #[arg(long, value_name = "FILE")]

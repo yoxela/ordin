@@ -626,14 +626,9 @@ pub(crate) async fn load_repo_hiding(
         .map_err(|e| tuf(&e))
 }
 
-/// The one index file the `index` role lists, with its bytes.
-async fn index_of(repo: &Repository) -> Result<(u64, IndexTarget, Vec<u8>), Error> {
-    let role = repo
-        .targets()
-        .signed
-        .delegated_targets(INDEX_ROLE)
-        .map_err(|e| tuf(&e))?;
-    let listed: Vec<(&TargetName, &Target)> = role.signed.targets.iter().collect();
+/// The one index file the `index` role's metadata `role` lists.
+pub(crate) fn listed_index(role: &tough::schema::Targets) -> Result<IndexTarget, Error> {
+    let listed: Vec<(&TargetName, &Target)> = role.targets.iter().collect();
     let [(name, target)] = listed.as_slice() else {
         return Err(Error::Index(format!(
             "it lists {} index files, not one",
@@ -674,8 +669,20 @@ async fn index_of(repo: &Repository) -> Result<(u64, IndexTarget, Vec<u8>), Erro
             index.length
         )));
     }
+    Ok(index)
+}
+
+/// The one index file the `index` role lists, with its bytes.
+async fn index_of(repo: &Repository) -> Result<(u64, IndexTarget, Vec<u8>), Error> {
+    let role = repo
+        .targets()
+        .signed
+        .delegated_targets(INDEX_ROLE)
+        .map_err(|e| tuf(&e))?;
+    let index = listed_index(&role.signed)?;
+    let name = TargetName::new(index.name()).map_err(|e| tuf(&e))?;
     let bytes = repo
-        .read_target(name)
+        .read_target(&name)
         .await
         .map_err(|e| tuf(&e))?
         .ok_or_else(|| Error::Index(format!("{} isn't listed", name.raw())))?

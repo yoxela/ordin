@@ -268,7 +268,7 @@ Kept snapshots are found from the current one back, through each index file's `p
 
 ## Clients
 
-A host reads a repository as TUF's client workflow says (ORD-310), and checks every package it takes against the grants of the snapshot it resolved from. `ordin repo verify` does both for every package of a local repository's current snapshot.
+A host reads a repository as TUF's client workflow says (ORD-310), and checks every package it takes against the grants of the snapshot it resolved from. `ordin repo verify` does both for every package of a local repository's current snapshot, and with `--deep` also reads everything a host would fetch to install them (ORD-312).
 
 **No trust on first use.** A host trusts a repository from a root it pinned before fetching anything: `sha256:` and the 64 lowercase hex digits of the SHA-256 digest of one root version's exact bytes, any `metadata/N.root.json`. The first refresh fetches `1.root.json`, `2.root.json` and on until one has the pinned digest (at most 1,024), or takes the root file it is given, as an image that ships its repository's root does. Every later root must follow from it, each signed by a threshold of the keys of the one before and of its own. A pin that matches no root trusts nothing.
 
@@ -279,10 +279,19 @@ A host reads a repository as TUF's client workflow says (ORD-310), and checks ev
 | `pin` | The root pin the state was made for, and a newline. Written last when the state is made, so a state without it is incomplete. A refresh with another pin is refused; to trust another root, the directory is removed. |
 | `root.json` | The newest root that verified. |
 | `timestamp.json`, `snapshot.json`, `targets.json` | The newest of each that verified. |
-| `<version>.index.json` | The newest `index` metadata that verified. |
+| `<version>.index.json` | The `index` metadata the trusted snapshot lists, which is the newest that verified. Older versions are removed. |
 | `latest-known-time` | The latest time the state was used at, as an RFC 3339 time in a JSON string. A clock more than 5 minutes earlier than it is refused, so a clock set back can't make expired metadata look current; the 5 minutes allow for a clock that NTP steps back. It never goes back itself: a refresh keeps the later of it and the clock. |
 
 Each refresh starts from the newest root the state holds, checks every new version against the state's (a version may never go down), and keeps what verified even when a later step fails, as TUF requires. Each file is replaced atomically. A file that doesn't parse is refused, never skipped: a host that silently lost its last timestamp would accept a rollback. When the timestamp or snapshot keys change, the state's timestamp and snapshot are removed, as TUF requires, so a repository can recover from a fast-forward attack.
+
+**Snapshots never go back.** TUF stops a mirror rolling a host back, but not whoever holds the online keys: they can sign new versions of the `index`, snapshot and timestamp metadata that list an older snapshot's index file. Snapshot names are publish times, each later than the one before (see Snapshots), so a refresh also refuses metadata whose `index` role lists:
+- a name that isn't a snapshot name, written exactly as Snapshots says
+- a snapshot named earlier than the one in the `index` metadata the state holds
+- the snapshot the state holds, but another index file for it
+- a snapshot named more than 5 minutes later than the host's clock. Otherwise a forged name from the future would hold off every later snapshot until the state is removed. With this rule, the next snapshot published after the keys are rotated passes it.
+- no index file at all, from a repository whose `index` role the state holds
+
+When one of these refuses metadata, nothing fetched in that refresh is kept, not even the latest known time. A host without a trusted state can't tell an older snapshot from the current one, so it takes whichever the metadata lists.
 
 **Freshness.** Expired metadata of any role is refused, so nobody can freeze a host on an old snapshot. A person may allow it explicitly (`--allow-stale`): every signature and version is still checked, and each role that had expired is reported.
 
@@ -291,6 +300,18 @@ Each refresh starts from the newest root the state holds, checks every new versi
 - its manifest, from `objects/`, is its entry's `manifest` and `manifest-size`, and has exactly its entry's `fields`
 - each signature and bundle its entry lists, from `objects/`, is the size and digest listed, verifies for this package, and is by the key, or the identity and issuer, listed
 - it has at least one, and one of its signers is granted every key it is listed under (see Grants); bundles verify against the host's sigstore trusted root
+
+**What a host installs.** A host fetches a package's chunk index, license texts and trees from `objects/`, and its files' chunks from `chunks/`. Each is checked on the way in:
+- the chunk index is the size and digest its entry gives
+- each license text is the object its name says, at most 1 MiB
+- each tree is the object its name says, and parses
+- each chunk is a frame as Chunks says, and decompresses to the length the chunk index gives, with the digest that names it
+- each file, put together from the chunks its chunk index lists, has the size, BLAKE3 digest and fs-verity digest its tree records
+- cut again with the chunk index's chunking, the file gives exactly the chunks listed
+
+A package's manifest doesn't record its chunk index (see `ordin-archive`'s `FORMAT.md`). In a repository the index entry names it, so it is signed only with the online keys. Even so, a changed chunk index can't make a host install other content: each file is checked against its tree, which the manifest records.
+
+`ordin repo verify --deep` reads all of this for every package of the current snapshot. A file already put together with the same chunk index isn't put together again. Without `--deep`, it reads only what a host reads to resolve against the snapshot.
 
 **Conformance.** `ordin-tuf-conformance` is the client CI runs the TUF conformance suite against. Its known deviations, each `tough`'s and each failing closed, are listed with their reasons in that crate's `expected-failures`.
 

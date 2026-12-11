@@ -3,7 +3,8 @@
 
 //! Checking a repository as a host would (ORD-310): its TUF chain from a
 //! pinned root, then every package of its current snapshot against the
-//! snapshot's grants.
+//! snapshot's grants, and, in a deep check (ORD-312), everything a host
+//! would fetch to install them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -17,6 +18,7 @@ use ordin_sign::{Bundle, Signature, TrustedRoot};
 use ordin_tuf::{Freshness, RootPin, Source, Stale, Versions};
 
 use crate::Error;
+use crate::deep::{self, ContentCount, Seen};
 use crate::grants::Grants;
 use crate::index::{Entry, FIELDS, IndexFile, Shard};
 use crate::layout::{METADATA, RepoPath, SNAPSHOTS};
@@ -38,17 +40,32 @@ pub struct Checked {
     pub packages: u64,
     /// How many namespaces its grants have.
     pub namespaces: usize,
+    /// What a deep check read besides the packages, or `None` if it
+    /// wasn't one.
+    pub contents: Option<ContentCount>,
 }
 
-/// Reads the object `digest` of the repository `dir`, which must be
-/// exactly `size` bytes with that BLAKE3 digest.
-fn object(dir: &Path, digest: &Digest, size: u64) -> Result<Vec<u8>, Error> {
-    let at = RepoPath::object(digest);
+/// How much of a repository [`verify`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// What a host reads to resolve against the current snapshot: the
+    /// metadata, the index file, grants and shards, and each package's
+    /// manifest, signatures and bundles.
+    Packages,
+    /// All that, and everything a host would fetch to install each
+    /// package: its chunk index, license texts and trees, and each of its
+    /// files, put together from its chunks and checked against its tree.
+    Contents,
+}
+
+/// Reads the file `at` of the repository `dir`, which must be a regular
+/// file, as far as one byte past `max`.
+fn read_limited(dir: &Path, at: &RepoPath, max: u64) -> Result<Vec<u8>, Error> {
     let path = dir.join(at.dir()).join(at.name());
     let file = match File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(Error::corrupt(&at, "is missing"));
+            return Err(Error::corrupt(at, "is missing"));
         }
         Err(e) => {
             return Err(Error::Io {
@@ -62,12 +79,30 @@ fn object(dir: &Path, digest: &Digest, size: u64) -> Result<Vec<u8>, Error> {
         why: e.to_string(),
     };
     if !file.metadata().map_err(io)?.is_file() {
-        return Err(Error::corrupt(&at, "isn't a regular file"));
+        return Err(Error::corrupt(at, "isn't a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(size.saturating_add(1))
+    file.take(max.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(io)?;
+    Ok(bytes)
+}
+
+/// Reads the file `at` of the repository `dir`, which must be a regular
+/// file of at most `max` bytes.
+pub(crate) fn read_at_most(dir: &Path, at: &RepoPath, max: u64) -> Result<Vec<u8>, Error> {
+    let bytes = read_limited(dir, at, max)?;
+    if bytes.len() as u64 > max {
+        return Err(Error::corrupt(at, format!("is larger than {max} bytes")));
+    }
+    Ok(bytes)
+}
+
+/// Reads the object `digest` of the repository `dir`, which must be
+/// exactly `size` bytes with that BLAKE3 digest.
+pub(crate) fn object(dir: &Path, digest: &Digest, size: u64) -> Result<Vec<u8>, Error> {
+    let at = RepoPath::object(digest);
+    let bytes = read_limited(dir, &at, size)?;
     if bytes.len() as u64 != size || Digest::blake3(&bytes) != *digest {
         return Err(Error::corrupt(
             &at,
@@ -84,19 +119,25 @@ fn object(dir: &Path, digest: &Digest, size: u64) -> Result<Vec<u8>, Error> {
 /// fields must be its entry's; each signature and sigstore bundle, which
 /// must verify for it (bundles against `sigstore`); and the grants, under
 /// which one of its signers must be granted every key it is listed under.
+/// With [`Depth::Contents`], it then reads everything a host would fetch
+/// to install each package: its chunk index, license texts and trees, and
+/// each of its files, put together from its chunks, each chunk checked
+/// against its digest and each file against its tree.
 ///
 /// # Errors
 ///
 /// The trusted state or the chain doesn't verify; metadata has expired
 /// and `freshness` doesn't allow it; a file isn't what its name or the
 /// file that names it says; a package is listed under keys other than its
-/// own; or a package is refused by the grants.
+/// own; a package is refused by the grants; or, in a deep check, a file
+/// of a package can't be put together into what its tree records.
 pub fn verify(
     dir: &Path,
     state: &Path,
     pin: &RootPin,
     freshness: Freshness,
     sigstore: &TrustedRoot,
+    depth: Depth,
 ) -> Result<Checked, Error> {
     let dir = std::path::absolute(dir).map_err(|e| Error::Io {
         path: dir.display().to_string(),
@@ -150,8 +191,12 @@ pub fn verify(
             ),
         ));
     }
+    let mut seen = Seen::default();
     for (entry, listed) in packages.values() {
-        check_package(&dir, entry, listed, &grants, sigstore)?;
+        let manifest = check_package(&dir, entry, listed, &grants, sigstore)?;
+        if depth == Depth::Contents {
+            deep::check(&dir, entry, &manifest, &mut seen)?;
+        }
     }
     Ok(Checked {
         snapshot: index.snapshot,
@@ -160,17 +205,19 @@ pub fn verify(
         stale: verified.stale().to_vec(),
         packages: index.packages,
         namespaces: grants.namespaces().len(),
+        contents: (depth == Depth::Contents).then_some(seen.contents),
     })
 }
 
-/// Checks one package listed under `listed`, as [`verify`] says.
+/// Checks one package listed under `listed`, as [`verify`] says, and
+/// returns its manifest.
 fn check_package(
     dir: &Path,
     entry: &Entry,
     listed: &BTreeSet<String>,
     grants: &Grants,
     sigstore: &TrustedRoot,
-) -> Result<(), Error> {
+) -> Result<Vec<u8>, Error> {
     let package = format!("package {} ({})", entry.manifest, entry.identity());
     let refused = |why: String| Error::Refused {
         file: package.clone(),
@@ -236,5 +283,6 @@ fn check_package(
     let keys: Vec<String> = keys.into_iter().collect();
     grants
         .check_signers(&signatures, &bundles, &keys, sigstore)
-        .map_err(refused)
+        .map_err(refused)?;
+    Ok(manifest)
 }

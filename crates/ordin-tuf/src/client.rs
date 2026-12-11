@@ -45,7 +45,7 @@ use tough::{
 };
 use url::Url;
 
-use crate::meta::{Current, Error, current, hex, tuf};
+use crate::meta::{Current, Error, INDEX_ROLE, IndexTarget, current, hex, listed_index, tuf};
 
 /// How a root pin is written: `sha256:` and 64 lowercase hex digits.
 const PIN_PREFIX: &str = "sha256:";
@@ -64,6 +64,10 @@ const TIME_FILE: &str = "latest_known_time.json";
 /// can't make expired metadata look current. It isn't named `.json`: in
 /// the trusted state, every `.json` file is a role's metadata.
 const TIME_STATE: &str = "latest-known-time";
+
+/// How a snapshot is named: the UTC time it was published, to the
+/// second, in ISO 8601's basic format.
+const SNAPSHOT_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 
 /// How far the clock may be behind the latest time the state was used
 /// at: enough for a clock stepped back by NTP, or a virtual machine
@@ -489,6 +493,24 @@ impl State {
         })
     }
 
+    /// The index file the newest `index` metadata the state holds lists,
+    /// if it holds any.
+    fn index(&self) -> Result<Option<IndexTarget>, Error> {
+        let names = Self::files(&self.dir)?;
+        let Some(name) = newest_index(&names) else {
+            return Ok(None);
+        };
+        let path = self.dir.join(name);
+        let bytes = self
+            .read(name)?
+            .ok_or_else(|| state_error(&path, "disappeared while it was read"))?;
+        let role: tough::schema::Signed<tough::schema::Targets> = serde_json::from_slice(&bytes)
+            .map_err(|e| state_error(&path, format!("isn't the index role's metadata: {e}")))?;
+        listed_index(&role.signed)
+            .map(Some)
+            .map_err(|e| state_error(&path, e.to_string()))
+    }
+
     /// The pin the state was made for, if it is complete.
     fn pin(&self) -> Result<Option<RootPin>, Error> {
         let path = self.dir.join(PIN_FILE);
@@ -651,6 +673,124 @@ impl State {
     }
 }
 
+/// The version of the `index` metadata file `name`, if it is one:
+/// `<version>.index.json`, as consistent snapshots name it.
+fn index_version(name: &str) -> Option<u64> {
+    let version = name.strip_suffix(&format!(".{INDEX_ROLE}.json"))?;
+    if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    version.parse().ok()
+}
+
+/// The newest of the `index` metadata files among `names`, by version.
+fn newest_index(names: &[String]) -> Option<&str> {
+    names
+        .iter()
+        .filter_map(|n| index_version(n).map(|v| (v, n.as_str())))
+        .max()
+        .map(|(_, n)| n)
+}
+
+/// Removes every `index` metadata file in `tough`'s datastore `dir` but
+/// the one `repo`'s snapshot lists, or without one, the newest: `tough`
+/// adds a file for each version and removes none, and the state keeps
+/// only the one it trusts.
+fn keep_one_index(dir: &Path, repo: Option<&Repository>) -> Result<(), Error> {
+    let names = State::files(dir)?;
+    let listed = repo
+        .and_then(|r| r.snapshot().signed.meta.get(&format!("{INDEX_ROLE}.json")))
+        .map(|meta| format!("{}.{INDEX_ROLE}.json", meta.version));
+    let keep = listed.as_deref().or_else(|| newest_index(&names));
+    for name in &names {
+        if index_version(name).is_some() && Some(name.as_str()) != keep {
+            let path = dir.join(name);
+            fs::remove_file(&path).map_err(|e| crate::meta::io(&path, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The time the snapshot `name` was published at.
+fn snapshot_time(name: &str) -> Result<Timestamp, Error> {
+    let refused = || {
+        Error::Index(format!(
+            "{name:?} isn't a snapshot name: the UTC time it was published, as 20261206T164012Z"
+        ))
+    };
+    let time = jiff::civil::DateTime::strptime(SNAPSHOT_FORMAT, name)
+        .and_then(|t| t.to_zoned(jiff::tz::TimeZone::UTC))
+        .map_err(|_| refused())?
+        .timestamp();
+    // Only the one way of writing it: names are compared as times, and
+    // the index file of a snapshot has one name.
+    if time.strftime(SNAPSHOT_FORMAT).to_string() != name {
+        return Err(refused());
+    }
+    Ok(time)
+}
+
+/// Checks the snapshot `repo`'s `index` role lists at `now` against
+/// `trusted`, the one the state held. Snapshot names are the times they
+/// were published, each later than the one before, so a host never goes
+/// back to an earlier snapshot, nor to another index file under the name
+/// it trusts, even if whoever does it holds the online keys and has
+/// signed new metadata versions. A name later than `now` allows is
+/// refused too: a forged one could otherwise hold every later snapshot
+/// off.
+fn check_snapshot(
+    repo: &Repository,
+    trusted: Option<&IndexTarget>,
+    now: Timestamp,
+) -> Result<(), Error> {
+    let Ok(role) = repo.targets().signed.delegated_targets(INDEX_ROLE) else {
+        return match trusted {
+            Some(trusted) => Err(Error::Index(format!(
+                "the repository no longer delegates an {INDEX_ROLE} role, but this host trusts snapshot {}",
+                trusted.snapshot
+            ))),
+            None => Ok(()),
+        };
+    };
+    check_names(&listed_index(&role.signed)?, trusted, now)
+}
+
+/// Checks the snapshot of the index file `offered` at `now` against
+/// `trusted`, the one the state held, as [`check_snapshot`] says.
+fn check_names(
+    offered: &IndexTarget,
+    trusted: Option<&IndexTarget>,
+    now: Timestamp,
+) -> Result<(), Error> {
+    let time = snapshot_time(&offered.snapshot)?;
+    if now
+        .checked_add(MAX_CLOCK_SKEW)
+        .is_ok_and(|latest| time > latest)
+    {
+        return Err(Error::Index(format!(
+            "it lists snapshot {}, later than this host's clock, {now}; a snapshot is named by when it was published, so either the clock is behind or the name is forged",
+            offered.snapshot
+        )));
+    }
+    let Some(trusted) = trusted else {
+        return Ok(());
+    };
+    let before = snapshot_time(&trusted.snapshot)?;
+    if time < before {
+        return Err(Error::Index(format!(
+            "it lists snapshot {}, earlier than snapshot {}, which this host already trusts; a host never goes back to an earlier snapshot",
+            offered.snapshot, trusted.snapshot
+        )));
+    }
+    if time == before && offered != trusted {
+        return Err(Error::Index(format!(
+            "it lists an index file for snapshot {} other than the one this host already trusts",
+            offered.snapshot
+        )));
+    }
+    Ok(())
+}
+
 /// Finds the root `pin` names among the repository's root versions,
 /// `1.root.json` upwards.
 async fn find_root(source: &Source, pin: &RootPin) -> Result<Vec<u8>, Error> {
@@ -786,7 +926,13 @@ pub async fn refresh(
     if let Some(remote) = source.transport() {
         loader = loader.transport(remote);
     }
+    let trusted = state.index()?;
     let loaded = loader.load().await;
+    // A snapshot that goes back is refused, and nothing fetched is kept.
+    if let Ok(repo) = &loaded {
+        check_snapshot(repo, trusted.as_ref(), Timestamp::now())?;
+    }
+    keep_one_index(datastore.path(), loaded.as_ref().ok())?;
     // Whatever `tough` kept verified, even if a later step failed.
     state.take_from(datastore.path())?;
     let repo = loaded.map_err(|e| refused(&e))?;
@@ -908,6 +1054,76 @@ mod tests {
         );
         assert!(pin.matches(b"abc"));
         assert!(!pin.matches(b"abd"));
+    }
+
+    #[test]
+    fn index_metadata_is_named_by_its_version() {
+        assert_eq!(index_version("1.index.json"), Some(1));
+        assert_eq!(index_version("10.index.json"), Some(10));
+        for bad in [
+            "index.json",
+            ".index.json",
+            "+1.index.json",
+            "a.index.json",
+            "1a.index.json",
+            "-1.index.json",
+            "1.targets.json",
+            "99999999999999999999.index.json",
+        ] {
+            assert_eq!(index_version(bad), None, "{bad}");
+        }
+        let names: Vec<String> = ["9.index.json", "10.index.json", "root.json", "x.index.json"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(newest_index(&names), Some("10.index.json"));
+        assert_eq!(newest_index(&names[2..]), None);
+    }
+
+    #[test]
+    fn snapshot_names_go_forward_and_stop_at_the_clock() {
+        let target = |name: &str, bytes: &[u8]| IndexTarget::of(name, bytes);
+        let trusted = target("20261206T164012Z", b"one");
+        let time: Timestamp = "2026-12-06T16:40:12Z".parse().unwrap();
+        // A name may be as late as the clock and the skew allowed.
+        let edge = time.checked_sub(MAX_CLOCK_SKEW).unwrap();
+        assert_eq!(check_names(&trusted, None, edge), Ok(()));
+        let before = edge.checked_sub(SignedDuration::from_nanos(1)).unwrap();
+        assert!(matches!(
+            check_names(&trusted, None, before),
+            Err(Error::Index(why)) if why.contains("later than this host's clock")
+        ));
+        // Against what the state holds: the same is accepted, a later one
+        // too, and an earlier one or another file for the same name isn't.
+        let now = Timestamp::now();
+        assert_eq!(check_names(&trusted, Some(&trusted), now), Ok(()));
+        let later = target("20261206T164013Z", b"two");
+        assert_eq!(check_names(&later, Some(&trusted), now), Ok(()));
+        assert!(matches!(
+            check_names(&trusted, Some(&later), now),
+            Err(Error::Index(why)) if why.contains("earlier than snapshot 20261206T164013Z")
+        ));
+        let other = target("20261206T164012Z", b"other");
+        assert!(matches!(
+            check_names(&other, Some(&trusted), now),
+            Err(Error::Index(why)) if why.contains("other than the one")
+        ));
+        // A trusted name that isn't one is refused too.
+        let odd = target("latest", b"one");
+        assert!(check_names(&trusted, Some(&odd), now).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_name_is_read_back_exactly() {
+        let time = snapshot_time("20261206T164012Z").unwrap();
+        assert_eq!(time, "2026-12-06T16:40:12Z".parse::<Timestamp>().unwrap());
+        // Each of these reads as a time, but isn't how that time is
+        // written.
+        for name in ["20261206T164060Z", "+0261206T164012Z", "20261206T16401Z"] {
+            assert!(
+                matches!(snapshot_time(name), Err(Error::Index(why)) if why.contains("isn't a snapshot name")),
+                "{name}"
+            );
+        }
     }
 
     #[test]

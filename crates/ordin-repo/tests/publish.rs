@@ -17,14 +17,14 @@ mod publish {
 
     use jiff::{SignedDuration, Timestamp};
     use ordin_archive::{Options as Write, Package, Source, write};
-    use ordin_core::{Account, Digest, Facet, Mode};
+    use ordin_core::{Account, Digest, Facet, Mode, json};
     use ordin_manifest::Manifest;
     use ordin_repo::grants::{Grants, Namespace};
     use ordin_repo::index::{IndexFile, Shard, decompress, shard_of};
     use ordin_repo::{
-        Collected, Created, Error, GrantKeys, GrantsSet, GrantsTarget, InitKeys, Lifetimes, Listed,
-        LocalDir, OnlineKeys, Output, Published, RepoPath, Retention, RoleKey, Swept, collect,
-        init, publish, set_grants, snapshot_name, snapshot_time,
+        Collected, Created, Depth, Error, GrantKeys, GrantsSet, GrantsTarget, InitKeys, Lifetimes,
+        Listed, LocalDir, OnlineKeys, Output, Published, RepoPath, Retention, RoleKey, Swept,
+        collect, init, publish, set_grants, snapshot_name, snapshot_time,
     };
     use ordin_sign::{Pin, PublicKey, SecretKey, TrustedRoot};
     use ordin_tree::chunk::ChunkParams;
@@ -181,19 +181,29 @@ mod publish {
         start: Timestamp,
     }
 
+    /// A new key for each role.
+    fn new_keys() -> InitKeys {
+        InitKeys {
+            root: OfflineKeys::one(role_key()),
+            targets: OfflineKeys::one(role_key()),
+            index: role_key(),
+            snapshot: role_key(),
+            timestamp: role_key(),
+        }
+    }
+
     impl Repo {
         fn new() -> Self {
-            Self::with_keys(InitKeys {
-                root: OfflineKeys::one(role_key()),
-                targets: OfflineKeys::one(role_key()),
-                index: role_key(),
-                snapshot: role_key(),
-                timestamp: role_key(),
-            })
+            Self::with_keys(new_keys())
         }
 
         /// A repository made with `keys`.
         fn with_keys(keys: InitKeys) -> Self {
+            Self::made(keys, Timestamp::now())
+        }
+
+        /// A repository made with `keys` at `start`.
+        fn made(keys: InitKeys, start: Timestamp) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("repo");
             let packages = dir.path().join("packages");
@@ -201,7 +211,6 @@ mod publish {
             fs::create_dir(&packages).unwrap();
             let signer = SecretKey::generate().unwrap();
             let grants = grants(vec![namespace("all", &["*"], &[signer.public_key()], &[])]);
-            let start = Timestamp::now();
             let mut out = LocalDir::create(&path).unwrap();
             let made = init(&mut out, &keys, &grants, start, &Lifetimes::default()).unwrap();
             assert_eq!(made.grants, GrantsTarget::of(&grants.to_bytes()));
@@ -1927,6 +1936,7 @@ mod publish {
                 &pin(repo),
                 Freshness::Enforce,
                 &repo.sigstore,
+                Depth::Packages,
             )
         }
 
@@ -1947,6 +1957,14 @@ mod publish {
         /// list `listing` and whose index file says it holds `packages`:
         /// what a thief of the online keys could publish.
         fn recraft(repo: &Repo, listing: &[(&str, &IndexEntry)], packages: u64) {
+            // Later than each snapshot before, and not in the future: a
+            // host refuses a snapshot named later than its clock.
+            let seconds = i64::try_from(repo.current().versions[0]).unwrap() + 10;
+            recraft_as(repo, listing, packages, &snapshot_name(repo.at(seconds)));
+        }
+
+        /// As [`recraft`], naming the snapshot `snapshot`.
+        fn recraft_as(repo: &Repo, listing: &[(&str, &IndexEntry)], packages: u64, snapshot: &str) {
             let mut out = LocalDir::open(&repo.path).unwrap();
             let mut shards: BTreeMap<u8, Shard> =
                 (0..=u8::MAX).map(|n| (n, Shard::new(n))).collect();
@@ -1969,19 +1987,26 @@ mod publish {
                     record
                 })
                 .collect();
-            let current = repo.current();
-            let hours = i64::try_from(current.versions[0]).unwrap() + 1;
-            let snapshot = snapshot_name(repo.at(hours * 3600));
             let bytes = IndexFile {
-                snapshot: snapshot.clone(),
+                snapshot: snapshot.to_owned(),
                 previous: None,
                 packages,
                 shards: records,
             }
             .to_bytes();
-            let target = IndexTarget::of(&snapshot, &bytes);
+            let target = IndexTarget::of(snapshot, &bytes);
             out.create(&RepoPath::snapshot(&target.file_name()).unwrap(), &bytes)
                 .unwrap();
+            drop(out);
+            relist(repo, &target);
+        }
+
+        /// Signs, with the online keys alone, metadata of the next
+        /// versions that lists the index file `target`: what a thief of
+        /// the online keys could sign.
+        fn relist(repo: &Repo, target: &IndexTarget) {
+            let mut out = LocalDir::open(&repo.path).unwrap();
+            let current = repo.current();
             let root = fs::read(repo.path.join("metadata/1.root.json")).unwrap();
             let (metadata, snapshots) = (repo.path.join("metadata"), repo.path.join("snapshots"));
             let work = tempfile::tempdir().unwrap();
@@ -1997,7 +2022,7 @@ mod publish {
                         root: &root,
                     },
                     &repo.online(),
-                    &target,
+                    target,
                     [current.versions[0] + 1, current.versions[1] + 1],
                     Timestamp::now(),
                     &Lifetimes::default(),
@@ -2057,6 +2082,7 @@ mod publish {
                 &pin(&repo),
                 Freshness::AllowStale,
                 &repo.sigstore,
+                Depth::Packages,
             )
             .unwrap_err();
             assert!(matches!(e, Error::Io { .. }), "{e}");
@@ -2394,9 +2420,574 @@ mod publish {
                 &RootPin::of(b"not the root"),
                 Freshness::Enforce,
                 &repo.sigstore,
+                Depth::Packages,
             )
             .unwrap_err();
             assert!(matches!(e, Error::Tuf(ordin_tuf::Error::Pin(_))), "{e}");
+        }
+
+        /// Checks `repo` from a new trusted state, reading everything a
+        /// host would fetch to install its packages.
+        fn deep(repo: &Repo) -> Result<Checked, Error> {
+            let state = tempfile::tempdir().unwrap();
+            ordin_repo::verify(
+                &repo.path,
+                &state.path().join("state"),
+                &pin(repo),
+                Freshness::Enforce,
+                &repo.sigstore,
+                Depth::Contents,
+            )
+        }
+
+        /// Attacks a host must refuse (ORD-312): a mirror that serves old,
+        /// mismatched or changed files, and a thief of the online keys, who
+        /// can sign new metadata but not the offline roles' or a package's.
+        mod attacks {
+            use super::*;
+            use ordin_repo::ContentCount;
+            use ordin_tree::chunk::{ChunkIndex, ChunkRef, IndexFile as ChunkFile};
+
+            /// A host, which keeps its trusted state from one check to the
+            /// next.
+            struct Host(tempfile::TempDir);
+
+            impl Host {
+                fn new() -> Self {
+                    Self(tempfile::tempdir().unwrap())
+                }
+
+                fn check(&self, repo: &Repo) -> Result<Checked, Error> {
+                    ordin_repo::verify(
+                        &repo.path,
+                        &self.0.path().join("state"),
+                        &pin(repo),
+                        Freshness::Enforce,
+                        &repo.sigstore,
+                        Depth::Packages,
+                    )
+                }
+
+                /// Every metadata file of the trusted state, as JSON: `tough`
+                /// writes the root it loaded again on each refresh, with
+                /// its members in another order.
+                fn trusted(&self) -> BTreeMap<String, json::Value> {
+                    fs::read_dir(self.0.path().join("state"))
+                        .unwrap()
+                        .map(|e| e.unwrap())
+                        .filter(|e| e.file_name().to_str().unwrap().ends_with(".json"))
+                        .map(|e| {
+                            let text = fs::read_to_string(e.path()).unwrap();
+                            (
+                                e.file_name().into_string().unwrap(),
+                                json::parse(&text).unwrap(),
+                            )
+                        })
+                        .collect()
+                }
+            }
+
+            /// The repository's file `path`.
+            fn read(repo: &Repo, path: &str) -> Vec<u8> {
+                fs::read(repo.path.join(path)).unwrap()
+            }
+
+            /// Serves `bytes` as the repository's file `path`, as a mirror
+            /// could.
+            fn serve(repo: &Repo, path: &str, bytes: &[u8]) {
+                fs::write(repo.path.join(path), bytes).unwrap();
+            }
+
+            /// The error, which must be the refusal of a file: its path
+            /// and why.
+            fn corrupt(e: Error) -> (String, String) {
+                match e {
+                    Error::Corrupt { path, why } => (path, why),
+                    other => panic!("not a refused file: {other}"),
+                }
+            }
+
+            /// The chunks of `content` in the chunk index of `entry`.
+            fn chunks(repo: &Repo, entry: &IndexEntry, content: &Digest) -> Vec<ChunkRef> {
+                let (index, _) =
+                    ChunkIndex::from_canonical_bytes(&repo.object(&entry.chunk_index)).unwrap();
+                index.get(content).unwrap().chunks().to_vec()
+            }
+
+            /// `entry`, with the chunk index `index` instead of its own.
+            fn with_index(entry: &IndexEntry, index: &[u8], repo: &Repo) -> IndexEntry {
+                IndexEntry::new(
+                    (entry.manifest, entry.manifest_size),
+                    entry.fields.clone(),
+                    (put(repo, index), index.len() as u64),
+                    entry.signatures.clone(),
+                    entry.keyless.clone(),
+                )
+                .unwrap()
+            }
+
+            #[test]
+            fn a_mirror_cant_roll_a_host_back() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                repo.publish(&[one], 1).unwrap();
+                let host = Host::new();
+                let first = host.check(&repo).unwrap();
+                let old = read(&repo, "metadata/timestamp.json");
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                repo.publish(&[two], 2).unwrap();
+                let second = host.check(&repo).unwrap();
+                let new = read(&repo, "metadata/timestamp.json");
+                let trusted = host.trusted();
+                // The timestamp from before, and everything it lists, is
+                // still there and validly signed.
+                serve(&repo, "metadata/timestamp.json", &old);
+                let e = host.check(&repo).unwrap_err();
+                assert!(matches!(e, Error::Tuf(ordin_tuf::Error::Tuf(_))), "{e}");
+                assert_eq!(host.trusted(), trusted);
+                // Only what the host trusts tells: one with no state takes
+                // it.
+                assert_eq!(check(&repo).unwrap().snapshot, first.snapshot);
+                serve(&repo, "metadata/timestamp.json", &new);
+                assert_eq!(host.check(&repo).unwrap().snapshot, second.snapshot);
+            }
+
+            #[test]
+            fn a_thief_of_the_online_keys_cant_take_a_host_back_to_an_earlier_snapshot() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                repo.publish(&[one], 1).unwrap();
+                let first = repo.current().index;
+                let host = Host::new();
+                host.check(&repo).unwrap();
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                repo.publish(&[two], 2).unwrap();
+                let second = host.check(&repo).unwrap();
+                let trusted = host.trusted();
+                // The first snapshot's index file again, under metadata
+                // versions TUF accepts.
+                relist(&repo, &first);
+                let e = host.check(&repo).unwrap_err();
+                assert_eq!(
+                    e.to_string(),
+                    format!(
+                        "the index metadata: it lists snapshot {}, earlier than snapshot {}, which this host already trusts; a host never goes back to an earlier snapshot",
+                        first.snapshot, second.snapshot
+                    )
+                );
+                // Nothing it fetched is kept.
+                assert_eq!(host.trusted(), trusted);
+                assert_eq!(check(&repo).unwrap().snapshot, first.snapshot);
+            }
+
+            #[test]
+            fn a_thief_of_the_online_keys_cant_swap_a_snapshot_the_host_trusts() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                repo.publish(&[one, two], 1).unwrap();
+                let host = Host::new();
+                let trusted = host.check(&repo).unwrap();
+                // The same snapshot, without web 2.0.
+                let web = repo.shard("web").keys["web"][0].clone();
+                recraft_as(
+                    &repo,
+                    &[("web", &web), ("cap:http", &web)],
+                    1,
+                    &trusted.snapshot,
+                );
+                let e = host.check(&repo).unwrap_err();
+                assert_eq!(
+                    e.to_string(),
+                    format!(
+                        "the index metadata: it lists an index file for snapshot {} other than the one this host already trusts",
+                        trusted.snapshot
+                    )
+                );
+                // Nor can it hold later snapshots off with a name from the
+                // future.
+                let later = Timestamp::now()
+                    .checked_add(SignedDuration::from_hours(1))
+                    .unwrap();
+                recraft_as(
+                    &repo,
+                    &[("web", &web), ("cap:http", &web)],
+                    1,
+                    &snapshot_name(later),
+                );
+                let e = check(&repo).unwrap_err();
+                assert!(
+                    e.to_string().contains("later than this host's clock"),
+                    "{e}"
+                );
+            }
+
+            #[test]
+            fn a_mirror_cant_freeze_a_host_on_old_metadata() {
+                // Online metadata that lasts 2 seconds, which a mirror goes
+                // on serving unchanged.
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                let life = Lifetimes {
+                    index: SignedDuration::from_secs(2),
+                    snapshot: SignedDuration::from_secs(2),
+                    timestamp: SignedDuration::from_secs(2),
+                    ..Lifetimes::default()
+                };
+                let at = Timestamp::now().max(repo.at(1));
+                publish(
+                    &mut LocalDir::open(&repo.path).unwrap(),
+                    &[one],
+                    &repo.online(),
+                    &repo.sigstore,
+                    at,
+                    &life,
+                )
+                .unwrap();
+                let host = Host::new();
+                host.check(&repo).unwrap();
+                let expired = at.checked_add(SignedDuration::from_secs(3)).unwrap();
+                std::thread::sleep(expired.duration_since(Timestamp::now()).unsigned_abs());
+                let e = host.check(&repo).unwrap_err();
+                assert!(
+                    matches!(&e, Error::Tuf(ordin_tuf::Error::Stale { role }) if role == "timestamp"),
+                    "{e}"
+                );
+                // A person may allow it; every role that had expired is
+                // reported.
+                let state = tempfile::tempdir().unwrap();
+                let checked = ordin_repo::verify(
+                    &repo.path,
+                    &state.path().join("state"),
+                    &pin(&repo),
+                    Freshness::AllowStale,
+                    &repo.sigstore,
+                    Depth::Packages,
+                )
+                .unwrap();
+                let mut stale: Vec<&str> = checked.stale.iter().map(|s| s.role.as_str()).collect();
+                stale.sort_unstable();
+                assert_eq!(stale, ["index", "snapshot", "timestamp"]);
+            }
+
+            #[test]
+            fn a_mirror_cant_mix_files_of_different_versions() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                repo.publish(&[one], 1).unwrap();
+                let first = repo.current();
+                repo.set(
+                    &grants(vec![
+                        namespace("all", &["*"], &[repo.signer.public_key()], &[]),
+                        namespace("ci", &["*"], &[], &[keyless_pin()]),
+                    ]),
+                    2,
+                )
+                .unwrap();
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                repo.publish(&[two], 3).unwrap();
+                let current = repo.current();
+                let [index, snapshot, _] = current.versions;
+                let targets = current.targets_version;
+                assert!(targets > 1);
+                let host = Host::new();
+                host.check(&repo).unwrap();
+                for (served, from) in [
+                    (
+                        format!("metadata/{snapshot}.snapshot.json"),
+                        format!("metadata/{}.snapshot.json", snapshot - 1),
+                    ),
+                    (
+                        format!("metadata/{index}.index.json"),
+                        format!("metadata/{}.index.json", index - 1),
+                    ),
+                    (
+                        format!("metadata/{targets}.targets.json"),
+                        format!("metadata/{}.targets.json", targets - 1),
+                    ),
+                    (
+                        format!("snapshots/{}", current.index.file_name()),
+                        format!("snapshots/{}", first.index.file_name()),
+                    ),
+                    (
+                        format!("snapshots/{}", current.grants.file_name()),
+                        format!("snapshots/{}", first.grants.file_name()),
+                    ),
+                ] {
+                    let good = read(&repo, &served);
+                    serve(&repo, &served, &read(&repo, &from));
+                    let e = check(&repo).unwrap_err();
+                    assert!(matches!(e, Error::Tuf(_)), "{served}: {e}");
+                    assert!(host.check(&repo).is_err(), "{served}");
+                    serve(&repo, &served, &good);
+                    host.check(&repo).unwrap();
+                }
+            }
+
+            #[test]
+            fn a_shard_from_another_snapshot_is_refused() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                repo.publish(&[one], 1).unwrap();
+                let first = repo.index();
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                repo.publish(&[two], 2).unwrap();
+                let n = usize::from(shard_of("web"));
+                let shard = RepoPath::object(&repo.index().shards[n].digest).to_string();
+                assert_ne!(repo.index().shards[n], first.shards[n]);
+                serve(&repo, &shard, &repo.object(&first.shards[n].digest));
+                let (path, why) = corrupt(check(&repo).unwrap_err());
+                assert_eq!(path, shard);
+                assert!(why.starts_with("isn't the "), "{why}");
+            }
+
+            #[test]
+            fn a_deep_check_reads_every_file_a_host_would_install() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                let doc = repo.add(
+                    "doc.ordin",
+                    &licensed(
+                        "doc",
+                        "1.0",
+                        vec![file("/doc", &noise(3, 3000))],
+                        "",
+                        &BTreeMap::from([("MIT".to_owned(), b"The MIT text".to_vec())]),
+                        &[&repo.signer],
+                    ),
+                );
+                repo.publish(&[one, doc], 1).unwrap();
+                assert_eq!(check(&repo).unwrap().contents, None);
+                let chunks = repo
+                    .files()
+                    .keys()
+                    .filter(|p| p.starts_with("chunks/"))
+                    .count() as u64;
+                assert!(chunks > 3, "{chunks}");
+                assert_eq!(
+                    deep(&repo).unwrap().contents,
+                    Some(ContentCount {
+                        trees: 2,
+                        files: 3,
+                        bytes: 5000 + 3 + 3000,
+                        chunks,
+                    })
+                );
+                // A file is put together once for each chunk index that
+                // lists it: web 1.1's large file is web 1.0's, cut the same
+                // way, so the two have one chunk index.
+                let again = web(&repo, "1.1", 1, &[&repo.signer]);
+                repo.publish(&[again], 2).unwrap();
+                let entries = repo.shard("web").keys["web"].clone();
+                assert_eq!(entries[0].chunk_index, entries[1].chunk_index);
+                let contents = deep(&repo).unwrap().contents.unwrap();
+                assert_eq!((contents.trees, contents.files), (3, 4));
+                assert_eq!(contents.bytes, 5000 + 3 + 3000 + 3);
+                // Nor is a tree or license text another package has too.
+                let doc = repo.add(
+                    "doc-1.1.ordin",
+                    &licensed(
+                        "doc",
+                        "1.1",
+                        vec![file("/doc", &noise(3, 3000))],
+                        "",
+                        &BTreeMap::from([("MIT".to_owned(), b"The MIT text".to_vec())]),
+                        &[&repo.signer],
+                    ),
+                );
+                repo.publish(&[doc], 3).unwrap();
+                assert_eq!(deep(&repo).unwrap().contents, Some(contents));
+            }
+
+            #[test]
+            fn a_tampered_chunk_is_refused() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                repo.publish(&[one], 1).unwrap();
+                let web = repo.shard("web").keys["web"][0].clone();
+                let content = file_digests(noise(1, 5000).as_slice()).unwrap().content;
+                let chunk = chunks(&repo, &web, &content)[1];
+                let at = RepoPath::chunk(&chunk.digest).to_string();
+                let good = read(&repo, &at);
+                let plain = decompress(&good, chunk.length).unwrap();
+                let mut other = plain.clone();
+                other[0] ^= 1;
+                let oversized = vec![0; usize::try_from(ordin_archive::MAX_FRAME).unwrap() + 1];
+                let mut flipped = good.clone();
+                *flipped.last_mut().unwrap() ^= 1;
+                for (bad, why) in [
+                    // Other bytes of the same length, in a frame the format
+                    // allows.
+                    (
+                        zstd::bulk::compress(&other, 3).unwrap(),
+                        "isn't the chunk its name says",
+                    ),
+                    // Another chunk's frame.
+                    (
+                        zstd::bulk::compress(&plain[1..], 3).unwrap(),
+                        "its zstd frame holds",
+                    ),
+                    (flipped, ""),
+                    (oversized, "is larger than"),
+                ] {
+                    serve(&repo, &at, &bad);
+                    // What a host reads to resolve reads no chunk.
+                    check(&repo).unwrap();
+                    let (path, refused) = corrupt(deep(&repo).unwrap_err());
+                    assert_eq!(path, at);
+                    assert!(refused.contains(why), "{refused}");
+                }
+                fs::remove_file(repo.path.join(&at)).unwrap();
+                assert_eq!(
+                    corrupt(deep(&repo).unwrap_err()),
+                    (at.clone(), "is missing".to_owned())
+                );
+                serve(&repo, &at, &good);
+                deep(&repo).unwrap();
+            }
+
+            #[test]
+            fn a_tampered_tree_chunk_index_or_license_text_is_refused() {
+                let repo = Repo::new();
+                let doc = repo.add(
+                    "doc.ordin",
+                    &licensed(
+                        "doc",
+                        "1.0",
+                        vec![file("/doc", &noise(3, 3000))],
+                        "",
+                        &BTreeMap::from([("MIT".to_owned(), b"The MIT text".to_vec())]),
+                        &[&repo.signer],
+                    ),
+                );
+                repo.publish(&[doc], 1).unwrap();
+                let doc = repo.shard("doc").keys["doc"][0].clone();
+                let (manifest, _) =
+                    Manifest::from_signed_bytes(&repo.object(&doc.manifest)).unwrap();
+                let tree = manifest.facets.values().next().unwrap().tree;
+                let text = *manifest.license.texts.values().next().unwrap();
+                for (digest, why) in [
+                    (tree, "isn't the object its name says".to_owned()),
+                    (text, "isn't the object its name says".to_owned()),
+                    (
+                        doc.chunk_index,
+                        format!(
+                            "isn't the {} bytes its name and the index give",
+                            doc.chunk_index_size
+                        ),
+                    ),
+                ] {
+                    let at = RepoPath::object(&digest).to_string();
+                    let good = read(&repo, &at);
+                    let mut bad = good.clone();
+                    *bad.last_mut().unwrap() ^= 1;
+                    serve(&repo, &at, &bad);
+                    check(&repo).unwrap();
+                    assert_eq!(corrupt(deep(&repo).unwrap_err()), (at.clone(), why));
+                    serve(&repo, &at, &good);
+                }
+                deep(&repo).unwrap();
+            }
+
+            #[test]
+            fn a_thief_of_the_online_keys_cant_give_a_package_another_chunk_index() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                repo.publish(&[one, two], 1).unwrap();
+                let entries = repo.shard("web").keys["web"].clone();
+                let content = file_digests(noise(1, 5000).as_slice()).unwrap().content;
+                let (one, two) = if chunks_listed(&repo, &entries[0], &content) {
+                    (&entries[0], &entries[1])
+                } else {
+                    (&entries[1], &entries[0])
+                };
+                let (index, _) =
+                    ChunkIndex::from_canonical_bytes(&repo.object(&one.chunk_index)).unwrap();
+                let republish = |forged: &IndexEntry| {
+                    recraft(
+                        &repo,
+                        &[
+                            ("web", forged),
+                            ("cap:http", forged),
+                            ("web", two),
+                            ("cap:http", two),
+                        ],
+                        2,
+                    );
+                    // What a host reads to resolve can't tell.
+                    check(&repo).unwrap();
+                    corrupt(deep(&repo).unwrap_err())
+                };
+                // The other package's, which doesn't list the file.
+                let forged = with_index(one, &repo.object(&two.chunk_index), &repo);
+                let (path, why) = republish(&forged);
+                assert_eq!(path, RepoPath::object(&forged.chunk_index).to_string());
+                assert!(why.contains("for /web in facet runtime"), "{why}");
+                // One that lists other chunks of the same size for it.
+                let other = file_digests(noise(2, 5000).as_slice()).unwrap().content;
+                let forged = with_index(
+                    one,
+                    &ChunkIndex::new(
+                        *index.chunking(),
+                        vec![ChunkFile::new(content, chunks(&repo, two, &other))],
+                    )
+                    .unwrap()
+                    .to_canonical_bytes()
+                    .unwrap(),
+                    &repo,
+                );
+                let (_, why) = republish(&forged);
+                assert!(why.contains("its chunks put together 5000 bytes"), "{why}");
+                // One that lists the file's own bytes, cut elsewhere: its
+                // first two chunks as one, which the thief adds.
+                let own = chunks(&repo, one, &content);
+                let joined = [
+                    decompress(
+                        &read(&repo, &RepoPath::chunk(&own[0].digest).to_string()),
+                        own[0].length,
+                    )
+                    .unwrap(),
+                    decompress(
+                        &read(&repo, &RepoPath::chunk(&own[1].digest).to_string()),
+                        own[1].length,
+                    )
+                    .unwrap(),
+                ]
+                .concat();
+                assert!(joined.len() as u64 <= u64::from(index.chunking().maximum()));
+                let first = ChunkRef {
+                    digest: Digest::blake3(&joined),
+                    length: joined.len() as u64,
+                };
+                LocalDir::open(&repo.path)
+                    .unwrap()
+                    .create(
+                        &RepoPath::chunk(&first.digest),
+                        &zstd::bulk::compress(&joined, 3).unwrap(),
+                    )
+                    .unwrap();
+                let recut: Vec<ChunkRef> = std::iter::once(first)
+                    .chain(own[2..].iter().copied())
+                    .collect();
+                let forged = with_index(
+                    one,
+                    &ChunkIndex::new(*index.chunking(), vec![ChunkFile::new(content, recut)])
+                        .unwrap()
+                        .to_canonical_bytes()
+                        .unwrap(),
+                    &repo,
+                );
+                let (_, why) = republish(&forged);
+                assert!(why.contains("cut again with the index's chunking"), "{why}");
+            }
+
+            /// Whether the chunk index of `entry` lists `content`.
+            fn chunks_listed(repo: &Repo, entry: &IndexEntry, content: &Digest) -> bool {
+                let (index, _) =
+                    ChunkIndex::from_canonical_bytes(&repo.object(&entry.chunk_index)).unwrap();
+                index.get(content).is_some()
+            }
         }
     }
 
@@ -2440,6 +3031,7 @@ mod publish {
                 &RootPin::of(&fs::read(repo.path.join("metadata/1.root.json")).unwrap()),
                 Freshness::Enforce,
                 &repo.sigstore,
+                Depth::Packages,
             )
         }
 

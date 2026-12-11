@@ -132,6 +132,11 @@ mod client {
         /// Publishes a new snapshot, with the next versions.
         fn publish(&mut self, snapshot: &str) {
             let next = self.index_file(snapshot, snapshot.as_bytes());
+            self.publish_target(&next);
+        }
+        /// Lists the index file `next` under the next versions, signed
+        /// with the online keys.
+        fn publish_target(&mut self, next: &IndexTarget) {
             let root = self.file("1.root.json");
             let (metadata, snapshots) = (self.metadata(), self.snapshots());
             let at = Location {
@@ -150,7 +155,7 @@ mod client {
                 &work,
                 &at,
                 &online,
-                &next,
+                next,
                 [current.versions[0] + 1, current.versions[1] + 1],
                 Timestamp::now(),
                 &Lifetimes::default(),
@@ -179,6 +184,48 @@ mod client {
                 "timestamp.json",
                 &sign(&timestamp.signed, &[&self.keys.timestamp]),
             );
+        }
+        /// Signs, as a thief of the online keys could, the next snapshot
+        /// metadata, made from the current one by `change`, and a new
+        /// timestamp that lists it.
+        fn forge_snapshot(&self, change: impl FnOnce(&mut Snapshot)) {
+            let timestamp: Signed<tough::schema::Timestamp> =
+                serde_json::from_slice(&self.file("timestamp.json")).unwrap();
+            let current = timestamp.signed.meta["snapshot.json"].version.get();
+            let mut snapshot: Signed<Snapshot> =
+                serde_json::from_slice(&self.file(&format!("{current}.snapshot.json"))).unwrap();
+            let next = NonZeroU64::new(current + 1).unwrap();
+            snapshot.signed.version = next;
+            change(&mut snapshot.signed);
+            let bytes = sign(&snapshot.signed, &[&self.keys.snapshot]);
+            self.write(&format!("{next}.snapshot.json"), &bytes);
+            self.resign_timestamp(|t| {
+                t.version = t.version.checked_add(1).unwrap();
+                let meta = t.meta.get_mut("snapshot.json").unwrap();
+                meta.version = next;
+                metafile(meta, &bytes);
+            });
+        }
+        /// Lists version `version` of `role`'s metadata in a forged
+        /// snapshot.
+        fn list_in_snapshot(&self, role: &str, version: u64) {
+            let bytes = self.file(&format!("{version}.{role}.json"));
+            self.forge_snapshot(|s| {
+                let meta = s.meta.get_mut(&format!("{role}.json")).unwrap();
+                meta.version = NonZeroU64::new(version).unwrap();
+                metafile(meta, &bytes);
+            });
+        }
+        /// Signs `targets` 2, changed by `change` from 1, with the targets
+        /// key, as an offline change would, and lists it in a snapshot.
+        fn change_targets(&self, change: impl FnOnce(&mut tough::schema::Targets)) {
+            let mut targets: Signed<tough::schema::Targets> =
+                serde_json::from_slice(&self.file("1.targets.json")).unwrap();
+            targets.signed.version = NonZeroU64::new(2).unwrap();
+            change(&mut targets.signed);
+            let bytes = sign(&targets.signed, &[&self.keys.targets.keys[0]]);
+            self.write("2.targets.json", &bytes);
+            self.list_in_snapshot("targets", 2);
         }
         /// Writes root version `version`, changed by `change` from the one
         /// before, signed by `keys`.
@@ -906,5 +953,271 @@ mod client {
         let verified = repo.refresh(Freshness::AllowStale).unwrap();
         let stale: Vec<&str> = verified.stale().iter().map(|s| s.role.as_str()).collect();
         assert_eq!(stale, ["index"]);
+    }
+
+    /// Every file of the trusted state `dir`, with its bytes.
+    fn state_bytes(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        state_files(dir)
+            .into_iter()
+            .map(|n| {
+                let bytes = fs::read(dir.join(&n)).unwrap();
+                (n, bytes)
+            })
+            .collect()
+    }
+
+    /// The name of the snapshot published at `time`.
+    fn name_at(time: Timestamp) -> String {
+        time.strftime("%Y%m%dT%H%M%SZ").to_string()
+    }
+
+    #[test]
+    fn a_thief_of_the_online_keys_cant_roll_back_the_snapshot() {
+        let mut repo = Repo::new();
+        repo.publish("20261207T000000Z");
+        repo.refresh(Freshness::Enforce).unwrap();
+        let state = repo.state();
+        assert_eq!(stored_version(&state, "snapshot.json"), 2);
+        // A new timestamp, signed with the timestamp key, that lists
+        // snapshot metadata 1 again.
+        let old = repo.file("1.snapshot.json");
+        repo.resign_timestamp(|t| {
+            t.version = t.version.checked_add(1).unwrap();
+            let meta = t.meta.get_mut("snapshot.json").unwrap();
+            meta.version = NonZeroU64::MIN;
+            metafile(meta, &old);
+        });
+        let e = repo.refresh(Freshness::Enforce).unwrap_err();
+        assert!(matches!(e, Error::Tuf(_)), "{e}");
+        assert_eq!(stored_version(&state, "snapshot.json"), 2);
+        assert!(repo.refresh(Freshness::AllowStale).is_err());
+    }
+
+    #[test]
+    fn a_thief_of_the_online_keys_cant_roll_back_the_index_role() {
+        let mut repo = Repo::new();
+        repo.publish("20261207T000000Z");
+        repo.refresh(Freshness::Enforce).unwrap();
+        let state = repo.state();
+        assert_eq!(stored_version(&state, "2.index.json"), 2);
+        // A new snapshot that lists index metadata 1 again: TUF refuses it
+        // before the snapshot names are compared.
+        repo.list_in_snapshot("index", 1);
+        let e = repo.refresh(Freshness::Enforce).unwrap_err();
+        assert!(matches!(e, Error::Tuf(_)), "{e}");
+        assert_eq!(stored_version(&state, "snapshot.json"), 2);
+        assert_eq!(stored_version(&state, "2.index.json"), 2);
+        assert!(!state_files(&state).contains(&"1.index.json".to_owned()));
+    }
+
+    #[test]
+    fn a_thief_of_the_online_keys_cant_roll_back_the_targets_role() {
+        let repo = Repo::new();
+        repo.change_targets(|_| {});
+        let verified = repo.refresh(Freshness::Enforce).unwrap();
+        assert_eq!(verified.versions().targets, 2);
+        repo.list_in_snapshot("targets", 1);
+        let e = repo.refresh(Freshness::Enforce).unwrap_err();
+        assert!(matches!(e, Error::Tuf(_)), "{e}");
+        assert_eq!(stored_version(&repo.state(), "targets.json"), 2);
+    }
+
+    #[test]
+    fn a_mirror_cant_take_a_host_back_to_a_root_it_has_moved_past() {
+        let repo = Repo::new();
+        repo.refresh(Freshness::Enforce).unwrap();
+        // Root 2 trusts a new timestamp key, and the timestamp is signed
+        // with it.
+        let new_timestamp = key();
+        repo.rotate(2, &[&repo.keys.root.keys[0]], |r| {
+            trust(r, tough::schema::RoleType::Timestamp, &new_timestamp);
+        });
+        let mut timestamp: Signed<tough::schema::Timestamp> =
+            serde_json::from_slice(&repo.file("timestamp.json")).unwrap();
+        timestamp.signed.version = timestamp.signed.version.checked_add(1).unwrap();
+        repo.write(
+            "timestamp.json",
+            &sign(&timestamp.signed, &[&new_timestamp]),
+        );
+        assert_eq!(repo.refresh(Freshness::Enforce).unwrap().versions().root, 2);
+        // The mirror withholds root 2 and serves a newer timestamp signed
+        // with the old key, which root 1 trusted.
+        fs::remove_file(repo.metadata().join("2.root.json")).unwrap();
+        timestamp.signed.version = timestamp.signed.version.checked_add(1).unwrap();
+        repo.write(
+            "timestamp.json",
+            &sign(&timestamp.signed, &[&repo.keys.timestamp]),
+        );
+        let e = repo.refresh(Freshness::Enforce).unwrap_err();
+        assert!(matches!(e, Error::Tuf(_)), "{e}");
+        assert_eq!(stored_version(&repo.state(), "root.json"), 2);
+    }
+
+    #[test]
+    fn a_snapshot_never_goes_back_even_signed_with_the_online_keys() {
+        let mut repo = Repo::new();
+        let first = IndexTarget::of("20261206T164012Z", FIRST);
+        repo.publish("20261207T000000Z");
+        repo.refresh(Freshness::Enforce).unwrap();
+        let before = state_bytes(&repo.state());
+        // A thief of the online keys lists the first snapshot's index file
+        // again, under new versions TUF accepts.
+        repo.publish_target(&first);
+        assert_eq!(
+            repo.refresh(Freshness::Enforce).unwrap_err(),
+            Error::Index(
+                "it lists snapshot 20261206T164012Z, earlier than snapshot 20261207T000000Z, which this host already trusts; a host never goes back to an earlier snapshot"
+                    .to_owned()
+            )
+        );
+        assert!(repo.refresh(Freshness::AllowStale).is_err());
+        // Nothing fetched is kept, not even the time.
+        assert_eq!(state_bytes(&repo.state()), before);
+        // Only what a host trusts tells: one with no state accepts it.
+        let fresh = repo.path.join("fresh");
+        run(refresh(
+            &repo.source(),
+            &fresh,
+            &repo.pin(),
+            Freshness::Enforce,
+        ))
+        .unwrap();
+        // The snapshot the host trusts, listed again, is accepted, and so
+        // is a later one.
+        repo.publish("20261207T000000Z");
+        repo.refresh(Freshness::Enforce).unwrap();
+        repo.publish("20261208T000000Z");
+        let verified = repo.refresh(Freshness::Enforce).unwrap();
+        assert_eq!(
+            run(verified.current()).unwrap().index.snapshot,
+            "20261208T000000Z"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_the_host_trusts_has_one_index_file() {
+        let mut repo = Repo::new();
+        repo.publish("20261207T000000Z");
+        repo.refresh(Freshness::Enforce).unwrap();
+        let other = repo.index_file("20261207T000000Z", b"another");
+        repo.publish_target(&other);
+        assert_eq!(
+            repo.refresh(Freshness::Enforce).unwrap_err(),
+            Error::Index(
+                "it lists an index file for snapshot 20261207T000000Z other than the one this host already trusts"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_snapshot_named_after_the_clock_is_refused() {
+        let mut repo = Repo::new();
+        let skew = MAX_CLOCK_SKEW
+            .checked_add(SignedDuration::from_mins(1))
+            .unwrap();
+        repo.publish(&name_at(Timestamp::now().checked_add(skew).unwrap()));
+        let e = repo.refresh(Freshness::Enforce).unwrap_err();
+        assert!(
+            matches!(&e, Error::Index(why) if why.contains("later than this host's clock")),
+            "{e}"
+        );
+        // Within the skew allowed, it is accepted.
+        repo.publish(&name_at(
+            Timestamp::now()
+                .checked_add(SignedDuration::from_mins(1))
+                .unwrap(),
+        ));
+        repo.refresh(Freshness::Enforce).unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_name_is_a_time_written_one_way() {
+        for name in [
+            "latest",
+            "20261207T000000",
+            "20261207t000000Z",
+            "20261307T000000Z",
+            "2026127T0000000Z",
+            "20261207T000000Z.",
+        ] {
+            let mut repo = Repo::new();
+            repo.publish(name);
+            let e = repo.refresh(Freshness::Enforce).unwrap_err();
+            assert_eq!(
+                e,
+                Error::Index(format!(
+                    "{name:?} isn't a snapshot name: the UTC time it was published, as 20261206T164012Z"
+                )),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_state_keeps_only_the_newest_index_metadata() {
+        let mut repo = Repo::new();
+        repo.publish("20261207T000000Z");
+        repo.publish("20261208T000000Z");
+        repo.refresh(Freshness::Enforce).unwrap();
+        let state = repo.state();
+        let indexes = |dir: &Path| -> Vec<String> {
+            state_files(dir)
+                .into_iter()
+                .filter(|n| n.ends_with(".index.json"))
+                .collect()
+        };
+        assert_eq!(indexes(&state), ["3.index.json"]);
+        // A state that kept older ones, as one made before did, keeps the
+        // newest, by version, not by name.
+        for n in [1, 2] {
+            let name = format!("{n}.index.json");
+            fs::write(state.join(&name), repo.file(&name)).unwrap();
+        }
+        fs::write(state.join("10.index.json"), repo.file("3.index.json")).unwrap();
+        fs::remove_file(state.join("3.index.json")).unwrap();
+        repo.refresh(Freshness::Enforce).unwrap();
+        assert_eq!(indexes(&state), ["3.index.json"]);
+    }
+
+    #[test]
+    fn index_metadata_in_the_state_that_isnt_is_refused() {
+        let repo = Repo::new();
+        repo.refresh(Freshness::Enforce).unwrap();
+        let state = repo.state();
+        for (bytes, why) in [
+            (b"{}".to_vec(), "isn't the index role's metadata"),
+            (repo.file("1.targets.json"), "has no snapshot text"),
+        ] {
+            fs::write(state.join("2.index.json"), &bytes).unwrap();
+            let e = repo.refresh(Freshness::Enforce).unwrap_err();
+            assert!(
+                matches!(&e, Error::State { why: w, .. } if w.contains(why)),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repository_cant_drop_its_index_role_from_a_host() {
+        let repo = Repo::new();
+        repo.refresh(Freshness::Enforce).unwrap();
+        repo.change_targets(|t| t.delegations = None);
+        assert_eq!(
+            repo.refresh(Freshness::Enforce).unwrap_err(),
+            Error::Index(
+                "the repository no longer delegates an index role, but this host trusts snapshot 20261206T164012Z"
+                    .to_owned()
+            )
+        );
+        // A host that trusted none has nothing to compare.
+        let fresh = repo.path.join("fresh");
+        run(refresh(
+            &repo.source(),
+            &fresh,
+            &repo.pin(),
+            Freshness::Enforce,
+        ))
+        .unwrap();
     }
 }
