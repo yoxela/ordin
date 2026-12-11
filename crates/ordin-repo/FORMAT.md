@@ -205,7 +205,7 @@ A chunk two packages share is stored once.
 
 `ordin repo publish` writes a new snapshot in this order, so that a client never sees part of one, and a publish interrupted at any point leaves the current snapshot exactly as it was:
 1. **Lock.** It takes `.ordin-repo.lock` exclusive, so two publishes never run at once.
-2. **Read.** It loads the current snapshot and its grants through its TUF chain, as a client would, and reads every `.ordin` file to publish, verifying each in full (`ordin verify`'s checks). A package without a signature is refused, and so is one that no single signer of it is granted entirely (see Grants). A package with the same name, version and architecture as one already in the snapshot, but another manifest, is refused; the same manifest again is skipped.
+2. **Read.** It loads the current snapshot and its grants through its TUF chain, as a client would, checks that the online keys given are the ones the repository trusts (ORD-303), and reads every `.ordin` file to publish, verifying each in full (`ordin verify`'s checks). A package without a signature is refused, and so is one that no single signer of it is granted entirely (see Grants). A package with the same name, version and architecture as one already in the snapshot, but another manifest, is refused; the same manifest again is skipped.
 3. **Chunks,** then **objects:** for each package, its license texts, trees, chunk index and signatures, then its manifest. Any of these that already exists is checked against its name before it is reused, and a file that doesn't match is reported, never overwritten.
 4. **Shards** that changed, into `objects/`.
 5. **The index file.** No index file for a snapshot of that name may exist yet.
@@ -240,7 +240,9 @@ It then signs the current index file again under `index`, and new `snapshot` and
 
 **What an interruption leaves.** Until `timestamp.json` is replaced, a client sees the snapshot before. If the new root was written and it changes an online key, the metadata before doesn't verify under it, and clients can't refresh until the apply is finished. Running the same apply again finishes it: a root or `targets` file already in place with exactly the draft's bytes is kept, and if the repository doesn't load with that root, it is loaded as if that root weren't there yet. Metadata versions an interrupted apply left are skipped, as for a publish.
 
-**On one machine.** `ordin repo init` takes every offline key, each `--root-key` and `--targets-key` given once per key, with `--root-threshold` and `--targets-threshold`, and signs the first root and `targets` with all of them. `ordin repo grants` signs a new `targets` with the `targets` keys given, which must meet the threshold.
+**On one machine.** `ordin repo init` takes every offline key, each `--root-key` and `--targets-key` given once per key, with `--root-threshold` and `--targets-threshold`, and signs the first root and `targets` with all of them. `ordin repo grants` signs a new `targets` with the `targets` keys given, each once, which must meet the threshold.
+
+**Keys first.** Every command that takes keys (`init`, `publish`, `grants`, `targets`, `apply`) checks each of them against the repository's rules and the keys it trusts before it writes anything (ORD-303). A run refused for its keys leaves the repository as it was, so a retry with the right keys succeeds at once.
 
 ## Retention and garbage collection
 

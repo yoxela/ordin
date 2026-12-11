@@ -416,6 +416,39 @@ pub(crate) fn collect(dir: &Path, names: Vec<String>) -> Result<Signed, Error> {
     Ok(Signed { files })
 }
 
+/// The first root `keys` make, expiring at `expires`, checked against
+/// the format's rules for keys.
+fn first_root(keys: &InitKeys, expires: Timestamp) -> Result<tough::schema::Root, Error> {
+    let public = |keys: &[RoleKey]| keys.iter().map(RoleKey::public_key).collect::<Vec<_>>();
+    let layout = RootKeys {
+        root: Signers {
+            keys: public(&keys.root.keys),
+            threshold: keys.root.threshold,
+        },
+        targets: Signers {
+            keys: public(&keys.targets.keys),
+            threshold: keys.targets.threshold,
+        },
+        snapshot: keys.snapshot.public_key(),
+        timestamp: keys.timestamp.public_key(),
+    };
+    let root = layout.root_metadata(version(1)?, expires)?;
+    root_keys(&root)?;
+    check_apart(&layout, &keys.index.public_key())?;
+    Ok(root)
+}
+
+/// Checks `keys` as [`init`] does, before anything is written: each role
+/// has its own keys, each key is listed once, and each threshold is met
+/// by its role's keys.
+///
+/// # Errors
+///
+/// The keys break one of those rules.
+pub fn check_init_keys(keys: &InitKeys) -> Result<(), Error> {
+    first_root(keys, Timestamp::UNIX_EPOCH).map(|_| ())
+}
+
 /// Makes a repository's first metadata, signed with every role's key, for
 /// a first snapshot whose index file is `first`, under the grants file
 /// `grants`: root, targets (listing `grants` and delegating the index
@@ -441,22 +474,7 @@ pub async fn init(
     life: &Lifetimes,
 ) -> Result<Signed, Error> {
     let one = version(1)?;
-    let public = |keys: &[RoleKey]| keys.iter().map(RoleKey::public_key).collect::<Vec<_>>();
-    let layout = RootKeys {
-        root: Signers {
-            keys: public(&keys.root.keys),
-            threshold: keys.root.threshold,
-        },
-        targets: Signers {
-            keys: public(&keys.targets.keys),
-            threshold: keys.targets.threshold,
-        },
-        snapshot: keys.snapshot.public_key(),
-        timestamp: keys.timestamp.public_key(),
-    };
-    let root = layout.root_metadata(one, expires(now, life.root)?)?;
-    root_keys(&root)?;
-    check_apart(&layout, &keys.index.public_key())?;
+    let root = first_root(keys, expires(now, life.root)?)?;
     let rng = SystemRandom::new();
     let root_signers: Vec<&RoleKey> = keys.root.keys.iter().collect();
     let signed_root = SignedRole::new(
@@ -891,6 +909,75 @@ fn check_keys(repo: &Repository, online: &OnlineKeys) -> Result<(), Error> {
     ])
 }
 
+/// Checks, before anything is written, that the online keys are the ones
+/// the repository at `at` trusts: what [`publish`] checks again before it
+/// signs. Expired metadata doesn't matter here.
+///
+/// # Errors
+///
+/// The repository's chain doesn't verify, or a key isn't the one trusted
+/// for its role.
+pub async fn check_online_keys(at: &Location<'_>, online: &OnlineKeys) -> Result<(), Error> {
+    let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
+    check_keys(&repo, online)
+}
+
+/// Checks, before anything is written, that `keys` are the ones the
+/// repository at `at` trusts, and that the `targets` keys, each given
+/// once, meet the `targets` threshold: what [`grants`] checks again before
+/// it signs.
+///
+/// # Errors
+///
+/// The repository's chain doesn't verify, a key isn't one trusted for its
+/// role, a `targets` key is given twice, or too few are given.
+pub async fn check_grant_keys(at: &Location<'_>, keys: &GrantKeys) -> Result<(), Error> {
+    let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
+    check_grant_keys_in(&repo, keys)
+}
+
+/// [`check_grant_keys`] on the repository loaded.
+fn check_grant_keys_in(repo: &Repository, keys: &GrantKeys) -> Result<(), Error> {
+    let targets_ids = trusted(repo, RoleType::Targets);
+    let mut seen = Vec::with_capacity(keys.targets.len());
+    for key in &keys.targets {
+        check_trusted(&[("targets", key, targets_ids.clone())])?;
+        let id = key_id(key)?;
+        if seen.contains(&id) {
+            return Err(Error::Keys(format!(
+                "the targets key {} is given twice",
+                key.public_key()
+            )));
+        }
+        seen.push(id);
+    }
+    let threshold = repo
+        .root()
+        .signed
+        .roles
+        .get(&RoleType::Targets)
+        .map_or(1, |r| r.threshold.get());
+    if (seen.len() as u64) < threshold {
+        let given = if seen.len() == 1 {
+            "key was"
+        } else {
+            "keys were"
+        };
+        return Err(Error::Keys(format!(
+            "the targets role needs {threshold} signatures; {} targets {given} given",
+            seen.len()
+        )));
+    }
+    check_keys(
+        repo,
+        &OnlineKeys {
+            index: keys.index.clone(),
+            snapshot: keys.snapshot.clone(),
+            timestamp: keys.timestamp.clone(),
+        },
+    )
+}
+
 /// Checks that each key is one of the key IDs trusted for its role.
 pub(crate) fn check_trusted(keys: &[(&str, &RoleKey, Vec<Decoded<Hex>>)]) -> Result<(), Error> {
     for (role, key, ids) in keys {
@@ -1066,27 +1153,7 @@ pub async fn grants(
     let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
     unexpired(&repo, &["root"], now)?;
     let current = current(&repo).await?;
-    let index_ids = repo
-        .delegated_role(INDEX_ROLE)
-        .map(|r| r.keyids.clone())
-        .unwrap_or_default();
-    let targets_ids = trusted(&repo, RoleType::Targets);
-    for key in &keys.targets {
-        check_trusted(&[("targets", key, targets_ids.clone())])?;
-    }
-    check_trusted(&[
-        ("index", &keys.index, index_ids),
-        (
-            "snapshot",
-            &keys.snapshot,
-            trusted(&repo, RoleType::Snapshot),
-        ),
-        (
-            "timestamp",
-            &keys.timestamp,
-            trusted(&repo, RoleType::Timestamp),
-        ),
-    ])?;
+    check_grant_keys_in(&repo, keys)?;
     let [targets_version, index_version, snapshot_version] = versions;
     for (role, new, old) in [
         ("targets", targets_version, current.targets_version),

@@ -347,8 +347,8 @@ mod repo {
             assert!(stderr(&out).contains(flag), "{}", stderr(&out));
         }
         assert!(!d.join("repo").exists());
-        // The same key for two roles is refused before anything is made
-        // of the repository but its directory.
+        // The same key for two roles is refused before anything is
+        // written in the repository's directory.
         let out = ordin(
             d,
             &[
@@ -375,6 +375,8 @@ mod repo {
             "{}",
             stderr(&out)
         );
+        // Nothing was written, so the right keys make it there at once.
+        ok(&init(d, &[]));
     }
 
     fn set_grants(d: &Path, extra: &[&str]) -> Output {

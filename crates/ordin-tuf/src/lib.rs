@@ -48,5 +48,6 @@ pub use draft::{
 pub use key::{RoleKey, tuf_public};
 pub use meta::{
     Current, Error, GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location,
-    OfflineKeys, OnlineKeys, Signed, grants, init, inspect, load, load_for_grants, publish,
+    OfflineKeys, OnlineKeys, Signed, check_grant_keys, check_init_keys, check_online_keys, grants,
+    init, inspect, load, load_for_grants, publish,
 };

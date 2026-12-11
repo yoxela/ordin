@@ -183,18 +183,22 @@ mod publish {
 
     impl Repo {
         fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("repo");
-            let packages = dir.path().join("packages");
-            fs::create_dir(&path).unwrap();
-            fs::create_dir(&packages).unwrap();
-            let keys = InitKeys {
+            Self::with_keys(InitKeys {
                 root: OfflineKeys::one(role_key()),
                 targets: OfflineKeys::one(role_key()),
                 index: role_key(),
                 snapshot: role_key(),
                 timestamp: role_key(),
-            };
+            })
+        }
+
+        /// A repository made with `keys`.
+        fn with_keys(keys: InitKeys) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("repo");
+            let packages = dir.path().join("packages");
+            fs::create_dir(&path).unwrap();
+            fs::create_dir(&packages).unwrap();
             let signer = SecretKey::generate().unwrap();
             let grants = grants(vec![namespace("all", &["*"], &[signer.public_key()], &[])]);
             let start = Timestamp::now();
@@ -2838,6 +2842,312 @@ mod publish {
             )
             .unwrap();
             assert_eq!(host(&repo).unwrap().packages, 1);
+        }
+    }
+
+    /// Keys are checked before anything is written, so a run refused for
+    /// its keys leaves the repository as it was, and a retry with the
+    /// right keys succeeds at once, in the same second (ORD-303).
+    mod keys_first {
+        use super::*;
+        use ordin_repo::{RootChange, apply, draft_root, draft_targets};
+        use std::num::NonZeroU64;
+
+        fn open(repo: &Repo) -> LocalDir {
+            LocalDir::open(&repo.path).unwrap()
+        }
+
+        /// Asserts that `e` refuses a key, as `why` says.
+        fn refused(e: &Error, why: &str) {
+            assert!(
+                matches!(e, Error::Tuf(ordin_tuf::Error::Keys(w)) if w.contains(why)),
+                "{e} / {why}"
+            );
+        }
+
+        const UNTRUSTED: &str = "isn't one the repository trusts";
+
+        #[test]
+        fn a_publish_refused_for_its_keys_writes_nothing() {
+            let repo = Repo::new();
+            let first = web(&repo, "1.0", 1, &[&repo.signer]);
+            repo.publish(&[first], 1).unwrap();
+            // A package with chunks and objects not yet in the repository,
+            // which a publish would write first.
+            let second = web(&repo, "2.0", 2, &[&repo.signer]);
+            let before = repo.files();
+            let right = repo.online();
+            for wrong in [
+                OnlineKeys {
+                    index: role_key(),
+                    ..right.clone()
+                },
+                OnlineKeys {
+                    snapshot: repo.keys.timestamp.clone(),
+                    ..right.clone()
+                },
+                OnlineKeys {
+                    timestamp: repo.keys.root.keys[0].clone(),
+                    ..right.clone()
+                },
+            ] {
+                let e = publish(
+                    &mut open(&repo),
+                    std::slice::from_ref(&second),
+                    &wrong,
+                    &repo.sigstore,
+                    repo.at(2),
+                    &Lifetimes::default(),
+                )
+                .unwrap_err();
+                refused(&e, UNTRUSTED);
+                assert_eq!(repo.files(), before);
+            }
+            // The right keys, in the same second.
+            repo.publish(&[second], 2).unwrap();
+            assert_eq!(repo.index().packages, 2);
+        }
+
+        #[test]
+        fn a_publish_with_a_key_from_before_a_rotation_writes_nothing() {
+            let repo = Repo::new();
+            let first = web(&repo, "1.0", 1, &[&repo.signer]);
+            repo.publish(&[first], 1).unwrap();
+            let online = OnlineKeys {
+                snapshot: role_key(),
+                ..repo.online()
+            };
+            let change = RootChange {
+                snapshot: Some(online.snapshot.public_key()),
+                ..RootChange::default()
+            };
+            let mut draft =
+                draft_root(&mut open(&repo), &change, repo.at(2), &Lifetimes::default()).unwrap();
+            draft
+                .sign(&repo.keys.root.keys[0], Timestamp::now())
+                .unwrap();
+            apply(
+                &mut open(&repo),
+                &[draft],
+                &online,
+                repo.at(2),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            let second = web(&repo, "2.0", 2, &[&repo.signer]);
+            let before = repo.files();
+            // The snapshot key from before the rotation.
+            let e = repo.publish(std::slice::from_ref(&second), 3).unwrap_err();
+            refused(&e, UNTRUSTED);
+            assert_eq!(repo.files(), before);
+            // The new one, in the same second.
+            publish(
+                &mut open(&repo),
+                &[second],
+                &online,
+                &repo.sigstore,
+                repo.at(3),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(repo.index().packages, 2);
+        }
+
+        #[test]
+        fn an_init_refused_for_its_keys_leaves_the_directory_empty() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("repo");
+            fs::create_dir(&path).unwrap();
+            let signer = SecretKey::generate().unwrap();
+            let grants = grants(vec![namespace("all", &["*"], &[signer.public_key()], &[])]);
+            let root = role_key();
+            let keys = |targets: OfflineKeys| InitKeys {
+                root: OfflineKeys::one(root.clone()),
+                targets,
+                index: role_key(),
+                snapshot: role_key(),
+                timestamp: role_key(),
+            };
+            for (wrong, why) in [
+                (OfflineKeys::one(root.clone()), "already another role's key"),
+                (
+                    OfflineKeys {
+                        keys: vec![role_key()],
+                        threshold: NonZeroU64::new(2).unwrap(),
+                    },
+                    "needs 2 signatures, but has only 1 key",
+                ),
+            ] {
+                let mut out = LocalDir::create(&path).unwrap();
+                let e = init(
+                    &mut out,
+                    &keys(wrong),
+                    &grants,
+                    Timestamp::now(),
+                    &Lifetimes::default(),
+                )
+                .unwrap_err();
+                assert!(e.to_string().contains(why), "{e} / {why}");
+                drop(out);
+                let left: Vec<_> = fs::read_dir(&path)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .filter(|name| name != ".ordin-repo.lock")
+                    .collect();
+                assert!(left.is_empty(), "{left:?}");
+            }
+            // The right keys, in the same directory.
+            let mut out = LocalDir::create(&path).unwrap();
+            init(
+                &mut out,
+                &keys(OfflineKeys::one(role_key())),
+                &grants,
+                Timestamp::now(),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn grants_refused_for_their_keys_write_nothing() {
+            let targets = [role_key(), role_key()];
+            let repo = Repo::with_keys(InitKeys {
+                root: OfflineKeys::one(role_key()),
+                targets: OfflineKeys {
+                    keys: targets.to_vec(),
+                    threshold: NonZeroU64::new(2).unwrap(),
+                },
+                index: role_key(),
+                snapshot: role_key(),
+                timestamp: role_key(),
+            });
+            // New grants, whose file a change would write first.
+            let other = SecretKey::generate().unwrap();
+            let next = grants(vec![namespace("all", &["*"], &[other.public_key()], &[])]);
+            let before = repo.files();
+            let right = repo.grant_keys();
+            for (wrong, why) in [
+                (
+                    GrantKeys {
+                        targets: vec![targets[0].clone()],
+                        ..right.clone()
+                    },
+                    "the targets role needs 2 signatures; 1 targets key was given",
+                ),
+                (
+                    GrantKeys {
+                        targets: Vec::new(),
+                        ..right.clone()
+                    },
+                    "the targets role needs 2 signatures; 0 targets keys were given",
+                ),
+                (
+                    GrantKeys {
+                        targets: vec![targets[0].clone(), targets[0].clone()],
+                        ..right.clone()
+                    },
+                    "is given twice",
+                ),
+                (
+                    GrantKeys {
+                        targets: vec![targets[0].clone(), repo.keys.root.keys[0].clone()],
+                        ..right.clone()
+                    },
+                    UNTRUSTED,
+                ),
+                (
+                    GrantKeys {
+                        snapshot: role_key(),
+                        ..right.clone()
+                    },
+                    UNTRUSTED,
+                ),
+            ] {
+                let e = set_grants(
+                    &mut open(&repo),
+                    &next,
+                    &wrong,
+                    repo.at(1),
+                    &Lifetimes::default(),
+                )
+                .unwrap_err();
+                refused(&e, why);
+                assert_eq!(repo.files(), before);
+            }
+            // The right keys, in the same second.
+            let set = repo.set(&next, 1).unwrap();
+            assert_eq!(set.grants, GrantsTarget::of(&next.to_bytes()));
+        }
+
+        #[test]
+        fn a_targets_draft_refused_writes_no_grants_file() {
+            let repo = Repo::new();
+            let other = SecretKey::generate().unwrap();
+            let next = grants(vec![namespace("all", &["*"], &[other.public_key()], &[])]);
+            let file = repo
+                .path
+                .join("snapshots")
+                .join(GrantsTarget::of(&next.to_bytes()).file_name());
+            let before = repo.files();
+            let e = draft_targets(
+                &mut open(&repo),
+                Some(&next),
+                Some(&repo.keys.snapshot.public_key()),
+                repo.at(1),
+                &Lifetimes::default(),
+            )
+            .unwrap_err();
+            refused(&e, "already another role's key");
+            assert_eq!(repo.files(), before);
+            draft_targets(
+                &mut open(&repo),
+                Some(&next),
+                None,
+                repo.at(1),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            assert_eq!(fs::read(&file).unwrap(), next.to_bytes());
+        }
+
+        #[test]
+        fn an_apply_refused_writes_nothing() {
+            let repo = Repo::new();
+            let draft = draft_root(
+                &mut open(&repo),
+                &RootChange::default(),
+                repo.at(1),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+            let before = repo.files();
+            let apply_with = |draft: &ordin_repo::Draft, online: &OnlineKeys| {
+                apply(
+                    &mut open(&repo),
+                    std::slice::from_ref(draft),
+                    online,
+                    repo.at(2),
+                    &Lifetimes::default(),
+                )
+            };
+            // Unsigned.
+            let e = apply_with(&draft, &repo.online()).unwrap_err();
+            refused(&e, "isn't signed by enough keys");
+            assert_eq!(repo.files(), before);
+            let mut draft = draft;
+            draft
+                .sign(&repo.keys.root.keys[0], Timestamp::now())
+                .unwrap();
+            // A wrong online key.
+            let wrong = OnlineKeys {
+                timestamp: role_key(),
+                ..repo.online()
+            };
+            refused(&apply_with(&draft, &wrong).unwrap_err(), UNTRUSTED);
+            assert_eq!(repo.files(), before);
+            // The right keys, in the same second.
+            let applied = apply_with(&draft, &repo.online()).unwrap();
+            assert_eq!(applied.root, [1, 2]);
         }
     }
 }
