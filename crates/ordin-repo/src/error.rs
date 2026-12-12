@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Why a repository couldn't be made or published to.
+//! Why a repository couldn't be made, published to or checked.
 
-/// Why a repository couldn't be made or published to.
+use crate::remote::PassedOver;
+
+/// Why a repository couldn't be made, published to or checked.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -49,6 +51,12 @@ pub enum Error {
     /// The repository's TUF metadata couldn't be loaded or signed.
     #[error(transparent)]
     Tuf(#[from] ordin_tuf::Error),
+    /// A remote repository's file couldn't be fetched.
+    #[error(transparent)]
+    Fetch(#[from] ordin_fetch::Error),
+    /// No mirror's metadata could be used.
+    #[error("no mirror's metadata can be used: {}", .0.iter().map(|m| format!("{}: {}", m.mirror, m.why)).collect::<Vec<_>>().join("; "))]
+    Mirrors(Vec<PassedOver>),
     /// The clock gives a snapshot name that isn't later than the current
     /// snapshot's, or a time out of range.
     #[error("{0}")]

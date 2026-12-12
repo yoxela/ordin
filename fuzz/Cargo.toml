@@ -22,6 +22,7 @@ ordin-archive = { path = "../crates/ordin-archive" }
 ordin-composefs = { path = "../crates/ordin-composefs" }
 ordin-core = { path = "../crates/ordin-core" }
 ordin-depexpr = { path = "../crates/ordin-depexpr" }
+ordin-fetch = { path = "../crates/ordin-fetch" }
 ordin-manifest = { path = "../crates/ordin-manifest" }
 ordin-pack = { path = "../crates/ordin-pack" }
 ordin-plan = { path = "../crates/ordin-plan" }
@@ -188,3 +189,10 @@ name = "composefs_write"
 path = "fuzz_targets/composefs_write.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "content_range_parse"
+path = "fuzz_targets/content_range_parse.rs"
+test = false
+doc = false
+bench = false

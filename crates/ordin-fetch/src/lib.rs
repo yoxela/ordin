@@ -1,6 +1,111 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! HTTPS and OCI transport: mirrors, failover, caching and range requests.
+//! HTTPS transport (ORD-320): a repository's files from any of its
+//! mirrors, with range requests, failover and parallel downloads.
 //!
-//! This crate is a stub created by ORD-001. Its stories fill it in.
+//! **No mirror is trusted.** Whoever asks for a file gives a [`Check`] that
+//! tells the right bytes from any others, and a file is returned only once
+//! it passes. TUF metadata is checked by `ordin-tuf`, which takes a
+//! mirror's [`Metadata`] as its fetcher. So a bad mirror can fail, or be
+//! slow up to a limit, and no more.
+//!
+//! **Resuming.** A file whose download stops is continued from where it
+//! stopped with a range request, from the same mirror or the next. A file
+//! put together from more than one response that fails its check is fetched
+//! again whole from one mirror, so a mirror that served the wrong first
+//! half can't spoil a good one's second.
+//!
+//! **Limits.** Every file has a size limit, and every request a limit on
+//! connecting, on silence, and on its whole length, so that a server that
+//! sends a byte at a time can't hold a host for long. No more than
+//! [`Options::parallel`] requests run at once, and no more than
+//! [`MAX_HELD`] bytes of files are held while they arrive.
+//!
+//! OCI registries come with ORD-321, and credentials with ORD-322.
+
+use std::time::Duration;
+
+mod http;
+mod mirrors;
+pub mod range;
+
+/// A URL, as [`Remote::new`] takes its mirrors'.
+pub use url::Url;
+
+pub use mirrors::{Check, MAX_HELD, MAX_MIRRORS, Metadata, Remote, Want};
+
+/// The most files fetched at once that [`Options::parallel`] may ask for.
+pub const MAX_PARALLEL: usize = 64;
+
+/// How a repository is fetched. The defaults suit a server's link to a
+/// mirror anywhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// How many files are fetched at once: 8 by default, and 1 to
+    /// [`MAX_PARALLEL`].
+    pub parallel: usize,
+    /// How many requests for one file are made to one mirror before the
+    /// next is tried: 3.
+    pub attempts: u32,
+    /// How long to wait before asking a mirror again, doubled each time:
+    /// a quarter of a second.
+    pub pause: Duration,
+    /// How long connecting may take: 10 seconds.
+    pub connect: Duration,
+    /// How long a server may send nothing: 30 seconds.
+    pub stall: Duration,
+    /// How long a request may take in all, besides a second for every
+    /// 32 KiB the file may hold: a minute.
+    pub request: Duration,
+    /// How long all the metadata may take from one mirror: 5 minutes.
+    pub metadata: Duration,
+    /// How long a mirror has to answer when they are timed: 5 seconds.
+    pub probe: Duration,
+    /// The CA certificates to trust, in DER, instead of the system's.
+    pub roots: Option<Vec<Vec<u8>>>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            parallel: 8,
+            attempts: 3,
+            pause: Duration::from_millis(250),
+            connect: Duration::from_secs(10),
+            stall: Duration::from_secs(30),
+            request: Duration::from_secs(60),
+            metadata: Duration::from_secs(300),
+            probe: Duration::from_secs(5),
+            roots: None,
+        }
+    }
+}
+
+/// Why nothing was fetched.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A repository's URL can't be used.
+    #[error("{url}: {why}")]
+    Url {
+        /// The URL, without any password.
+        url: String,
+        /// What is wrong.
+        why: String,
+    },
+    /// The options ask for something that can't be done.
+    #[error("{0}")]
+    Options(String),
+    /// No HTTPS client could be made.
+    #[error("HTTPS: {0}")]
+    Client(String),
+    /// No mirror gave the file.
+    #[error("{path}: {}", tried.iter().map(|(url, why)| format!("{url}: {why}")).collect::<Vec<_>>().join("; "))]
+    Failed {
+        /// The file, as a path in the repository.
+        path: String,
+        /// Each mirror tried, in order, and why it didn't give the file.
+        tried: Vec<(String, String)>,
+    },
+}

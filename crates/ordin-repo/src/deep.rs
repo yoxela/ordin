@@ -8,18 +8,17 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Cursor, Read};
-use std::path::Path;
 
-use ordin_archive::{MAX_FRAME, MAX_LICENSE_TEXT};
+use ordin_archive::MAX_LICENSE_TEXT;
 use ordin_core::{Digest, Facet};
 use ordin_manifest::Manifest;
 use ordin_tree::chunk::{ChunkIndex, ChunkRef, chunk_file};
 use ordin_tree::{File, FileDigests, Kind, Tree, TreePath};
 
 use crate::Error;
-use crate::index::{Entry, decompress};
+use crate::files::{Files, Needed};
+use crate::index::Entry;
 use crate::layout::RepoPath;
-use crate::verify::{object, read_at_most};
 
 /// What a deep check read, besides the packages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,24 +51,11 @@ pub(crate) struct Seen {
     pub(crate) contents: ContentCount,
 }
 
-/// Reads the chunk `chunk` from the repository `dir`: one zstd frame, as
-/// `FORMAT.md` says, that decompresses to the chunk's length, with the
-/// chunk's BLAKE3 digest.
-fn read_chunk(dir: &Path, chunk: &ChunkRef) -> Result<Vec<u8>, Error> {
-    let at = RepoPath::chunk(&chunk.digest);
-    let frame = read_at_most(dir, &at, MAX_FRAME)?;
-    let bytes = decompress(&frame, chunk.length).map_err(|e| Error::corrupt(&at, e))?;
-    if Digest::blake3(&bytes) != chunk.digest {
-        return Err(Error::corrupt(&at, "isn't the chunk its name says"));
-    }
-    Ok(bytes)
-}
-
 /// A file's content, read from the repository's chunks one at a time,
 /// each checked as it is read. The first error is kept, so it can be
 /// given instead of the I/O error the chunker sees.
 struct Content<'a> {
-    dir: &'a Path,
+    files: Files<'a>,
     chunks: std::slice::Iter<'a, ChunkRef>,
     current: Cursor<Vec<u8>>,
     seen: &'a mut BTreeSet<Digest>,
@@ -88,7 +74,7 @@ impl Read for Content<'_> {
             let Some(chunk) = self.chunks.next() else {
                 return Ok(0);
             };
-            match read_chunk(self.dir, chunk) {
+            match self.files.read(&Needed::Chunk(*chunk)) {
                 Ok(bytes) => {
                     self.seen.insert(chunk.digest);
                     self.current = Cursor::new(bytes);
@@ -116,7 +102,7 @@ struct At<'a> {
 /// index's chunking, which must give the same chunks. Each chunk is
 /// checked against its digest as it is read, so a file that isn't what
 /// its tree records is the chunk index's fault.
-fn check_file(dir: &Path, at: &At<'_>, file: &File, seen: &mut Seen) -> Result<(), Error> {
+fn check_file(files: Files<'_>, at: &At<'_>, file: &File, seen: &mut Seen) -> Result<(), Error> {
     let wrong = |why: String| {
         Error::corrupt(
             at.index_path,
@@ -131,7 +117,7 @@ fn check_file(dir: &Path, at: &At<'_>, file: &File, seen: &mut Seen) -> Result<(
         .chunks_of(&file.content, file.size)
         .map_err(|e| wrong(e.to_string()))?;
     let mut content = Content {
-        dir,
+        files,
         chunks: chunks.iter(),
         current: Cursor::new(Vec::new()),
         seen: &mut seen.chunks,
@@ -175,7 +161,7 @@ fn check_file(dir: &Path, at: &At<'_>, file: &File, seen: &mut Seen) -> Result<(
 /// says; or a file of the package can't be put together into what its
 /// tree records.
 pub(crate) fn check(
-    dir: &Path,
+    files: Files<'_>,
     entry: &Entry,
     manifest: &[u8],
     seen: &mut Seen,
@@ -183,28 +169,64 @@ pub(crate) fn check(
     let manifest_path = RepoPath::object(&entry.manifest);
     let (manifest, _) = Manifest::from_signed_bytes(manifest)
         .map_err(|e| Error::corrupt(&manifest_path, e.to_string()))?;
-    for text in manifest.license.texts.values() {
-        if seen.objects.insert(*text) {
-            read_at_most(dir, &RepoPath::object(text), MAX_LICENSE_TEXT)
-                .and_then(|bytes| object_is(text, &bytes))?;
-        }
-    }
+    let texts: Vec<Needed> = manifest
+        .license
+        .texts
+        .values()
+        .filter(|text| seen.objects.insert(**text))
+        .map(|text| Needed::AtMost {
+            digest: *text,
+            max: MAX_LICENSE_TEXT,
+        })
+        .collect();
     let index_path = RepoPath::object(&entry.chunk_index);
-    let bytes = object(dir, &entry.chunk_index, entry.chunk_index_size)?;
-    let (index, _) = ChunkIndex::from_canonical_bytes(&bytes)
+    let index = Needed::Object {
+        digest: entry.chunk_index,
+        size: entry.chunk_index_size,
+    };
+    let trees: Vec<_> = manifest
+        .facets
+        .iter()
+        .filter(|(_, listed)| seen.trees.insert((entry.chunk_index, listed.tree)))
+        .map(|(facet, listed)| {
+            let needed = Needed::AtMost {
+                digest: listed.tree,
+                max: ordin_tree::MAX_SIZE as u64,
+            };
+            (facet, listed, needed)
+        })
+        .collect();
+    files.expect(
+        texts
+            .iter()
+            .chain([&index])
+            .chain(trees.iter().map(|(_, _, tree)| tree))
+            .cloned(),
+    )?;
+    for text in &texts {
+        files.read(text)?;
+    }
+    let (index, _) = ChunkIndex::from_canonical_bytes(&files.read(&index)?)
         .map_err(|e| Error::corrupt(&index_path, e.to_string()))?;
-    for (facet, listed) in &manifest.facets {
-        if !seen.trees.insert((entry.chunk_index, listed.tree)) {
-            continue;
-        }
-        let tree_path = RepoPath::object(&listed.tree);
-        let bytes = read_at_most(dir, &tree_path, ordin_tree::MAX_SIZE as u64)?;
-        object_is(&listed.tree, &bytes)?;
-        let (tree, _) = Tree::from_canonical_bytes(&bytes)
-            .map_err(|e| Error::corrupt(&tree_path, e.to_string()))?;
+    for (facet, listed, tree) in &trees {
+        let (tree, _) = Tree::from_canonical_bytes(&files.read(tree)?)
+            .map_err(|e| Error::corrupt(tree.path(), e.to_string()))?;
         if seen.objects.insert(listed.tree) {
             seen.contents.trees += 1;
         }
+        // A file whose chunks the index doesn't list is refused below.
+        files.expect(
+            tree.entries()
+                .iter()
+                .filter_map(|file| match &file.kind {
+                    Kind::File(f) if !seen.files.contains(&(entry.chunk_index, f.content)) => {
+                        index.chunks_of(&f.content, f.size).ok()
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .map(Needed::Chunk),
+        )?;
         for file in tree.entries() {
             let Kind::File(f) = &file.kind else {
                 continue;
@@ -219,21 +241,9 @@ pub(crate) fn check(
                 facet,
                 path: &file.path,
             };
-            check_file(dir, &at, f, seen)?;
+            check_file(files, &at, f, seen)?;
         }
     }
     seen.contents.chunks = seen.chunks.len() as u64;
-    Ok(())
-}
-
-/// Checks that `bytes`, read from `objects/`, have the BLAKE3 digest
-/// `digest` that names them.
-fn object_is(digest: &Digest, bytes: &[u8]) -> Result<(), Error> {
-    if Digest::blake3(bytes) != *digest {
-        return Err(Error::corrupt(
-            RepoPath::object(digest),
-            "isn't the object its name says",
-        ));
-    }
     Ok(())
 }
