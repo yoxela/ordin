@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod repo {
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
     use serde_json::Value;
@@ -718,6 +718,21 @@ mod repo {
         );
     }
 
+    /// The first regular file below `dir`, in name order.
+    fn first_file(dir: &Path) -> PathBuf {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        let first = entries.into_iter().next().unwrap();
+        if first.is_dir() {
+            first_file(&first)
+        } else {
+            first
+        }
+    }
+
     /// The pin of `repo`'s first root.
     fn pin(d: &Path) -> String {
         ordin_repo::RootPin::of(&fs::read(d.join("repo/metadata/1.root.json")).unwrap()).to_string()
@@ -762,6 +777,33 @@ mod repo {
         assert_eq!(j["stale"], serde_json::json!([]));
         assert_eq!(j["versions"]["timestamp"], 2);
         assert!(d.join("trust/pin").is_file());
+        assert_eq!(j["contents"], serde_json::Value::Null);
+
+        // A deep check also reads everything a host would install.
+        let out = verify(&["--deep"]);
+        ok(&out);
+        let text = stdout(&out);
+        assert!(text.contains("\ncontents: "), "{text}");
+        assert!(text.contains(" chunk"), "{text}");
+        let out = verify(&["--deep", "--json"]);
+        ok(&out);
+        let contents = &json(&out)["contents"];
+        assert_eq!(contents["trees"], 1, "{contents}");
+        assert!(contents["files"].as_u64().unwrap() >= 1, "{contents}");
+        assert!(contents["chunks"].as_u64().unwrap() >= 1, "{contents}");
+        // A changed chunk is refused by it, and only by it.
+        let chunk = first_file(&d.join("repo/chunks"));
+        let good = fs::read(&chunk).unwrap();
+        let mut bad = good.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        fs::write(&chunk, &bad).unwrap();
+        ok(&verify(&[]));
+        let out = verify(&["--deep"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains("chunks/"), "{}", stderr(&out));
+        fs::write(&chunk, &good).unwrap();
+        ok(&verify(&["--deep"]));
+
         // The kept state is for this root only.
         let other = format!("sha256:{}", "0".repeat(64));
         let out = ordin(

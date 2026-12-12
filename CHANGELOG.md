@@ -13,6 +13,29 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-312: automated tests that rollback, freeze, mix-and-match and tampered-file attacks are each refused. Each attack is played either by a mirror, which serves old, mismatched or changed files, or by a thief of the online keys, who can sign new metadata but not the offline roles or a package. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients.
+  - **Snapshots never go back.** A host refuses metadata whose `index` role lists any of these:
+    - a snapshot named earlier than the one it trusts
+    - another index file for the snapshot it trusts
+    - a snapshot named more than 5 minutes after its clock
+    - a name that isn't a snapshot name
+    - no index file, from a repository whose `index` role it trusts
+
+    Nothing fetched in such a refresh is kept. TUF can't refuse an older snapshot that someone holding the online keys lists again under new metadata versions, and a host now can. The limit on future names stops a forged name holding every later snapshot off.
+  - `ordin repo verify --deep` also reads everything a host would fetch to install each package of the current snapshot:
+    - its chunk index, license texts and trees;
+    - each of its files, put together from its chunks;
+    - each chunk, checked as a frame of the format, against its length and against its digest;
+    - each file, checked against its tree's size, BLAKE3 and fs-verity digests, then cut again with the chunk index's chunking, which must give the chunks listed.
+
+    `--json` adds `contents` (`trees`, `files`, `bytes`, `chunks`), or null without `--deep`; the text adds a `contents:` line. Without `--deep` it reads what it read before.
+  - The attacks tested:
+    - **Rollback** of the timestamp by a mirror; of the snapshot, `index` and `targets` metadata, and of the snapshot itself, by a thief of the online keys; and to a root the host has moved past.
+    - **Freeze** on metadata a mirror goes on serving after it expires.
+    - **Mix-and-match** of the snapshot, `index` and `targets` metadata, the index file, the grants and a shard with those of other versions.
+    - **Tampering** with a chunk, a tree, a chunk index or a license text, and a chunk index swapped by a thief of the online keys, which a deep check refuses.
+  - `ordin-repo`: `Depth`, which `verify` takes, and `ContentCount`, in `Checked`'s new `contents`.
+
 - ORD-311: publisher signing with offline keys and thresholds. A new root or `targets` version is drafted without any offline key, signed offline one key at a time, and applied with the online keys. The rules are in `ordin-repo`'s `FORMAT.md`, under Offline changes.
   - **Thresholds** for `root` and `targets`: 1 to 16 keys each, of which a threshold must sign (1 of 1 by default). `ordin repo init` takes `--root-key` and `--targets-key` once per key, with `--root-threshold N` and `--targets-threshold N`; `ordin repo grants` takes `--targets-key` once per key that signs.
   - `ordin repo root DIR --out DRAFT [--root-key PUB]... [--root-threshold N] [--targets-key PUB]... [--targets-threshold N] [--snapshot-key PUB] [--timestamp-key PUB] [--json]` drafts the next root: new keys or thresholds, new online keys, or the same ones renewed. It takes public key files only, and changes nothing in the repository.
@@ -142,6 +165,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Fixed
 
+- ORD-312: a host's trusted state kept every version of the `index` metadata it had ever trusted, one file per publish, where `ordin-repo`'s `FORMAT.md` says it keeps the newest. It now keeps only the version the trusted snapshot lists, and removes older ones left by an earlier refresh.
 - ORD-303: repository commands refused for their keys wrote files first. `ordin repo publish` wrote the package's chunks, objects, shards and the snapshot's index file before checking the online keys, so a retry in the same second failed with "already exists". `ordin repo init` wrote the empty snapshot and the grants file before checking that each role has its own keys and that each threshold can be met, so the directory was no longer empty and every retry failed until it was cleaned by hand. `ordin repo grants` and `ordin repo targets` wrote the new grants file before checking their keys. Each now checks every key it is given against what the repository trusts before it writes anything, so a refused run leaves the repository as it was, and a retry with the right keys succeeds at once. `ordin repo apply` already did. `ordin repo grants` also refuses a `targets` key given twice, and fewer `targets` keys than the threshold, with a message that says so, where before only the final check against the signed result found it. `ordin-tuf` adds `check_init_keys`, `check_online_keys` and `check_grant_keys`, which `init`, `publish` and `grants` use too.
 - `ordin image` could return while its loop device was still listed. `losetup --detach` succeeds even while something else still has the device open, most likely udev probing it after it was attached, and the kernel then detaches it only when that last user closes it. CI's fs-verity job saw it three times in a few days, on both machines, each time right after a request that can't be met: the detach had been deferred (`AUTOCLEAR`), no ext4 file system was alive on the device, and it was gone 21 ms later. `ordin image` now waits after the detach, for up to five seconds, until `/sys/block/loopN/loop/backing_file` is gone. If it isn't by then, it says so in a warning, on standard error and in a new `warnings` array in `--json`, also when the request can't be met; nothing is left to do, because the kernel detaches the device by itself. The root-only test still checks that nothing is left attached, and when it finds something it now shows the device's `AUTOCLEAR` flag, whether an ext4 file system is still alive on it, its holders and the processes that have it open, and whether it went away by itself within five seconds.
 - `ordin-archive` read a chunk whose zstd frame needs a window larger than 16 MiB, which its `FORMAT.md` forbids and `ordin repo publish` refused. The reader decompresses each frame in one call, straight into the chunk's buffer, and that call ignores zstd's `WindowLogMax`; it now checks the window in the frame's header first, as `ordin-repo` already did. The writer never made such frames. `ordin-archive` exports the check as `zstd_window`, with `WINDOW_LOG_MAX`, and `ordin-repo` uses them instead of its own copies.

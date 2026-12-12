@@ -16,6 +16,7 @@
 //! before until `timestamp.json`, written last, is replaced. A publish
 //! interrupted at any point leaves only files that nothing refers to yet.
 
+mod deep;
 mod draft;
 mod error;
 mod gc;
@@ -27,6 +28,7 @@ mod output;
 mod publish;
 mod verify;
 
+pub use deep::ContentCount;
 pub use draft::{apply, draft_root, draft_targets};
 pub use error::Error;
 pub use gc::{Collected, DEFAULT_GRACE_DAYS, DEFAULT_WINDOW_DAYS, Retention, Swept, collect};
@@ -41,4 +43,4 @@ pub use ordin_tuf::{
 pub use ordin_tuf::{Freshness, RootPin, Stale, Versions};
 pub use output::{Created, Kind, Listed, Output};
 pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};
-pub use verify::{Checked, verify};
+pub use verify::{Checked, Depth, verify};
