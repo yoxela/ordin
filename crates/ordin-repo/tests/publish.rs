@@ -2629,14 +2629,15 @@ mod publish {
 
             #[test]
             fn a_mirror_cant_freeze_a_host_on_old_metadata() {
-                // Online metadata that lasts 2 seconds, which a mirror goes
-                // on serving unchanged.
+                // Online metadata that lasts 10 seconds, long enough for the
+                // first check on a slow disk, which a mirror goes on
+                // serving unchanged.
                 let repo = Repo::new();
                 let one = web(&repo, "1.0", 1, &[&repo.signer]);
                 let life = Lifetimes {
-                    index: SignedDuration::from_secs(2),
-                    snapshot: SignedDuration::from_secs(2),
-                    timestamp: SignedDuration::from_secs(2),
+                    index: SignedDuration::from_secs(10),
+                    snapshot: SignedDuration::from_secs(10),
+                    timestamp: SignedDuration::from_secs(10),
                     ..Lifetimes::default()
                 };
                 let at = Timestamp::now().max(repo.at(1));
@@ -2651,7 +2652,7 @@ mod publish {
                 .unwrap();
                 let host = Host::new();
                 host.check(&repo).unwrap();
-                let expired = at.checked_add(SignedDuration::from_secs(3)).unwrap();
+                let expired = at.checked_add(SignedDuration::from_secs(11)).unwrap();
                 std::thread::sleep(expired.duration_since(Timestamp::now()).unsigned_abs());
                 let e = host.check(&repo).unwrap_err();
                 assert!(
@@ -3310,13 +3311,18 @@ mod publish {
 
             #[test]
             fn expired_metadata_is_used_only_if_allowed_and_no_mirror_has_better() {
+                // Two mirrors that had the same empty repository: one has
+                // a snapshot since, and the other a different one, whose
+                // online metadata lasts 10 seconds. Nothing is published
+                // on top of that, so a slow disk can't fail the test.
                 let repo = Repo::new();
                 let copies = tempfile::tempdir().unwrap();
                 let old = copies.path().join("old");
-                // Online metadata that lasts 2 seconds, then newer.
+                copy_dir(&repo.path, &old);
                 let one = web(&repo, "1.0", 1, &[&repo.signer]);
                 let two = web(&repo, "2.0", 2, &[&repo.signer]);
-                let short = SignedDuration::from_secs(2);
+                repo.publish(&[two], 2).unwrap();
+                let short = SignedDuration::from_secs(10);
                 let life = Lifetimes {
                     index: short,
                     snapshot: short,
@@ -3325,7 +3331,7 @@ mod publish {
                 };
                 let at = Timestamp::now().max(repo.at(1));
                 publish(
-                    &mut LocalDir::open(&repo.path).unwrap(),
+                    &mut LocalDir::open(&old).unwrap(),
                     &[one],
                     &repo.online(),
                     &repo.sigstore,
@@ -3333,9 +3339,7 @@ mod publish {
                     &life,
                 )
                 .unwrap();
-                copy_dir(&repo.path, &old);
-                repo.publish(&[two], 10).unwrap();
-                let expired = at.checked_add(SignedDuration::from_secs(3)).unwrap();
+                let expired = at.checked_add(SignedDuration::from_secs(11)).unwrap();
                 std::thread::sleep(expired.duration_since(Timestamp::now()).unsigned_abs());
 
                 let ca = Ca::new();
@@ -3351,6 +3355,8 @@ mod publish {
                     matches!(&e, Error::Tuf(ordin_tuf::Error::Stale { role }) if role == "timestamp"),
                     "{e}"
                 );
+                // It is asked once: stale metadata wasn't allowed.
+                assert_eq!(paths(&stale, "metadata/timestamp.json").len(), 1);
                 // Refused with another that has nothing, each with why.
                 let e = host.check(&ca, &[&stale, &down]).unwrap_err();
                 let Error::Mirrors(mirrors) = &e else {
