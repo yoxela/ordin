@@ -8,10 +8,23 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 - serde, serde_core and serde_derive 1.0.230, in the workspace and the fuzz targets: 1.0.229 was yanked on 2026-12-08, with no advisory, and `cargo deny` refuses yanked versions.
 - serde_json 1.0.157, in the workspace and the fuzz targets, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650: a `RawValue` deserialized from a `Map` could hold more than one JSON value, and a `"$serde_json::private::RawValue"` key let crafted input overflow the stack past the nesting limit. Both need serde_json's `raw_value` feature, which no dependency of Ordin enables on any target, so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
-- curve25519-dalek 5.1.0, for RUSTSEC-2026-0620: its AVX-512 backend could compute a scalar multiplication on an attacker-chosen point wrongly. Ordin never builds that backend (no `curve25519_dalek_backend` setting, AVX-512 target features or `target-cpu=native`), so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
+- curve25519-dalek 5.1.0, in the workspace and the fuzz targets, for RUSTSEC-2026-0620: its AVX-512 backend could compute a scalar multiplication on an attacker-chosen point wrongly. Ordin never builds that backend (no `curve25519_dalek_backend` setting, AVX-512 target features or `target-cpu=native`), so 0.1.1 and earlier aren't affected; `cargo deny` refuses the old version.
 - pin-project-lite 0.2.19, in the workspace and the fuzz targets: 0.2.7 to 0.2.18 were yanked because the macro accepted `project_replace` together with `PinnedDrop`, which is unsound (pin-project-lite#100). No source file of a locked dependency uses both; `cargo deny` refuses the yanked versions.
 
 ### Added
+
+- ORD-320: repositories over HTTPS, from any number of mirrors, none of them trusted. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients.
+  - `ordin repo verify` takes an `https://` URL as well as a directory, with `--deep` too:
+    - `--mirror URL`, once for each, names other URLs the repository is served at.
+    - `--download-dir DIR` keeps what was downloaded, so that a check that was interrupted fetches only what it still lacks when it is run again. The directory is made owner-only, and refused if others may write to it, it belongs to another user, or another download is using it. Without it, files go to a temporary directory that never holds more than one package's chunks.
+    - Each mirror passed over is warned about, with why, and listed in `--json`'s new `passed_over`, which is empty for a directory.
+  - **Mirrors:** the fastest is asked first, and the next on any error. Metadata comes from one mirror at a time, so a stale or broken one is passed over as a whole; any other file comes from whichever mirror gives the right bytes.
+  - **Resuming:** a download that stops continues with a range request, on another mirror if need be. If a file put together from several responses fails its check, it is fetched again whole from one mirror.
+  - **Limits:** 8 files at once, and at most 128 MiB of them in memory. Each file has a size limit, each request a limit on connecting (10 seconds), on silence (30 seconds) and on its whole length, and each mirror 5 minutes for all its metadata.
+  - **TLS:** only `https://`, checked against the system's CA certificates. Redirects aren't followed, proxies in the environment aren't used, and encoded answers are refused.
+  - `ordin-fetch`: `Remote`, `Options`, `Want` and `Metadata`, and a fuzz target for the `Content-Range` header. `ordin-repo`: `verify_remote`, `PassedOver`, in `Checked`'s new `passed_over`, and the errors `Fetch` and `Mirrors`.
+  - `cargo xtask check-layers` refuses `ordin-fetch` and `reqwest` in `ordind`, which runs as root.
+  - New test-only dependencies: `rcgen` (MIT OR Apache-2.0), and `rustls` directly.
 
 - ORD-312: automated tests that rollback, freeze, mix-and-match and tampered-file attacks are each refused. Each attack is played either by a mirror, which serves old, mismatched or changed files, or by a thief of the online keys, who can sign new metadata but not the offline roles or a package. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients.
   - **Snapshots never go back.** A host refuses metadata whose `index` role lists any of these:

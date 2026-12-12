@@ -16,6 +16,7 @@ getrandom.workspace = true
 jiff.workspace = true
 ordin-archive = { path = "../ordin-archive" }
 ordin-core = { path = "../ordin-core" }
+ordin-fetch = { path = "../ordin-fetch" }
 ordin-manifest = { path = "../ordin-manifest" }
 ordin-sign = { path = "../ordin-sign" }
 ordin-tree = { path = "../ordin-tree" }
@@ -24,11 +25,13 @@ ordin-version = { path = "../ordin-version" }
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 toml.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+rustls.workspace = true
 # Only for its staging trusted root, which a bundle must fail against.
 sigstore-verify.workspace = true
 

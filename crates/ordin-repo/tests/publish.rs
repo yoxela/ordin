@@ -2,9 +2,14 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! Making a repository and publishing to it (ORD-300), its grants
-//! (ORD-301), and retention and garbage collection (ORD-302), checked as a
+//! (ORD-301), retention and garbage collection (ORD-302), and checking one
+//! from its mirrors over HTTPS (ORD-320). What is published is checked as a
 //! client would read the result: through the TUF chain, to the grants, the
 //! index file, its shards, and each object and chunk they name.
+
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/server/mod.rs"]
+mod server;
 
 #[cfg(test)]
 mod publish {
@@ -2987,6 +2992,476 @@ mod publish {
                 let (index, _) =
                     ChunkIndex::from_canonical_bytes(&repo.object(&entry.chunk_index)).unwrap();
                 index.get(content).is_some()
+            }
+        }
+
+        /// Checking a repository from its mirrors, over HTTPS (ORD-320).
+        mod remote {
+            use super::*;
+            use crate::server::{Ca, Reply, Request, Server};
+            use ordin_fetch::{Options, Remote};
+            use ordin_repo::PassedOver;
+            use std::os::unix::fs::PermissionsExt;
+            use std::time::Duration;
+
+            /// A host, which keeps its trusted state and downloads.
+            struct Host {
+                dir: tempfile::TempDir,
+                pin: RootPin,
+                sigstore: TrustedRoot,
+                freshness: Freshness,
+                depth: Depth,
+            }
+
+            impl Host {
+                fn new(repo: &Repo) -> Self {
+                    Self {
+                        dir: tempfile::tempdir().unwrap(),
+                        pin: pin(repo),
+                        sigstore: TrustedRoot::public_good().unwrap(),
+                        freshness: Freshness::Enforce,
+                        depth: Depth::Packages,
+                    }
+                }
+
+                fn downloads(&self) -> PathBuf {
+                    self.dir.path().join("downloads")
+                }
+
+                fn check_to(
+                    &self,
+                    remote: &Remote,
+                    downloads: Option<&Path>,
+                ) -> Result<Checked, Error> {
+                    ordin_repo::verify_remote(
+                        remote,
+                        downloads,
+                        &self.dir.path().join("state"),
+                        &self.pin,
+                        self.freshness,
+                        &self.sigstore,
+                        self.depth,
+                    )
+                }
+
+                /// Checks what `servers` serve, each called first in turn.
+                fn check(&self, ca: &Ca, servers: &[&Server]) -> Result<Checked, Error> {
+                    self.check_to(&remote(ca, servers), Some(&self.downloads()))
+                }
+            }
+
+            fn remote(ca: &Ca, servers: &[&Server]) -> Remote {
+                let urls: Vec<_> = servers.iter().map(|s| s.url().parse().unwrap()).collect();
+                let options = Options {
+                    pause: Duration::from_millis(1),
+                    roots: Some(vec![ca.der()]),
+                    ..Options::default()
+                };
+                Remote::new(&urls, options).unwrap()
+            }
+
+            /// A mirror of the directory `dir` that is slower to answer
+            /// for its timestamp than one that isn't `slow`, and answers
+            /// what `instead` gives for a request, if anything.
+            fn mirror(
+                ca: &Ca,
+                dir: &Path,
+                slow: bool,
+                instead: impl Fn(&Request) -> Option<Reply> + Send + Sync + 'static,
+            ) -> Server {
+                let dir = dir.to_owned();
+                Server::start(ca, move |r| {
+                    if slow && r.path == "metadata/timestamp.json" {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    if let Some(reply) = instead(r) {
+                        return reply;
+                    }
+                    match fs::read(dir.join(&r.path)) {
+                        Ok(bytes) => Reply::file(&bytes, r),
+                        Err(_) => Reply::status(404),
+                    }
+                })
+            }
+
+            /// The paths requested below `top`, sorted.
+            fn paths(server: &Server, top: &str) -> Vec<String> {
+                let mut paths: Vec<String> = server
+                    .requests()
+                    .into_iter()
+                    .map(|r| r.path)
+                    .filter(|p| p.starts_with(top))
+                    .collect();
+                paths.sort_unstable();
+                paths
+            }
+
+            /// Two packages with a license text that share a file, so also
+            /// its chunks, and each have one of their own.
+            fn two_packages() -> Repo {
+                let repo = Repo::new();
+                let shared = noise(9, 5000);
+                let files = [("one", 1), ("two", 2)].map(|(name, seed)| {
+                    let bytes = licensed(
+                        name,
+                        "1.0",
+                        vec![file("/shared", &shared), file("/own", &noise(seed, 5000))],
+                        "",
+                        &BTreeMap::from([("MIT".to_owned(), b"a license".to_vec())]),
+                        &[&repo.signer],
+                    );
+                    repo.add(&format!("{name}.ordin"), &bytes)
+                });
+                repo.publish(&files, 1).unwrap();
+                repo
+            }
+
+            #[test]
+            fn a_remote_repository_is_checked_as_a_local_one_is() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let server = Server::directory(&ca, &repo.path);
+                let mut host = Host::new(&repo);
+                assert_eq!(host.check(&ca, &[&server]).unwrap(), check(&repo).unwrap());
+                // Nothing is fetched that isn't read.
+                assert_eq!(paths(&server, "chunks/"), [""; 0]);
+                host.depth = Depth::Contents;
+                let checked = host.check(&ca, &[&server]).unwrap();
+                assert_eq!(checked, deep(&repo).unwrap());
+                assert_eq!(checked.passed_over, []);
+                // Everything came once, into the repository's own layout.
+                let files = repo.files();
+                for top in ["objects/", "chunks/"] {
+                    let published: Vec<&String> =
+                        files.keys().filter(|p| p.starts_with(top)).collect();
+                    let fetched = paths(&server, top);
+                    assert!(!fetched.is_empty());
+                    let mut once = fetched.clone();
+                    once.dedup();
+                    assert_eq!(fetched, once, "{top}");
+                    for path in &fetched {
+                        assert!(published.contains(&path), "{path}");
+                        assert_eq!(
+                            fs::read(host.downloads().join(path)).unwrap(),
+                            files[path],
+                            "{path}"
+                        );
+                    }
+                }
+                let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode(&host.downloads()), 0o700);
+                assert_eq!(mode(&host.downloads().join("objects")), 0o700);
+            }
+
+            #[test]
+            fn a_check_run_again_fetches_only_what_it_lacks() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let chunk = {
+                    let files = repo.files();
+                    files
+                        .keys()
+                        .find(|p| p.starts_with("chunks/"))
+                        .unwrap()
+                        .clone()
+                };
+                let mut host = Host::new(&repo);
+                host.depth = Depth::Contents;
+                // One chunk is missing, so the first check fails.
+                let missing = chunk.clone();
+                let broken = mirror(&ca, &repo.path, false, move |r| {
+                    (r.path == missing).then(|| Reply::status(404))
+                });
+                let e = host.check(&ca, &[&broken]).unwrap_err();
+                assert!(matches!(e, Error::Fetch(_)), "{e}");
+                assert!(
+                    e.to_string()
+                        .starts_with(&format!("{chunk}: {}", broken.url())),
+                    "{e}"
+                );
+                assert!(!host.downloads().join(&chunk).exists());
+                // What had arrived isn't fetched again.
+                let had: BTreeSet<String> = repo
+                    .files()
+                    .into_keys()
+                    .filter(|p| host.downloads().join(p).exists())
+                    .collect();
+                assert!(had.len() > 5, "{had:?}");
+                let fine = Server::directory(&ca, &repo.path);
+                host.check(&ca, &[&fine]).unwrap();
+                assert!(paths(&fine, "chunks/").contains(&chunk));
+                let fetched = [paths(&fine, "chunks/"), paths(&fine, "objects/")].concat();
+                assert!(fetched.iter().all(|p| !had.contains(p)), "{fetched:?}");
+                // A file that was damaged since is fetched again, alone.
+                for damage in [&b"damaged"[..], b""] {
+                    fs::write(host.downloads().join(&chunk), damage).unwrap();
+                    let again = Server::directory(&ca, &repo.path);
+                    host.check(&ca, &[&again]).unwrap();
+                    assert_eq!(paths(&again, "chunks/"), std::slice::from_ref(&chunk));
+                    assert_eq!(paths(&again, "objects/"), [""; 0]);
+                }
+            }
+
+            #[test]
+            fn without_a_directory_one_packages_chunks_are_held_at_a_time() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let server = Server::directory(&ca, &repo.path);
+                let mut host = Host::new(&repo);
+                host.depth = Depth::Contents;
+                let checked = host.check_to(&remote(&ca, &[&server]), None).unwrap();
+                assert_eq!(checked, deep(&repo).unwrap());
+                // The shared file's chunks came once for each package.
+                let fetched = paths(&server, "chunks/");
+                let mut once = fetched.clone();
+                once.dedup();
+                assert!(once.len() < fetched.len(), "{fetched:?}");
+            }
+
+            #[test]
+            fn a_file_checked_once_isnt_fetched_again() {
+                // Small files aren't in a chunk index, so all three
+                // packages have the same one, and two the same tree too:
+                // the last read has nothing left to fetch.
+                let repo = Repo::new();
+                let files = [("one", "a"), ("two", "b"), ("three", "a")].map(|(name, own)| {
+                    let files = vec![
+                        file("/shared", &noise(9, 5000)),
+                        file("/own", own.as_bytes()),
+                    ];
+                    let bytes = package(name, "1.0", files, "", &[&repo.signer]);
+                    repo.add(&format!("{name}.ordin"), &bytes)
+                });
+                repo.publish(&files, 1).unwrap();
+                let indexes = ["one", "two", "three"].map(|name| entry(&repo, name).chunk_index);
+                assert_eq!(indexes, [indexes[0]; 3]);
+                let ca = Ca::new();
+                let server = Server::directory(&ca, &repo.path);
+                let mut host = Host::new(&repo);
+                host.depth = Depth::Contents;
+                let checked = host.check_to(&remote(&ca, &[&server]), None).unwrap();
+                assert_eq!(checked, deep(&repo).unwrap());
+                let fetched = paths(&server, "chunks/");
+                let mut once = fetched.clone();
+                once.dedup();
+                assert_eq!(fetched, once);
+            }
+
+            #[test]
+            fn a_mirror_whose_metadata_is_broken_is_passed_over() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let broken = mirror(&ca, &repo.path, false, |r| {
+                    r.path
+                        .ends_with(".snapshot.json")
+                        .then(|| Reply::file(b"{}", r))
+                });
+                let fine = mirror(&ca, &repo.path, true, |_| None);
+                let checked = Host::new(&repo).check(&ca, &[&broken, &fine]).unwrap();
+                assert_eq!(checked.packages, 2);
+                let [passed] = checked.passed_over.as_slice() else {
+                    panic!("{:?}", checked.passed_over);
+                };
+                assert_eq!(passed.mirror, broken.url());
+                assert!(passed.why.starts_with("TUF metadata: "), "{}", passed.why);
+                // Its other files aren't asked for either.
+                assert_eq!(paths(&broken, "objects/"), [""; 0]);
+            }
+
+            #[test]
+            fn a_mirror_that_is_behind_the_trusted_state_is_passed_over() {
+                let repo = Repo::new();
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                repo.publish(&[one], 1).unwrap();
+                let copies = tempfile::tempdir().unwrap();
+                let old = copies.path().join("old");
+                copy_dir(&repo.path, &old);
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                repo.publish(&[two], 2).unwrap();
+                let ca = Ca::new();
+                let behind = mirror(&ca, &old, false, |_| None);
+                let fine = mirror(&ca, &repo.path, true, |_| None);
+                let host = Host::new(&repo);
+                host.check(&ca, &[&fine]).unwrap();
+                let checked = host.check(&ca, &[&behind, &fine]).unwrap();
+                assert_eq!(checked.snapshot, repo.current().index.snapshot);
+                assert_eq!(checked.passed_over.len(), 1);
+                assert_eq!(checked.passed_over[0].mirror, behind.url());
+            }
+
+            #[test]
+            fn a_wrong_file_comes_from_the_next_mirror() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let wrong = mirror(&ca, &repo.path, false, |r| {
+                    r.path
+                        .starts_with("objects/")
+                        .then(|| Reply::file(b"wrong", r))
+                });
+                let fine = mirror(&ca, &repo.path, true, |_| None);
+                let host = Host::new(&repo);
+                let checked = host.check(&ca, &[&wrong, &fine]).unwrap();
+                assert_eq!(checked, check(&repo).unwrap());
+                assert!(!paths(&wrong, "objects/").is_empty());
+                // Alone, it gives nothing.
+                let e = Host::new(&repo).check(&ca, &[&wrong]).unwrap_err();
+                assert!(matches!(e, Error::Fetch(_)), "{e}");
+            }
+
+            #[test]
+            fn expired_metadata_is_used_only_if_allowed_and_no_mirror_has_better() {
+                let repo = Repo::new();
+                let copies = tempfile::tempdir().unwrap();
+                let old = copies.path().join("old");
+                // Online metadata that lasts 2 seconds, then newer.
+                let one = web(&repo, "1.0", 1, &[&repo.signer]);
+                let two = web(&repo, "2.0", 2, &[&repo.signer]);
+                let short = SignedDuration::from_secs(2);
+                let life = Lifetimes {
+                    index: short,
+                    snapshot: short,
+                    timestamp: short,
+                    ..Lifetimes::default()
+                };
+                let at = Timestamp::now().max(repo.at(1));
+                publish(
+                    &mut LocalDir::open(&repo.path).unwrap(),
+                    &[one],
+                    &repo.online(),
+                    &repo.sigstore,
+                    at,
+                    &life,
+                )
+                .unwrap();
+                copy_dir(&repo.path, &old);
+                repo.publish(&[two], 10).unwrap();
+                let expired = at.checked_add(SignedDuration::from_secs(3)).unwrap();
+                std::thread::sleep(expired.duration_since(Timestamp::now()).unsigned_abs());
+
+                let ca = Ca::new();
+                let stale = mirror(&ca, &old, false, |_| None);
+                let down = mirror(&ca, &old, true, |r| {
+                    (r.path != "metadata/timestamp.json").then(|| Reply::status(503))
+                });
+                let fine = mirror(&ca, &repo.path, true, |_| None);
+                let mut host = Host::new(&repo);
+                // Refused alone, with the reason a local one gives.
+                let e = host.check(&ca, &[&stale]).unwrap_err();
+                assert!(
+                    matches!(&e, Error::Tuf(ordin_tuf::Error::Stale { role }) if role == "timestamp"),
+                    "{e}"
+                );
+                // Refused with another that has nothing, each with why.
+                let e = host.check(&ca, &[&stale, &down]).unwrap_err();
+                let Error::Mirrors(mirrors) = &e else {
+                    panic!("{e}");
+                };
+                let urls: Vec<&str> = mirrors.iter().map(|m| m.mirror.as_str()).collect();
+                assert_eq!(urls, [stale.url(), down.url()]);
+                assert!(
+                    e.to_string().starts_with(&format!(
+                        "no mirror's metadata can be used: {}: the timestamp metadata has expired",
+                        stale.url()
+                    )),
+                    "{e}"
+                );
+                // Allowed, but another mirror has better.
+                host.freshness = Freshness::AllowStale;
+                let checked = host.check(&ca, &[&stale, &fine]).unwrap();
+                assert_eq!(checked.stale, []);
+                assert_eq!(checked.snapshot, repo.current().index.snapshot);
+                let passed: Vec<&PassedOver> = checked.passed_over.iter().collect();
+                assert_eq!(passed.len(), 1);
+                assert_eq!(passed[0].mirror, stale.url());
+                // Allowed, and no mirror has better.
+                let mut host = Host::new(&repo);
+                host.freshness = Freshness::AllowStale;
+                let checked = host.check(&ca, &[&stale, &down]).unwrap();
+                assert_eq!(checked.stale.len(), 3);
+            }
+
+            #[test]
+            fn trouble_with_the_trusted_state_isnt_blamed_on_the_mirrors() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let (a, b) = (
+                    mirror(&ca, &repo.path, false, |_| None),
+                    mirror(&ca, &repo.path, true, |_| None),
+                );
+                let mut host = Host::new(&repo);
+                host.check(&ca, &[&a]).unwrap();
+                host.pin = RootPin::of(b"another root");
+                let before = b.requests().len();
+                let e = host.check(&ca, &[&a, &b]).unwrap_err();
+                assert!(
+                    matches!(e, Error::Tuf(ordin_tuf::Error::State { .. })),
+                    "{e}"
+                );
+                // Only the one request that timed it.
+                assert_eq!(b.requests().len(), before + 1);
+            }
+
+            #[test]
+            fn a_download_directory_must_be_this_users_alone() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let server = Server::directory(&ca, &repo.path);
+                let host = Host::new(&repo);
+                let downloads = host.downloads();
+                let refused = |why: &str| {
+                    let e = host.check(&ca, &[&server]).unwrap_err();
+                    assert_eq!(e.to_string(), format!("{}: {why}", downloads.display()));
+                    assert!(server.requests().is_empty());
+                };
+                fs::create_dir(&downloads).unwrap();
+                for mode in [0o720, 0o702, 0o777] {
+                    fs::set_permissions(&downloads, fs::Permissions::from_mode(mode)).unwrap();
+                    refused(
+                        "can be written by its group or others, so nothing is downloaded to it",
+                    );
+                }
+                fs::set_permissions(&downloads, fs::Permissions::from_mode(0o755)).unwrap();
+                let lock = fs::File::create(downloads.join(".ordin-repo.lock")).unwrap();
+                lock.lock().unwrap();
+                refused("another download is using it");
+                drop(lock);
+                fs::remove_dir_all(&downloads).unwrap();
+                let elsewhere = host.dir.path().join("elsewhere");
+                fs::create_dir(&elsewhere).unwrap();
+                symlink(&elsewhere, &downloads).unwrap();
+                refused("isn't a directory");
+                fs::remove_file(&downloads).unwrap();
+                fs::write(&downloads, "").unwrap();
+                let e = host.check(&ca, &[&server]).unwrap_err();
+                assert!(matches!(e, Error::Io { .. }), "{e}");
+                if !rustix::process::geteuid().is_root() {
+                    let e = host
+                        .check_to(&remote(&ca, &[&server]), Some(Path::new("/usr")))
+                        .unwrap_err();
+                    assert_eq!(
+                        e.to_string(),
+                        "/usr: belongs to another user, so nothing is downloaded to it"
+                    );
+                }
+            }
+
+            #[test]
+            fn what_an_interrupted_download_left_is_removed() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let server = Server::directory(&ca, &repo.path);
+                let host = Host::new(&repo);
+                let downloads = host.downloads();
+                fs::create_dir(&downloads).unwrap();
+                fs::write(downloads.join(".tmp-abc"), "half").unwrap();
+                fs::write(downloads.join("notes"), "mine").unwrap();
+                host.check(&ca, &[&server]).unwrap();
+                let mut names: Vec<_> = fs::read_dir(&downloads)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                names.sort_unstable();
+                assert_eq!(names, [".ordin-repo.lock", "notes", "objects"]);
             }
         }
     }

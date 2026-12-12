@@ -91,6 +91,10 @@ composefs-ioctls = { version = "=0.10.0", default-features = false }
 # The CRC-32 of a disk image's GPT headers and partition entries (ORD-231),
 # inside ordin-image. Already in the tree through flate2.
 crc32fast = "1.5.5"
+# Tests only (ORD-320): an HTTPS server that misbehaves, with certificates
+# made as each test runs. rustls is the version reqwest uses.
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "aws_lc_rs"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs"] }
 # Tests only: reading tar archives as a second opinion on Ordin's own writer.
 tar = { version = "0.4.46", default-features = false }
 # TUF metadata (ORD-300), behind ordin-tuf. No default features: no HTTP
@@ -100,9 +104,10 @@ tough = { version = "=0.24.0", default-features = false }
 jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 url = "2.5.9"
-# HTTP for the TUF conformance suite's client (ORD-310), which only CI
-# runs and no release ships. Already in the tree through sigstore; no
-# default features, so plain HTTP/1 only, no proxy from the environment.
+# HTTPS (ORD-320), behind ordin-fetch, which adds rustls and HTTP/2; and
+# plain HTTP for the TUF conformance suite's client (ORD-310), which only
+# CI runs and no release ships. Already in the tree through sigstore. No
+# default features: no proxy from the environment.
 reqwest = { version = "0.13.5", default-features = false }
 # The Stream trait, for handing a fetched file to tough (ORD-310), inside
 # ordin-tuf. Already in the tree through tough; the trait only.

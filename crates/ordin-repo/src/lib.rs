@@ -19,6 +19,7 @@
 mod deep;
 mod draft;
 mod error;
+mod files;
 mod gc;
 pub mod grants;
 pub mod index;
@@ -26,6 +27,7 @@ mod layout;
 mod local;
 mod output;
 mod publish;
+mod remote;
 mod verify;
 
 pub use deep::ContentCount;
@@ -43,4 +45,5 @@ pub use ordin_tuf::{
 pub use ordin_tuf::{Freshness, RootPin, Stale, Versions};
 pub use output::{Created, Kind, Listed, Output};
 pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};
-pub use verify::{Checked, Depth, verify};
+pub use remote::PassedOver;
+pub use verify::{Checked, Depth, verify, verify_remote};

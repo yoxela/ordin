@@ -20,7 +20,7 @@ pub const LAYER_0_IO_DENYLIST: &[&str] =
 /// The privileged daemon.
 pub const ORDIND: &str = "ordind";
 /// Crates `ordind` may not depend on, directly or not: archive, decompression,
-/// ELF and solver code run in `ordin-helper` instead.
+/// ELF, solver and network code run in `ordin-helper` instead.
 pub const ORDIND_DENYLIST: &[&str] = &[
     "tar",
     "zstd",
@@ -36,6 +36,8 @@ pub const ORDIND_DENYLIST: &[&str] = &[
     "ordin-import",
     "ordin-install",
     "ordin-image",
+    "ordin-fetch",
+    "reqwest",
 ];
 
 /// The license a workspace crate must carry.
@@ -481,6 +483,24 @@ mod tests {
             f.violations()
                 .iter()
                 .any(|v| v.2.contains("ordind -> ordin-compose -> zstd"))
+        );
+        assert_eq!(f.rules_for("ordin-helper"), vec![]);
+    }
+
+    #[test]
+    fn ordind_may_not_fetch_but_the_helper_may() {
+        let f = Fixture::default()
+            .krate("ordind", Layer::Level(3))
+            .krate("ordin-helper", Layer::Level(3))
+            .krate("ordin-fetch", Layer::Level(1))
+            .third_party("reqwest")
+            .dep("ordind", "ordin-fetch", NORMAL)
+            .dep("ordind", "reqwest", NORMAL)
+            .dep("ordin-helper", "ordin-fetch", NORMAL)
+            .dep("ordin-helper", "reqwest", NORMAL);
+        assert_eq!(
+            f.rules_for("ordind"),
+            vec![Rule::OrdindDenylist, Rule::OrdindDenylist]
         );
         assert_eq!(f.rules_for("ordin-helper"), vec![]);
     }

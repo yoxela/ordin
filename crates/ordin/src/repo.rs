@@ -3,7 +3,7 @@
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
 //! grants` (ORD-301), `ordin repo gc` (ORD-302), `ordin repo verify`
-//! (ORD-310), and `ordin repo root`, `targets`, `sign` and `apply`
+//! (ORD-310, and over HTTPS ORD-320), and `ordin repo root`, `targets`, `sign` and `apply`
 //! (ORD-311): a repository in a local directory, as `ordin-repo` makes
 //! it, publishes to it, changes its grants and keys, collects its
 //! garbage, and checks it as a host would.
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
+use ordin_fetch::{Options, Remote, Url};
 use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
     Applied, Checked, Collected, Contents, Depth, Draft, Freshness, GrantKeys, GrantsSet,
@@ -112,8 +113,8 @@ pub struct Cleaned {
 /// What `ordin repo verify` checked.
 #[derive(Debug)]
 pub struct Verified {
-    /// The repository's directory.
-    pub dir: PathBuf,
+    /// The repository, as it was given.
+    pub repository: PathBuf,
     /// The root trusted.
     pub root: RootPin,
     /// Where the metadata that verified is kept, if anywhere.
@@ -123,20 +124,23 @@ pub struct Verified {
 }
 
 impl Verified {
-    /// A warning for each role whose metadata had expired, accepted only
-    /// because `--allow-stale` was given.
+    /// A warning for each mirror passed over, then for each role whose
+    /// metadata had expired, accepted only because `--allow-stale` was
+    /// given.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
-        self.checked
-            .stale
+        let passed_over = self
+            .checked
+            .passed_over
             .iter()
-            .map(|s| {
-                format!(
-                    "the {} metadata expired at {}; it was accepted only because --allow-stale was given",
-                    s.role, s.expired
-                )
-            })
-            .collect()
+            .map(|m| format!("the mirror {} was passed over: {}", m.mirror, m.why));
+        let stale = self.checked.stale.iter().map(|s| {
+            format!(
+                "the {} metadata expired at {}; it was accepted only because --allow-stale was given",
+                s.role, s.expired
+            )
+        });
+        passed_over.chain(stale).collect()
     }
 }
 
@@ -289,11 +293,34 @@ pub fn set_grants(args: &RepoGrantsArgs) -> Result<Granted> {
     })
 }
 
+/// The URL `repository` is, or `None` if it is a directory's path. A
+/// directory whose name looks like a URL is given as `./NAME`.
+fn url(repository: &Path) -> Result<Option<Url>> {
+    let Some(text) = repository.to_str() else {
+        return Ok(None);
+    };
+    let is_url = text.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    });
+    if !is_url {
+        return Ok(None);
+    }
+    // The URL isn't shown: it could hold a password.
+    let url = text
+        .parse()
+        .map_err(|e| anyhow::anyhow!("the repository's URL: {e}"))?;
+    Ok(Some(url))
+}
+
 /// Runs `ordin repo verify`.
 ///
 /// # Errors
 ///
-/// The `--trusted-root` file isn't a trusted root, no temporary directory
+/// A URL isn't one a repository can be at, `--mirror` or `--download-dir`
+/// is given for a directory, the `--trusted-root` file isn't a trusted root, no temporary directory
 /// could be made, or the repository doesn't verify.
 pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
     let sigstore = verify::trusted_root(args.trusted_root.as_deref())?;
@@ -316,9 +343,37 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
     } else {
         Depth::Packages
     };
-    let checked = ordin_repo::verify(&args.dir, &state, &args.root, freshness, &sigstore, depth)?;
+    let checked = if let Some(url) = url(&args.repository)? {
+        let mirrors: Vec<Url> = std::iter::once(url)
+            .chain(args.mirrors.iter().cloned())
+            .collect();
+        ordin_repo::verify_remote(
+            &Remote::new(&mirrors, Options::default())?,
+            args.download_dir.as_deref(),
+            &state,
+            &args.root,
+            freshness,
+            &sigstore,
+            depth,
+        )?
+    } else {
+        if !args.mirrors.is_empty() || args.download_dir.is_some() {
+            bail!(
+                "{}: is a directory's path; --mirror and --download-dir are for a repository at an https:// URL",
+                args.repository.display()
+            );
+        }
+        ordin_repo::verify(
+            &args.repository,
+            &state,
+            &args.root,
+            freshness,
+            &sigstore,
+            depth,
+        )?
+    };
     Ok(Verified {
-        dir: args.dir.clone(),
+        repository: args.repository.clone(),
         root: args.root,
         state: args.state.clone(),
         checked,

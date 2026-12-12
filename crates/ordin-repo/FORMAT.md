@@ -268,7 +268,7 @@ Kept snapshots are found from the current one back, through each index file's `p
 
 ## Clients
 
-A host reads a repository as TUF's client workflow says (ORD-310), and checks every package it takes against the grants of the snapshot it resolved from. `ordin repo verify` does both for every package of a local repository's current snapshot, and with `--deep` also reads everything a host would fetch to install them (ORD-312).
+A host reads a repository as TUF's client workflow says (ORD-310), and checks every package it takes against the grants of the snapshot it resolved from. `ordin repo verify` does both for every package of a repository's current snapshot, in a local directory or served over HTTPS, and with `--deep` also reads everything a host would fetch to install them (ORD-312).
 
 **No trust on first use.** A host trusts a repository from a root it pinned before fetching anything: `sha256:` and the 64 lowercase hex digits of the SHA-256 digest of one root version's exact bytes, any `metadata/N.root.json`. The first refresh fetches `1.root.json`, `2.root.json` and on until one has the pinned digest (at most 1,024), or takes the root file it is given, as an image that ships its repository's root does. Every later root must follow from it, each signed by a threshold of the keys of the one before and of its own. A pin that matches no root trusts nothing.
 
@@ -313,6 +313,16 @@ A package's manifest doesn't record its chunk index (see `ordin-archive`'s `FORM
 
 `ordin repo verify --deep` reads all of this for every package of the current snapshot. A file already put together with the same chunk index isn't put together again. Without `--deep`, it reads only what a host reads to resolve against the snapshot.
 
+**Mirrors.** A repository served over HTTPS is its directory, at the same paths below the repository's URL, from one or more mirrors (ORD-320). No mirror is trusted, so a bad one can only fail or be slow, up to a limit:
+- Only `https://` URLs are taken, without a user, password, `?` or `#` part. The server's certificate must be signed by one of the system's CAs. Redirects aren't followed, and proxies named in the environment aren't used.
+- With several mirrors, each is timed on `metadata/timestamp.json`, all at once, and the fastest is asked first. One that fails is asked after the others from then on.
+- Each refresh takes all of its metadata, the index file and the grants from one mirror. If any of it is refused, the next mirror is asked, so a mirror that is stale, behind what the host trusts, or broken is passed over as a whole, and reported. Expired metadata, if a person allows it, is used only when no mirror has any that hasn't expired.
+- Every other file comes from any mirror that gives the right one, checked as above before it is used or kept.
+- A download that stops is continued with a range request, from the same mirror or the next. If a file put together from several responses isn't the right one, it is fetched again whole from one mirror, so one mirror's wrong bytes can't spoil another's.
+- A server may answer 403, 404 or 410 for a file it doesn't have. An answer with a `Content-Encoding` is refused: a file is served as the bytes it is.
+
+A mirror needs nothing but a web server for static files. It should support range requests, and must not keep `timestamp.json` in a cache for long.
+
 **Conformance.** `ordin-tuf-conformance` is the client CI runs the TUF conformance suite against. Its known deviations, each `tough`'s and each failing closed, are listed with their reasons in that crate's `expected-failures`.
 
 ## Limits
@@ -331,5 +341,7 @@ A package's manifest doesn't record its chunk index (see `ordin-archive`'s `FORM
 | A key | 1 to 4,101 bytes: the longest atom a manifest allows, `file:` and a 4,096-byte path |
 | A draft | 1 MiB |
 | Keys of `root`, and of `targets` | 1 to 16 each |
+| Mirrors | 1 to 64 |
+| A metadata file, an index file or a grants file fetched from a mirror | 64 MiB |
 
 A reader refuses anything over a limit before reading on.
