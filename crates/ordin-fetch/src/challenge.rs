@@ -7,6 +7,10 @@
 /// The longest header value read.
 const MAX_LENGTH: usize = 8192;
 
+/// The most schemes and parameters one header may hold. Registries send
+/// four or five.
+const MAX_PARTS: usize = 64;
+
 /// One way a server takes credentials.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Challenge {
@@ -20,7 +24,9 @@ impl Challenge {
     /// Reads a header value: one or more challenges separated by commas,
     /// each a scheme and its `name=value` parameters, as RFC 9110 section
     /// 11.6.1 writes them, or `None` if it is anything else. A scheme
-    /// followed by a lone token, which no registry uses, is anything else.
+    /// followed by a lone token, which no registry uses, is anything else,
+    /// and so is a value of more than 8 KiB or of more than 64 schemes and
+    /// parameters.
     #[must_use]
     pub fn parse_all(value: &str) -> Option<Vec<Self>> {
         if value.len() > MAX_LENGTH {
@@ -28,7 +34,12 @@ impl Challenge {
         }
         let mut rest = value.trim_matches(BLANK);
         let mut all: Vec<Self> = Vec::new();
+        let mut parts = 0;
         while !rest.is_empty() {
+            parts += 1;
+            if parts > MAX_PARTS {
+                return None;
+            }
             let (name, after) = token(rest)?;
             if let Some(quoted) = after.trim_start_matches(BLANK).strip_prefix('=') {
                 let (text, after) = text(quoted.trim_start_matches(BLANK))?;
@@ -209,6 +220,20 @@ mod tests {
         assert_eq!(long.len(), MAX_LENGTH);
         assert!(Challenge::parse_all(&long).is_some());
         assert!(Challenge::parse_all(&format!("{long} ")).is_none());
+    }
+
+    #[test]
+    fn a_header_has_a_limited_number_of_parts() {
+        // Schemes and parameters count alike.
+        let schemes = |n: usize| vec!["Basic"; n].join(", ");
+        let parameters = |n: usize| format!("Basic {}", vec!["a=b"; n].join(", "));
+        let read = |text: &str| Challenge::parse_all(text);
+        assert_eq!(read(&schemes(64)).map(|all| all.len()), Some(64));
+        assert_eq!(read(&schemes(65)), None);
+        let most = read(&parameters(63)).unwrap();
+        assert_eq!(most.len(), 1);
+        assert_eq!(most[0].parameters.len(), 63);
+        assert_eq!(read(&parameters(64)), None);
     }
 
     #[test]

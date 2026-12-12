@@ -22,8 +22,9 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
   - **Redirects** are followed only for blobs read from a registry: at most 3, and only to `https://` URLs.
   - Nothing is removed from a registry.
   - `ordin-archive`: `Image`, `BlobHasher`, `PackTable::of_frames`. `ordin-fetch`: `Target`, `Content`, `Credentials`, `Place`, `Item`, and `Want`'s new `place`. `ordin-repo`: `push`, `check_target`, `Pushed`, `package_tag`.
+  - A registry's `WWW-Authenticate` header is refused if it is longer than 8 KiB or holds more than 64 schemes and parameters.
   - Fuzz targets for a registry's `WWW-Authenticate` header and for image manifests.
-  - CI's `registry` job pushes to the CNCF's registry (distribution 3.1.4, pinned by SHA-256, run as a plain program) and checks what it serves.
+  - CI's `registry` job pushes to the CNCF's registry (distribution 3.1.4, pinned by SHA-256, run as a plain program) and checks what it serves. The mutation job on pull requests may take 2 hours instead of 1.
   - New direct dependencies, both in the tree already: `bytes` and `http-body`.
 
 - ORD-320: repositories over HTTPS, from any number of mirrors, none of them trusted. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients.
