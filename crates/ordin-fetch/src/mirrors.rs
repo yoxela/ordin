@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::http::{Failure, Part, client, transfer};
+use crate::registry::{Access, Place, Registry, SCHEME};
 use crate::{Error, MAX_PARALLEL, Options};
 
 /// The most mirrors a repository may have.
@@ -32,7 +33,7 @@ const HELD_UNIT: u64 = 1 << 10;
 
 /// The slowest a file may arrive, in bytes a second, once
 /// [`Options::request`] has passed.
-const SLOWEST: u64 = 32 << 10;
+pub(crate) const SLOWEST: u64 = 32 << 10;
 
 /// Tells the right bytes of a file from any others, or says what is wrong
 /// with them.
@@ -44,6 +45,8 @@ pub struct Want {
     /// Where it is in the repository: names of ASCII letters, digits, `.`,
     /// `_` and `-`, separated by `/`, none starting with a `.`.
     pub path: String,
+    /// Where it is in a registry.
+    pub place: Place,
     /// The most bytes it may hold.
     pub max: u64,
     /// What it must pass.
@@ -54,6 +57,7 @@ impl fmt::Debug for Want {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Want")
             .field("path", &self.path)
+            .field("place", &self.place)
             .field("max", &self.max)
             .finish_non_exhaustive()
     }
@@ -64,6 +68,8 @@ impl fmt::Debug for Want {
 struct Mirror {
     /// Its URL, ending in `/`.
     url: Url,
+    /// The registry it is, if it is one, and not a web server.
+    registry: Option<Registry>,
     /// Whether it failed lately in a way another file would too: it is
     /// tried after the others.
     failing: AtomicBool,
@@ -79,12 +85,13 @@ struct Inner {
     held: Arc<Semaphore>,
 }
 
-/// A repository served over HTTPS by one or more mirrors.
+/// A repository served by one or more mirrors, each a web server or an OCI
+/// registry, over HTTPS.
 #[derive(Clone, Debug)]
 pub struct Remote(Arc<Inner>);
 
 /// The base URL `url`, ending in `/`, if a repository can be there.
-fn base(url: &Url) -> Result<Url, Error> {
+pub(crate) fn base(url: &Url) -> Result<Url, Error> {
     // A password is never shown, so not even in the error that refuses it.
     let mut shown = url.clone();
     if !url.username().is_empty() || url.password().is_some() {
@@ -95,8 +102,8 @@ fn base(url: &Url) -> Result<Url, Error> {
         url: shown.to_string(),
         why: why.to_owned(),
     };
-    if url.scheme() != "https" {
-        return Err(refused("isn't an https:// URL"));
+    if !matches!(url.scheme(), "https" | SCHEME) {
+        return Err(refused("isn't an https:// or oci:// URL"));
     }
     if shown != *url {
         return Err(refused("a repository's URL can't hold a user or password"));
@@ -130,7 +137,7 @@ impl Remote {
     /// # Errors
     ///
     /// There is no mirror, or more than [`MAX_MIRRORS`]; a URL isn't an
-    /// `https` one, is given twice, or has a user, password, `?` or `#`
+    /// `https` or `oci` one, is given twice, or has a user, password, `?` or `#`
     /// part; the options are out of range; or no HTTPS client could be
     /// made, for one because the system has no CA certificates.
     pub fn new(mirrors: &[Url], options: Options) -> Result<Self, Error> {
@@ -160,8 +167,18 @@ impl Remote {
                     why: "is given twice".to_owned(),
                 });
             }
+            let registry = if url.scheme() == SCHEME {
+                let registry = Registry::new(&url, Access::Pull, None, options.request);
+                Some(registry.map_err(|why| Error::Url {
+                    url: url.to_string(),
+                    why,
+                })?)
+            } else {
+                None
+            };
             known.push(Mirror {
                 url,
+                registry,
                 failing: AtomicBool::new(false),
                 rank: AtomicUsize::new(rank),
             });
@@ -331,32 +348,39 @@ impl Remote {
 }
 
 impl Inner {
-    /// How long a request for a file of at most `max` bytes may take.
-    fn time(&self, max: u64) -> Duration {
-        self.options
-            .request
-            .saturating_add(Duration::from_secs(max / SLOWEST))
+    /// The file at `url`, in `metadata/` or `snapshots/` of the mirror at
+    /// `base`. Always whole: a timestamp may be replaced between requests.
+    async fn named(&self, base: &Url, url: &Url, time: Duration) -> Result<Vec<u8>, Failure> {
+        let mirror = self.mirrors.iter().find(|m| m.url == *base);
+        if let Some(registry) = mirror.and_then(|m| m.registry.as_ref()) {
+            // Its name alone is its tag: none in one directory is in the
+            // other.
+            let tag = url.path().rsplit('/').next().unwrap_or_default();
+            return registry.named(&self.client, tag, MAX_FETCH, time).await;
+        }
+        let mut part = Part::default();
+        transfer(&self.client, url, &mut part, MAX_FETCH, time).await?;
+        Ok(part.bytes)
     }
 
     /// How long mirror `n` takes to give its timestamp, if it does.
     async fn probe(&self, n: usize) -> Option<Duration> {
-        let url = self
-            .mirrors
-            .get(n)?
-            .url
-            .join("metadata/timestamp.json")
-            .ok()?;
+        let mirror = self.mirrors.get(n)?;
+        let time = self.options.probe;
         let start = Instant::now();
-        let mut part = Part::default();
-        transfer(
-            &self.client,
-            &url,
-            &mut part,
-            ordin_tuf::MAX_ROOT,
-            self.options.probe,
-        )
-        .await
-        .ok()?;
+        match &mirror.registry {
+            Some(registry) => {
+                let asked = registry.manifest(&self.client, "timestamp.json", time);
+                tokio::time::timeout(time, asked).await.ok()?.ok()?;
+            }
+            None => {
+                let url = mirror.url.join("metadata/timestamp.json").ok()?;
+                let mut part = Part::default();
+                transfer(&self.client, &url, &mut part, ordin_tuf::MAX_ROOT, time)
+                    .await
+                    .ok()?;
+            }
+        }
         Some(start.elapsed())
     }
 
@@ -368,36 +392,44 @@ impl Inner {
         want: &Want,
         part: &mut Part,
     ) -> Result<(), Failure> {
-        let url = mirror
-            .url
-            .join(&want.path)
-            .map_err(|e| Failure::Refused(e.to_string()))?;
         let mut pause = self.options.pause;
         let mut left = self.options.attempts;
         // Whether all of `part` came from this mirror.
         let mut own = part.bytes.is_empty();
         loop {
             left = left.saturating_sub(1);
-            let failure =
-                match transfer(&self.client, &url, part, want.max, self.time(want.max)).await {
-                    Ok(()) => match (want.check)(&part.bytes) {
-                        Ok(()) => return Ok(()),
-                        Err(why) => {
-                            let joined = std::mem::take(part).joined;
-                            if !joined || own {
-                                return Err(Failure::Refused(why));
-                            }
-                            // It may be another mirror's part that is wrong:
-                            // ask this one for all of it, once, however many
-                            // requests are left.
-                            own = true;
-                            left = left.max(1);
-                            continue;
+            let time = self.options.time(want.max);
+            let transferred = match &mirror.registry {
+                Some(registry) => {
+                    let (place, max) = (&want.place, want.max);
+                    registry
+                        .transfer(&self.client, place, part, max, time)
+                        .await
+                }
+                None => match mirror.url.join(&want.path) {
+                    Ok(url) => transfer(&self.client, &url, part, want.max, time).await,
+                    Err(e) => Err(Failure::Refused(e.to_string())),
+                },
+            };
+            let failure = match transferred {
+                Ok(()) => match (want.check)(&part.bytes) {
+                    Ok(()) => return Ok(()),
+                    Err(why) => {
+                        let joined = std::mem::take(part).joined;
+                        if !joined || own {
+                            return Err(Failure::Refused(why));
                         }
-                    },
-                    Err(Failure::Broken(why)) => Failure::Broken(why),
-                    Err(other) => return Err(other),
-                };
+                        // It may be another mirror's part that is wrong:
+                        // ask this one for all of it, once, however many
+                        // requests are left.
+                        own = true;
+                        left = left.max(1);
+                        continue;
+                    }
+                },
+                Err(Failure::Broken(why)) => Failure::Broken(why),
+                Err(other) => return Err(other),
+            };
             if left == 0 {
                 return Err(failure);
             }
@@ -429,11 +461,9 @@ impl Metadata {
             if time.is_zero() {
                 return Err("the mirror took too long over its metadata".to_owned());
             }
-            // Always whole: a timestamp may be replaced between requests.
-            let mut part = Part::default();
-            let time = time.min(self.inner.time(MAX_FETCH));
-            match transfer(&self.inner.client, url, &mut part, MAX_FETCH, time).await {
-                Ok(()) => return Ok(Some(part.bytes)),
+            let time = time.min(self.inner.options.time(MAX_FETCH));
+            match self.inner.named(&self.base, url, time).await {
+                Ok(bytes) => return Ok(Some(bytes)),
                 Err(Failure::Missing(_)) => return Ok(None),
                 Err(Failure::Broken(_)) if left > 0 => {}
                 Err(failure) => return Err(failure.why()),

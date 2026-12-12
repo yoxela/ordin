@@ -13,6 +13,19 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-321: repositories in OCI registries. A registry holds a copy of a repository's directory, which stays the master. The layout and rules are in `ordin-repo`'s `FORMAT.md`, under OCI registries.
+  - `ordin repo push DIR oci://HOST/NAME [--registry-user NAME --registry-password-file FILE] [--json]` makes a registry a copy of a repository as it is now, after `init`, `publish`, `grants` or `apply`. It sends only what the registry lacks and moves `timestamp.json` last, so an interrupted push changes nothing for clients, and running it again finishes it.
+  - `ordin repo publish --oci URL`, with the same credentials, pushes after it publishes. It checks the registry first, so one that can't be written to for what it holds leaves the repository as it was. `--json` adds `pushed`, which is null without `--oci`.
+  - A push is refused if the registry holds another repository, a newer copy of this one, or another file under a name that never changes.
+  - `ordin repo verify` takes an `oci://HOST/NAME` URL, also for `--mirror`, beside `https://` ones. Chunks are fetched by range from the packages' chunk packs. Nothing a registry serves is trusted: every file passes the same checks as from a directory.
+  - **Credentials** are read from a file only its owner may read, are sent only to the registry and the token service it names, over HTTPS, and are in no output. A token is sent only to the registry, never to where it redirects. Registries are read anonymously; credentials for hosts come with ORD-322.
+  - **Redirects** are followed only for blobs read from a registry: at most 3, and only to `https://` URLs.
+  - Nothing is removed from a registry.
+  - `ordin-archive`: `Image`, `BlobHasher`, `PackTable::of_frames`. `ordin-fetch`: `Target`, `Content`, `Credentials`, `Place`, `Item`, and `Want`'s new `place`. `ordin-repo`: `push`, `check_target`, `Pushed`, `package_tag`.
+  - Fuzz targets for a registry's `WWW-Authenticate` header and for image manifests.
+  - CI's `registry` job pushes to the CNCF's registry (distribution 3.1.4, pinned by SHA-256, run as a plain program) and checks what it serves.
+  - New direct dependencies, both in the tree already: `bytes` and `http-body`.
+
 - ORD-320: repositories over HTTPS, from any number of mirrors, none of them trusted. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients.
   - `ordin repo verify` takes an `https://` URL as well as a directory, with `--deep` too:
     - `--mirror URL`, once for each, names other URLs the repository is served at.

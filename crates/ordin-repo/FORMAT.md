@@ -3,7 +3,7 @@
 
 # The repository, format 1
 
-A repository is a tree of static files. Any web server, object store or CDN can serve one, with no code running on the server. `ordin repo publish` is its only writer.
+A repository is a tree of static files. Any web server, object store or CDN can serve one, with no code running on the server. Its `ordin repo` commands are its only writers. An OCI registry can serve a copy of it (see OCI registries).
 
 This document is the reference for the tree and for the files Ordin defines in it. The parts it stores have their own references:
 - the manifest: `ordin-manifest`'s `SCHEMA.md`
@@ -266,9 +266,47 @@ Kept snapshots are found from the current one back, through each index file's `p
 
 **What it frees.** In format 1 a snapshot holds every package of the one before it, so a snapshot that leaves the window frees only its index file and the shards no kept snapshot shares. Objects and chunks are freed when a publish was interrupted, and, once a later format removes packages, when no kept snapshot holds a package any more.
 
+## OCI registries
+
+A repository can also be served from any registry that implements the [OCI distribution specification](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md) (ORD-321). `ordin repo push DIR oci://HOST/NAME` makes the registry's repository `NAME` a copy of the directory as it is now, and `ordin repo publish --oci URL` does so after it publishes.
+
+**The directory is the repository, and the registry a copy of it.** A registry has no lock, and no way to move a tag only if nobody else did. So nothing is ever published to a registry alone, and a push reads from the registry only to learn what it lacks and to refuse one it must not write to.
+
+**The tags.** Each file or package is one image, an OCI 1.1 artifact written as `ordin-archive`'s `FORMAT.md` says under The image manifest: canonical JSON, the empty config, and both digests in each descriptor.
+
+| Tag | Artifact type | Layers |
+| --- | --- | --- |
+| `blake3-<digest>`, the digest of a package's manifest | `application/vnd.ordin.package.v1` | The package's, as in its `.ordin` file |
+| `<sha256>.<name>.index.json`, a snapshot's index file | `application/vnd.ordin.snapshot.v1` | The index file, `application/vnd.ordin.snapshot-index.v1+json`; then its 256 shards in order of number, each `application/vnd.ordin.snapshot-shard.v1+zstd` |
+| `<sha256>.grants.json`, and the name of each file of `metadata/` | `application/vnd.ordin.repository-file.v1` | The file, `application/vnd.ordin.repository-file.v1+json` |
+
+- **Only `timestamp.json` moves.** Every other file's tag always means the same image. A package's tag always means the same package, and is written again only if the image there isn't complete.
+- **A package's chunks are in its chunk packs.** A client finds a chunk in the pack table of one of the package's facets and fetches its frame with a range request. So a chunk that two packages share, which the directory stores once, is stored for each of them in a registry.
+- **The packs are put together from `chunks/`.** The directory doesn't record the level its chunks were compressed at, so each pack table gives zstd level 19, Ordin's default. For a package written at another level, or whose chunks were already there from another package, the image's own digest isn't the one its `.ordin` file has. The package's identity is the same, because compression stays out of it.
+
+**What a push does.** It holds `.ordin-repo.lock`, and needs no repository key:
+1. **Read.** It loads the current snapshot and its grants through the TUF chain, as a publish does.
+2. **Check the registry.** It must be empty, or hold this repository: the same `1.root.json`, and either the same `timestamp.json` or one with a lower version. Anything else is refused, so a push never replaces another repository or a newer copy of this one. `ordin repo publish --oci` checks this before it publishes, too.
+3. **The packages** of the current snapshot: for each one the registry lacks, its blobs, then its tag. An image that is there is complete if it names every part its index entry and its manifest list, and as many packs as there are facets. Every object and chunk is checked against its name as it is read.
+4. **The snapshot,** then the grants file.
+5. **The metadata:** the current `targets.json`, `index.json` and `snapshot.json` versions, then every version of `root.json` in order. A tag of steps 4 and 5 that already has another image is an error, and is never replaced.
+6. **The timestamp,** last, after step 2's check again. If the registry's `timestamp.json` changed since, another push is running and this one stops.
+
+**What an interruption leaves.** Until step 6, every client sees the repository as it was. Running the push again sends only what is still missing. Two pushes at the same time can't be ruled out, because a registry can't compare and replace: step 6 makes the gap small, and the directory's lock rules out two from one directory.
+
+**Nothing is removed from a registry.** Deleting is optional in the specification, and registries do it differently. A registry's own retention rules must not remove a tag the current snapshot needs: its packages, its own, and the metadata's.
+
+**Who may ask.** Everything goes over `https://`, with the rules under Mirrors below for certificates and proxies.
+- **Reading** is anonymous: if the registry asks for a token, its token service is asked for one without credentials. Credentials for hosts come with ORD-322.
+- **Pushing** takes a user name and a password or access token, `--registry-user NAME --registry-password-file FILE`. The file is one line that only its owner may read or write. They are sent only to the registry, and to the token service it names, which must be at an `https://` URL.
+- **A token** is asked for this repository alone, to pull, or to pull and push, whatever the registry suggests. It is sent only to the registry: never to where a redirect or an upload's location leads, if that is another host.
+- Neither is ever in an error, a log or `--json`.
+
+**Redirects.** Many registries answer for a blob with the URL of a storage service. At most 3 redirects are followed, each to an `https://` URL, and only for a blob that is read: an image manifest must come from the registry itself. What comes back is checked as any other file is.
+
 ## Clients
 
-A host reads a repository as TUF's client workflow says (ORD-310), and checks every package it takes against the grants of the snapshot it resolved from. `ordin repo verify` does both for every package of a repository's current snapshot, in a local directory or served over HTTPS, and with `--deep` also reads everything a host would fetch to install them (ORD-312).
+A host reads a repository as TUF's client workflow says (ORD-310), and checks every package it takes against the grants of the snapshot it resolved from. `ordin repo verify` does both for every package of a repository's current snapshot, in a local directory, or served over HTTPS or from an OCI registry, and with `--deep` also reads everything a host would fetch to install them (ORD-312).
 
 **No trust on first use.** A host trusts a repository from a root it pinned before fetching anything: `sha256:` and the 64 lowercase hex digits of the SHA-256 digest of one root version's exact bytes, any `metadata/N.root.json`. The first refresh fetches `1.root.json`, `2.root.json` and on until one has the pinned digest (at most 1,024), or takes the root file it is given, as an image that ships its repository's root does. Every later root must follow from it, each signed by a threshold of the keys of the one before and of its own. A pin that matches no root trusts nothing.
 
@@ -313,15 +351,15 @@ A package's manifest doesn't record its chunk index (see `ordin-archive`'s `FORM
 
 `ordin repo verify --deep` reads all of this for every package of the current snapshot. A file already put together with the same chunk index isn't put together again. Without `--deep`, it reads only what a host reads to resolve against the snapshot.
 
-**Mirrors.** A repository served over HTTPS is its directory, at the same paths below the repository's URL, from one or more mirrors (ORD-320). No mirror is trusted, so a bad one can only fail or be slow, up to a limit:
-- Only `https://` URLs are taken, without a user, password, `?` or `#` part. The server's certificate must be signed by one of the system's CAs. Redirects aren't followed, and proxies named in the environment aren't used.
-- With several mirrors, each is timed on `metadata/timestamp.json`, all at once, and the fastest is asked first. One that fails is asked after the others from then on.
+**Mirrors.** A repository served over HTTPS is its directory, at the same paths below the repository's URL, from one or more mirrors (ORD-320). A registry is a mirror too, with a URL of `oci://HOST/NAME` (see OCI registries), and one repository can have mirrors of both kinds. No mirror is trusted, so a bad one can only fail or be slow, up to a limit:
+- Only `https://` and `oci://` URLs are taken, without a user, password, `?` or `#` part, and both are asked over HTTPS. The server's certificate must be signed by one of the system's CAs. Redirects aren't followed, except for a registry's blobs, and proxies named in the environment aren't used.
+- With several mirrors, each is timed on `timestamp.json`, all at once, and the fastest is asked first. One that fails is asked after the others from then on.
 - Each refresh takes all of its metadata, the index file and the grants from one mirror. If any of it is refused, the next mirror is asked, so a mirror that is stale, behind what the host trusts, or broken is passed over as a whole, and reported. Expired metadata, if a person allows it, is used only when no mirror has any that hasn't expired.
 - Every other file comes from any mirror that gives the right one, checked as above before it is used or kept.
 - A download that stops is continued with a range request, from the same mirror or the next. If a file put together from several responses isn't the right one, it is fetched again whole from one mirror, so one mirror's wrong bytes can't spoil another's.
-- A server may answer 403, 404 or 410 for a file it doesn't have. An answer with a `Content-Encoding` is refused: a file is served as the bytes it is.
+- A server may answer 403, 404 or 410 for a file it doesn't have; a registry answers 404. An answer with a `Content-Encoding` is refused: a file is served as the bytes it is.
 
-A mirror needs nothing but a web server for static files. It should support range requests, and must not keep `timestamp.json` in a cache for long.
+A mirror needs nothing but a web server for static files, or a registry. It should support range requests, and must not keep `timestamp.json` in a cache for long.
 
 **Conformance.** `ordin-tuf-conformance` is the client CI runs the TUF conformance suite against. Its known deviations, each `tough`'s and each failing closed, are listed with their reasons in that crate's `expected-failures`.
 
@@ -343,5 +381,8 @@ A mirror needs nothing but a web server for static files. It should support rang
 | Keys of `root`, and of `targets` | 1 to 16 each |
 | Mirrors | 1 to 64 |
 | A metadata file, an index file or a grants file fetched from a mirror | 64 MiB |
+| A registry's host and repository name together, with the `/` | 255 characters |
+| An image manifest in a registry | 4 MiB |
+| A pack table in a registry | 96,731,186 bytes |
 
 A reader refuses anything over a limit before reading on.

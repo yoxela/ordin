@@ -3,15 +3,17 @@
 
 //! What `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
 //! grants` (ORD-301), `ordin repo gc` (ORD-302), `ordin repo verify`
-//! (ORD-310), and `ordin repo root`, `targets`, `sign` and `apply`
-//! (ORD-311) print.
+//! (ORD-310), `ordin repo push` (ORD-321), and `ordin repo root`,
+//! `targets`, `sign` and `apply` (ORD-311) print.
 
 use ordin_core::json::{self, Value};
 use ordin_repo::grants::Grants;
 use ordin_repo::{Contents, Count, Draft, Signers, Swept};
 
 use super::{count, int, object, show, text};
-use crate::repo::{AppliedDrafts, Cleaned, Done, Drafted, Granted, Made, SignedDraft, Verified};
+use crate::repo::{
+    AppliedDrafts, Cleaned, Copied, Done, Drafted, Granted, Made, SignedDraft, Verified,
+};
 
 /// `ordin repo init`'s result as text.
 #[must_use]
@@ -116,7 +118,61 @@ pub fn publish_text(d: &Done) -> String {
         p.versions[0], p.versions[1], p.versions[2]
     ));
     lines.push(String::new());
-    lines.join("\n")
+    let mut text = lines.join("\n");
+    if let Some(copied) = &d.copied {
+        text += &push_text(copied);
+    }
+    text
+}
+
+/// `ordin repo push`'s result as text.
+#[must_use]
+pub fn push_text(c: &Copied) -> String {
+    let p = &c.pushed;
+    let there = |c: Count, what: &str| {
+        format!(
+            "{} pushed, {} already there",
+            count(c.written, what),
+            c.reused
+        )
+    };
+    [
+        show::safe(&format!(
+            "pushed snapshot {} of {} to {}",
+            p.snapshot,
+            c.dir.display(),
+            c.registry
+        )),
+        format!(
+            "{}; {}",
+            there(p.packages, "package"),
+            there(p.files, "file")
+        ),
+        format!("{}, {}", there(p.blobs, "blob"), show::size(p.bytes)),
+        format!("metadata: timestamp {}", p.timestamp),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+fn pushed_json(c: &Copied) -> Value {
+    let p = &c.pushed;
+    object([
+        ("blobs", count_json(p.blobs)),
+        ("bytes", int(p.bytes)),
+        ("files", count_json(p.files)),
+        ("packages", count_json(p.packages)),
+        ("registry", text(&c.registry)),
+        ("repository", text(c.dir.display())),
+        ("snapshot", text(&p.snapshot)),
+        ("timestamp", int(p.timestamp)),
+    ])
+}
+
+/// `ordin repo push`'s result as JSON.
+#[must_use]
+pub fn push_json(c: &Copied) -> String {
+    json::canonical(&pushed_json(c))
 }
 
 /// `ordin repo publish`'s result as JSON.
@@ -143,6 +199,7 @@ pub fn publish_json(d: &Done) -> String {
         ("objects", count_json(p.objects)),
         ("packages", Value::Array(packages)),
         ("previous", text(&p.previous)),
+        ("pushed", d.copied.as_ref().map_or(Value::Null, pushed_json)),
         ("repository", text(d.dir.display())),
         ("shards", count_json(p.shards)),
         ("snapshot", text(&p.snapshot)),

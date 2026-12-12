@@ -22,7 +22,7 @@ use ordin_tuf::{Current, Freshness, RootPin, Source, Verified};
 use tokio::runtime::Runtime;
 
 use crate::Error;
-use crate::files::{Needed, read};
+use crate::files::{Holder, Needed, read};
 use crate::layout::{CHUNKS, LOCK, METADATA, SNAPSHOTS, TEMP_PREFIX};
 
 /// A mirror passed over for another, and why.
@@ -133,6 +133,15 @@ impl Downloads {
     }
 }
 
+/// What many requests at once run on.
+pub(crate) fn runtime() -> Result<Runtime, Error> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| Error::Repo(format!("no async runtime: {e}")))
+}
+
 /// Fetches a remote repository's files to a directory as they are needed.
 #[derive(Debug)]
 pub(crate) struct Fetcher<'a> {
@@ -147,15 +156,10 @@ impl<'a> Fetcher<'a> {
     /// Fetches from `remote` to `downloads`, or to a temporary directory.
     pub(crate) fn new(remote: &'a Remote, downloads: Option<&Path>) -> Result<Self, Error> {
         let downloads = Downloads::open(downloads)?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|e| Error::Repo(format!("no async runtime: {e}")))?;
         Ok(Self {
             remote,
             downloads,
-            runtime,
+            runtime: runtime()?,
         })
     }
 
@@ -166,21 +170,25 @@ impl<'a> Fetcher<'a> {
 
     /// Fetches each of `needed` that the directory doesn't hold already. A
     /// file there that isn't what it must be is replaced.
-    pub(crate) fn fetch(&self, needed: impl IntoIterator<Item = Needed>) -> Result<(), Error> {
+    pub(crate) fn fetch(
+        &self,
+        needed: impl IntoIterator<Item = (Holder, Needed)>,
+    ) -> Result<(), Error> {
         let mut missing = BTreeMap::new();
-        for needed in needed {
+        for (holder, needed) in needed {
             let at = needed.path();
             if !missing.contains_key(&at) && read(self.dir(), &needed).is_err() {
-                missing.insert(at, needed);
+                missing.insert(at, (holder, needed));
             }
         }
-        let missing: Vec<Needed> = missing.into_values().collect();
+        let missing: Vec<(Holder, Needed)> = missing.into_values().collect();
         let wants = missing
             .iter()
-            .map(|needed| {
+            .map(|(holder, needed)| {
                 let needed = needed.clone();
                 Want {
                     path: needed.path().to_string(),
+                    place: needed.place(holder),
                     max: needed.max(),
                     check: Arc::new(move |bytes| needed.open(bytes).map(|_| ())),
                 }
@@ -188,7 +196,7 @@ impl<'a> Fetcher<'a> {
             .collect();
         self.runtime
             .block_on(self.remote.files(wants, |n, bytes| match missing.get(n) {
-                Some(needed) => self.downloads.write(needed, &bytes),
+                Some((_, needed)) => self.downloads.write(needed, &bytes),
                 None => Ok(()),
             }))
     }

@@ -64,11 +64,13 @@ jobs:
         run: |
           dpkg --version | head -n 1
           cargo xtask version-corpus --check
-      # The release scripts (ORD-004). shellcheck comes with the runner image.
-      - name: Check the release scripts
+      # The release scripts (ORD-004) and the registry's (ORD-321). shellcheck
+      # comes with the runner image.
+      - name: Check the shell scripts
         run: |
           shellcheck --version
-          shellcheck release/in-container.sh scripts/release/build.sh
+          shellcheck release/in-container.sh scripts/release/build.sh \
+            scripts/registry/test.sh
 
   check:
     name: clippy, build and test (${{ matrix.arch }})
@@ -327,6 +329,59 @@ jobs:
           name: sigstore-signed
           path: ${{ runner.temp }}/sigstore/hello.ordin
           retention-days: 7
+
+  # A push to a real OCI registry, and a check of what it serves (ORD-321).
+  # The registry is the CNCF's, run as a plain program on the runner's
+  # loopback address, and pinned by the SHA-256 digest of its archive.
+  registry:
+    name: OCI registry (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            file: registry_3.1.4_linux_amd64.tar.gz
+            sha256: e8bca42afb26203cab3c82dff2fafdc043d8d7e58e01171fa1726162a4f7d24e
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            file: registry_3.1.4_linux_arm64.tar.gz
+            sha256: 5354f954868bf14072f9720d284fa52329ac281339ef427ba844d416935f1bc6
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ matrix.arch }}-registry-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build ordin
+        run: cargo build --locked -p ordin
+      - name: Download the registry
+        env:
+          FILE: ${{ matrix.file }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          mkdir "$RUNNER_TEMP/registry"
+          cd "$RUNNER_TEMP/registry"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$FILE" \
+            "https://github.com/distribution/distribution/releases/download/v3.1.4/$FILE"
+          echo "$SHA256  $FILE" | sha256sum --check --strict
+          tar -xzf "$FILE" registry
+          ./registry --version
+      - name: Push to it and check what it serves
+        run: |
+          openssl version
+          jq --version
+          scripts/registry/test.sh "$RUNNER_TEMP/registry/registry" target/debug/ordin
 
   # ORD-310: theupdateframework/tuf-conformance drives ordin-tuf's client
   # through ordin-tuf-conformance. Each expected failure is listed, with its

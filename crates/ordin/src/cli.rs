@@ -74,6 +74,10 @@ pub enum RepoCommand {
     /// Publish packages to a repository as a new snapshot, signed with the
     /// online roles' keys.
     Publish(RepoPublishArgs),
+    /// Make an OCI registry a copy of a repository: upload what it lacks of
+    /// the current snapshot, and then move it to that snapshot. A push
+    /// that was interrupted is finished by running it again.
+    Push(RepoPushArgs),
     /// Change who may publish what to a repository: its grants, signed
     /// with the `targets` keys and the online roles' keys, on one machine.
     Grants(RepoGrantsArgs),
@@ -151,6 +155,33 @@ pub struct RepoInitArgs {
     pub json: bool,
 }
 
+/// Who writes to a registry.
+#[derive(Debug, Args)]
+pub struct RegistryArgs {
+    /// The user name to write to the registry as.
+    #[arg(long, value_name = "NAME", requires = "registry_password_file")]
+    pub registry_user: Option<String>,
+    /// Read that user's password, or access token, from this file. Only
+    /// its owner may have any access to it.
+    #[arg(long, value_name = "FILE", requires = "registry_user")]
+    pub registry_password_file: Option<PathBuf>,
+}
+
+/// `ordin repo push`.
+#[derive(Debug, Args)]
+pub struct RepoPushArgs {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The registry to make a copy of it: oci://HOST/NAME.
+    pub registry: Url,
+    /// Who writes to it.
+    #[command(flatten)]
+    pub credentials: RegistryArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// `ordin repo publish`.
 #[derive(Debug, Args)]
 pub struct RepoPublishArgs {
@@ -162,6 +193,14 @@ pub struct RepoPublishArgs {
     /// The online roles' keys.
     #[command(flatten)]
     pub online: OnlineKeyArgs,
+    /// Then push the repository to this registry, oci://HOST/NAME, as
+    /// `ordin repo push` does. The registry is asked first whether it can
+    /// take it, so one that can't leaves the repository as it was.
+    #[arg(long, value_name = "URL")]
+    pub oci: Option<Url>,
+    /// Who writes to the registry.
+    #[command(flatten)]
+    pub credentials: RegistryArgs,
     /// Check sigstore signatures against this trusted root
     /// (trusted_root.json) instead of Sigstore's public-good instance.
     #[arg(long, value_name = "FILE")]
@@ -313,8 +352,8 @@ pub struct RepoGcArgs {
 /// `ordin repo verify`.
 #[derive(Debug, Args)]
 pub struct RepoVerifyArgs {
-    /// The repository: its directory, or the https:// URL it is served
-    /// at.
+    /// The repository: its directory, or the URL it is served at:
+    /// https://… for a web server, and oci://HOST/NAME for a registry.
     pub repository: PathBuf,
     /// Another URL the repository is served at. The fastest is asked
     /// first, and another if it fails. Repeat for each. Nothing a mirror

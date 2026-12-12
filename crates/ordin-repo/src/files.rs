@@ -12,11 +12,12 @@ use std::path::Path;
 
 use ordin_archive::MAX_FRAME;
 use ordin_core::Digest;
+use ordin_fetch::{Item, Place};
 use ordin_tree::chunk::ChunkRef;
 
 use crate::Error;
 use crate::index::decompress;
-use crate::layout::RepoPath;
+use crate::layout::{RepoPath, package_tag};
 use crate::remote::Fetcher;
 
 /// A file of a repository, and what it must be.
@@ -31,12 +32,42 @@ pub(crate) enum Needed {
     Chunk(ChunkRef),
 }
 
+/// Which image of a registry holds a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// The snapshot whose index file has this name.
+    Snapshot(String),
+    /// The package whose manifest has this digest.
+    Package(Digest),
+}
+
+impl Holder {
+    /// The image's tag.
+    fn tag(&self) -> String {
+        match self {
+            Self::Snapshot(file) => file.clone(),
+            Self::Package(package) => package_tag(package),
+        }
+    }
+}
+
 impl Needed {
     /// Where it is.
     pub(crate) fn path(&self) -> RepoPath {
         match self {
             Self::Object { digest, .. } | Self::AtMost { digest, .. } => RepoPath::object(digest),
             Self::Chunk(chunk) => RepoPath::chunk(&chunk.digest),
+        }
+    }
+
+    /// Where it is in a registry, in the image `holder`.
+    pub(crate) fn place(&self, holder: &Holder) -> Place {
+        Place {
+            tag: holder.tag(),
+            item: match self {
+                Self::Object { digest, .. } | Self::AtMost { digest, .. } => Item::Blob(*digest),
+                Self::Chunk(chunk) => Item::Chunk(chunk.digest),
+            },
         }
     }
 
@@ -148,9 +179,13 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// Says that each of `needed` is about to be read, so that they are
-    /// fetched together. A local repository has them, or reading says not.
-    pub(crate) fn expect(&self, needed: impl IntoIterator<Item = Needed>) -> Result<(), Error> {
+    /// Says that each of `needed`, with the image that holds it in a
+    /// registry, is about to be read, so that they are fetched together. A
+    /// local repository has them, or reading says not.
+    pub(crate) fn expect(
+        &self,
+        needed: impl IntoIterator<Item = (Holder, Needed)>,
+    ) -> Result<(), Error> {
         match self.fetcher {
             None => Ok(()),
             Some(fetcher) => fetcher.fetch(needed),

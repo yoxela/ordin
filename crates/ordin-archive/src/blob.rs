@@ -24,7 +24,7 @@ impl BlobId {
     /// The identity of `bytes`.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
-        let mut h = Hashes::default();
+        let mut h = BlobHasher::default();
         h.update(bytes);
         h.finish()
     }
@@ -42,14 +42,15 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Both digests and the size of bytes given piece by piece.
 #[derive(Default)]
-pub(crate) struct Hashes {
+pub struct BlobHasher {
     sha256: Sha256,
     blake3: Blake3Hasher,
     size: u64,
 }
 
-impl Hashes {
-    pub(crate) fn update(&mut self, bytes: &[u8]) {
+impl BlobHasher {
+    /// Adds `bytes` to the end.
+    pub fn update(&mut self, bytes: &[u8]) {
         self.sha256.update(bytes);
         self.blake3.update(bytes);
         self.size += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
@@ -59,7 +60,9 @@ impl Hashes {
         self.size
     }
 
-    pub(crate) fn finish(self) -> BlobId {
+    /// The identity of everything given.
+    #[must_use]
+    pub fn finish(self) -> BlobId {
         BlobId {
             sha256: Digest::new(Algorithm::Sha256, self.sha256.finalize().into()),
             blake3: self.blake3.finish(),
@@ -71,14 +74,14 @@ impl Hashes {
 /// A writer that hashes what goes through it.
 pub(crate) struct HashingWriter<W> {
     inner: W,
-    hashes: Hashes,
+    hashes: BlobHasher,
 }
 
 impl<W: Write> HashingWriter<W> {
     pub(crate) fn new(inner: W) -> Self {
         Self {
             inner,
-            hashes: Hashes::default(),
+            hashes: BlobHasher::default(),
         }
     }
 
@@ -101,14 +104,14 @@ impl<W: Write> HashingWriter<W> {
 /// A reader that hashes what comes through it.
 pub(crate) struct HashingReader<R> {
     inner: R,
-    hashes: Hashes,
+    hashes: BlobHasher,
 }
 
 impl<R: Read> HashingReader<R> {
     pub(crate) fn new(inner: R) -> Self {
         Self {
             inner,
-            hashes: Hashes::default(),
+            hashes: BlobHasher::default(),
         }
     }
 

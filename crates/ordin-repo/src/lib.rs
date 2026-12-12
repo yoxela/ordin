@@ -3,14 +3,14 @@
 
 //! Repositories: their layout, index shards, publishing (ORD-300),
 //! retention and garbage collection (ORD-302), checking one as a host
-//! would (ORD-310), and drafts of the offline roles' metadata, signed one
+//! would (ORD-310), pushing one to an OCI registry (ORD-321), and drafts of the offline roles' metadata, signed one
 //! key at a time (ORD-311).
 //!
 //! The format is `FORMAT.md` in this crate. [`init`] makes a repository,
 //! [`publish`] adds a snapshot to one, and [`collect`] removes what no
-//! kept snapshot reaches, through an [`Output`]: a
-//! [`LocalDir`] here, and a registry later. TUF metadata is made and
-//! checked by `ordin-tuf`.
+//! kept snapshot reaches, through an [`Output`]: a [`LocalDir`]. A
+//! registry is never written directly: [`push`] makes it a copy of the
+//! directory. TUF metadata is made and checked by `ordin-tuf`.
 //!
 //! Publishing writes in an order that keeps every client on the snapshot
 //! before until `timestamp.json`, written last, is replaced. A publish
@@ -27,6 +27,7 @@ mod layout;
 mod local;
 mod output;
 mod publish;
+mod push;
 mod remote;
 mod verify;
 
@@ -35,7 +36,8 @@ pub use draft::{apply, draft_root, draft_targets};
 pub use error::Error;
 pub use gc::{Collected, DEFAULT_GRACE_DAYS, DEFAULT_WINDOW_DAYS, Retention, Swept, collect};
 pub use layout::{
-    CHUNKS, LOCK, METADATA, OBJECTS, RepoPath, SNAPSHOTS, TEMP_PREFIX, snapshot_name, snapshot_time,
+    CHUNKS, LOCK, METADATA, OBJECTS, RepoPath, SNAPSHOTS, TEMP_PREFIX, package_tag, snapshot_name,
+    snapshot_time,
 };
 pub use local::LocalDir;
 pub use ordin_tuf::{
@@ -45,5 +47,6 @@ pub use ordin_tuf::{
 pub use ordin_tuf::{Freshness, RootPin, Stale, Versions};
 pub use output::{Created, Kind, Listed, Output};
 pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};
+pub use push::{Pushed, Target, check_target, push};
 pub use remote::PassedOver;
 pub use verify::{Checked, Depth, verify, verify_remote};

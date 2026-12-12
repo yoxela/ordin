@@ -18,7 +18,7 @@ use ordin_tuf::{Current, Freshness, RootPin, Source, Stale, Verified, Versions};
 
 use crate::Error;
 use crate::deep::{self, ContentCount, Seen};
-use crate::files::{Files, Needed};
+use crate::files::{Files, Holder, Needed};
 use crate::grants::Grants;
 use crate::index::{Entry, FIELDS, IndexFile, Shard};
 use crate::layout::{METADATA, RepoPath, SNAPSHOTS};
@@ -161,7 +161,13 @@ fn check_snapshot(
     // Every package, with each key it is listed under.
     let mut packages: BTreeMap<Digest, (Entry, BTreeSet<String>)> = BTreeMap::new();
     let object = |digest: Digest, size: u64| Needed::Object { digest, size };
-    files.expect(index.shards.iter().map(|r| object(r.digest, r.length)))?;
+    let snapshot = Holder::Snapshot(current.index.file_name());
+    files.expect(
+        index
+            .shards
+            .iter()
+            .map(|r| (snapshot.clone(), object(r.digest, r.length))),
+    )?;
     for (number, record) in (0..=u8::MAX).zip(&index.shards) {
         let bytes = files.read(&object(record.digest, record.length))?;
         let at = RepoPath::object(&record.digest);
@@ -200,7 +206,7 @@ fn check_snapshot(
         std::iter::once((entry.manifest, entry.manifest_size))
             .chain(signatures)
             .chain(bundles)
-            .map(|(digest, size)| object(digest, size))
+            .map(|(digest, size)| (Holder::Package(entry.manifest), object(digest, size)))
     }))?;
     let mut seen = Seen::default();
     for (entry, listed) in packages.values() {

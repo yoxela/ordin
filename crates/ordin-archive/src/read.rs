@@ -22,7 +22,8 @@ use zstd::zstd_safe::{self, DParameter};
 use crate::blob::BlobId;
 use crate::error::{Part, ReadError, ReadErrorKind};
 use crate::oci::{
-    EMPTY_CONFIG, LAYER_TYPES, Layer, OCI_LAYOUT, annotations, read_image_manifest, read_index,
+    EMPTY_CONFIG, LAYER_TYPES, Layer, OCI_LAYOUT, annotations, media, read_image_manifest,
+    read_index,
 };
 use crate::pack::{MAX_CHUNK, MAX_FRAME, MAX_PACK_TABLE_SIZE, PackTable};
 use crate::tar::{BLOCK, padding, parse_header};
@@ -278,15 +279,15 @@ fn read_blob<R: Read + Seek>(
 
 /// The layers, sorted out by part.
 #[derive(Default)]
-struct Layers {
+pub(crate) struct Layers {
     manifest: Option<BlobId>,
     signatures: BTreeMap<String, BlobId>,
     bundles: BTreeMap<(String, String), BlobId>,
     licenses: BTreeMap<String, BlobId>,
-    trees: BTreeMap<Facet, BlobId>,
-    chunk_index: Option<BlobId>,
-    tables: BTreeMap<Facet, BlobId>,
-    packs: BTreeMap<Facet, BlobId>,
+    pub(crate) trees: BTreeMap<Facet, BlobId>,
+    pub(crate) chunk_index: Option<BlobId>,
+    pub(crate) tables: BTreeMap<Facet, BlobId>,
+    pub(crate) packs: BTreeMap<Facet, BlobId>,
     parts: Vec<(Part, BlobId)>,
 }
 
@@ -294,11 +295,11 @@ struct Layers {
 /// the manifest, signatures by key, keyless signatures by identity and
 /// issuer, license texts by ID, trees by facet, the chunk index, pack
 /// tables by facet, then chunk packs by facet.
-fn sort_layers(layers: Vec<Layer>) -> Result<Layers, ReadError> {
+pub(crate) fn sort_layers(layers: &[Layer]) -> Result<Layers, ReadError> {
     let error = |kind| ReadError::new(Part::ImageManifest, kind);
     let mut sorted = Layers::default();
     let mut last: Option<(usize, Vec<String>)> = None;
-    for (index, layer) in layers.into_iter().enumerate() {
+    for (index, layer) in layers.iter().enumerate() {
         let stage = LAYER_TYPES
             .iter()
             .position(|t| *t == layer.media_type)
@@ -682,12 +683,12 @@ impl<R: Read + Seek> Reader<R> {
             MAX_IMAGE_MANIFEST_SIZE,
             &Part::ImageManifest,
         )?;
-        let (config, layers) = read_image_manifest(&image_bytes)
+        let (config, layers) = read_image_manifest(&image_bytes, media::PACKAGE, &LAYER_TYPES)
             .map_err(|k| ReadError::new(Part::ImageManifest, k))?;
         if config != BlobId::of(EMPTY_CONFIG) {
             return Err(ReadError::new(Part::Config, ReadErrorKind::NotFixed));
         }
-        let layers = sort_layers(layers)?;
+        let layers = sort_layers(&layers)?;
         let manifest_id = layers.manifest.ok_or(ReadError::new(
             Part::ImageManifest,
             ReadErrorKind::MissingLayer("manifest"),
