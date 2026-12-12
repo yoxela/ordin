@@ -286,3 +286,20 @@ fn check_package(
         .map_err(refused)?;
     Ok(manifest)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_may_be_as_large_as_its_limit_and_no_larger() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = RepoPath::object(&Digest::blake3(b"abc"));
+        std::fs::create_dir_all(dir.path().join(at.dir())).unwrap();
+        std::fs::write(dir.path().join(at.dir()).join(at.name()), b"abc").unwrap();
+        assert_eq!(read_at_most(dir.path(), &at, 3).unwrap(), b"abc");
+        assert_eq!(read_at_most(dir.path(), &at, 4).unwrap(), b"abc");
+        let e = read_at_most(dir.path(), &at, 2).unwrap_err();
+        assert_eq!(e.to_string(), format!("{at}: is larger than 2 bytes"));
+    }
+}
