@@ -3,15 +3,21 @@
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
 //! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
-//! (ORD-310), with keys from `ordin key generate` and packages from
+//! (ORD-310, and over HTTPS ORD-320), with keys from `ordin key generate` and packages from
 //! `ordin pack` and `ordin sign`.
+
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/server/mod.rs"]
+mod server;
 
 #[cfg(test)]
 mod repo {
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
+    use crate::server::{Ca, Reply, Server};
     use serde_json::Value;
 
     fn ordin(dir: &Path, args: &[&str]) -> Output {
@@ -864,6 +870,153 @@ mod repo {
             "{}",
             stderr(&out)
         );
+    }
+
+    /// `ca`'s certificate as PEM, which is how the system keeps them.
+    fn pem(ca: &Ca) -> String {
+        const DIGITS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut text = String::new();
+        for (n, three) in ca.der().chunks(3).enumerate() {
+            if n % 16 == 0 {
+                text.push('\n');
+            }
+            let bits = (0..3).fold(0, |bits, i| {
+                bits << 8 | u32::from(three.get(i).copied().unwrap_or(0))
+            });
+            for i in 0..4 {
+                text.push(if i <= three.len() {
+                    char::from(DIGITS[(bits >> (18 - 6 * i) & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+        }
+        format!("-----BEGIN CERTIFICATE-----{text}\n-----END CERTIFICATE-----\n")
+    }
+
+    /// Runs `ordin repo verify` with `args` on a system that trusts `ca`,
+    /// with a proxy in its environment that isn't there.
+    fn verify_at(d: &Path, ca: &Ca, args: &[&str]) -> Output {
+        fs::write(d.join("ca.pem"), pem(ca)).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ordin"))
+            .current_dir(d)
+            .env("SSL_CERT_FILE", d.join("ca.pem"))
+            .env_remove("SSL_CERT_DIR")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("ALL_PROXY", "http://127.0.0.1:1")
+            .args(["repo", "verify", "--root", &pin(d)])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn verify_checks_a_repository_over_https() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        ok(&publish(d, &["pkgs/app.ordin"], &[]));
+        let ca = Ca::new();
+        let server = Server::directory(&ca, d.join("repo"));
+        let url = server.url();
+
+        let out = verify_at(d, &ca, &[&url, "--deep", "--download-dir", "downloads"]);
+        ok(&out);
+        assert_eq!(stderr(&out), "");
+        let text = stdout(&out);
+        assert!(
+            text.starts_with(&format!("verified repository {url}\n")),
+            "{text}"
+        );
+        assert!(text.contains("\ncontents: "), "{text}");
+        assert!(d.join("downloads/objects/blake3").is_dir());
+        // Run again, it fetches metadata only.
+        let before = server.requests().len();
+        ok(&verify_at(
+            d,
+            &ca,
+            &[&url, "--deep", "--download-dir", "downloads"],
+        ));
+        let requests = server.requests();
+        assert!(requests.len() > before);
+        for request in &requests[before..] {
+            let top = request.path.split('/').next().unwrap();
+            assert!(["metadata", "snapshots"].contains(&top), "{request:?}");
+            assert_eq!((request.from, request.before > 0), (None, true));
+        }
+
+        // A mirror that has nothing is timed, and tried last: so never.
+        let gone = Server::start(&ca, |_| Reply::status(404));
+        let out = verify_at(d, &ca, &[&gone.url(), "--mirror", &url, "--json"]);
+        ok(&out);
+        assert_eq!(json(&out)["repository"], gone.url());
+        assert_eq!(json(&out)["packages"], 1);
+        assert_eq!(json(&out)["passed_over"], serde_json::json!([]));
+        assert_eq!(gone.requests().len(), 1);
+        let out = verify_at(d, &ca, &[&gone.url()]);
+        assert_eq!(out.status.code(), Some(1));
+
+        // The system's CAs are what is trusted.
+        let out = verify_at(d, &Ca::new(), &[&url]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains("certificate"), "{}", stderr(&out));
+    }
+
+    #[test]
+    fn verify_takes_only_an_https_url_or_a_directory() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        let ca = Ca::new();
+        for (args, why) in [
+            (
+                &["http://a.example/"][..],
+                "http://a.example/: isn't an https:// URL",
+            ),
+            (
+                &["https://me:secret@a.example/"],
+                "https://a.example/: a repository's URL can't hold a user or password",
+            ),
+            (&["https://"], "the repository's URL: empty host"),
+            (
+                &["https://a.example/", "--mirror", "https://a.example"],
+                "https://a.example/: is given twice",
+            ),
+            (
+                &["repo", "--mirror", "https://a.example/"],
+                "repo: is a directory's path; --mirror and --download-dir are for a repository at an https:// URL",
+            ),
+            (
+                &["repo", "--download-dir", "x"],
+                "repo: is a directory's path; --mirror and --download-dir are for a repository at an https:// URL",
+            ),
+        ] {
+            let out = verify_at(d, &ca, args);
+            assert_eq!(out.status.code(), Some(1), "{args:?}");
+            assert_eq!(stderr(&out), format!("ordin: error: {why}\n"), "{args:?}");
+        }
+        // A path that only looks like a URL, or isn't text, is a path.
+        for at in [
+            &b"./https://a"[..],
+            b"1x://a",
+            b"a b://a",
+            b"://a",
+            b"re\xffpo",
+        ] {
+            let out = Command::new(env!("CARGO_BIN_EXE_ordin"))
+                .current_dir(d)
+                .args(["repo", "verify", "--json", "--root", &pin(d)])
+                .arg(std::ffi::OsStr::from_bytes(at))
+                .output()
+                .unwrap();
+            let error = json(&out)["error"].as_str().unwrap().to_owned();
+            assert!(
+                error.starts_with("no root version of the repository is the pinned root"),
+                "{error}"
+            );
+        }
     }
 
     /// Runs `ordin repo sign DRAFT --key KEY --yes` with `extra`.

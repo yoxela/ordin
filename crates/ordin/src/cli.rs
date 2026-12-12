@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use ordin_core::{Arch, Facet, PackageName};
 use ordin_depexpr::Expr;
+use ordin_fetch::Url;
 use ordin_image::Size;
 use ordin_pack::OwnerOverride;
 use ordin_tree::TreePath;
@@ -312,8 +313,20 @@ pub struct RepoGcArgs {
 /// `ordin repo verify`.
 #[derive(Debug, Args)]
 pub struct RepoVerifyArgs {
-    /// The repository's directory.
-    pub dir: PathBuf,
+    /// The repository: its directory, or the https:// URL it is served
+    /// at.
+    pub repository: PathBuf,
+    /// Another URL the repository is served at. The fastest is asked
+    /// first, and another if it fails. Repeat for each. Nothing a mirror
+    /// serves is trusted before it is checked.
+    #[arg(long = "mirror", value_name = "URL")]
+    pub mirrors: Vec<Url>,
+    /// Download the repository's files to this directory and leave them
+    /// there, so that a check that was interrupted continues when it is
+    /// run again. It is made, owner-only, if it isn't there. Without it,
+    /// files are downloaded to a temporary directory.
+    #[arg(long, value_name = "DIR")]
+    pub download_dir: Option<PathBuf>,
     /// The root to trust, as `sha256:` and the SHA-256 digest of one of
     /// the repository's root files (`metadata/N.root.json`). Nothing is
     /// trusted on first use: without the right pin, nothing verifies.

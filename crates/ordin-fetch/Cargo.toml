@@ -11,5 +11,18 @@ publish.workspace = true
 [package.metadata.ordin]
 layer = 1
 
+[dependencies]
+ordin-tuf = { path = "../ordin-tuf" }
+reqwest = { workspace = true, features = ["http2", "rustls"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+url.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tempfile.workspace = true
+
 [lints]
 workspace = true

@@ -293,7 +293,7 @@ pub fn verify_text(v: &Verified) -> String {
     let c = &v.checked;
     let n = |x: u64| usize::try_from(x).unwrap_or(usize::MAX);
     let mut lines = vec![
-        show::safe(&format!("verified repository {}", v.dir.display())),
+        show::safe(&format!("verified repository {}", v.repository.display())),
         format!("root {}", v.root),
         format!(
             "snapshot {}: {} checked, under {}",
@@ -335,6 +335,11 @@ pub fn verify_json(v: &Verified) -> String {
         .iter()
         .map(|s| object([("expired", text(s.expired)), ("role", text(&s.role))]))
         .collect();
+    let passed_over = c
+        .passed_over
+        .iter()
+        .map(|m| object([("mirror", text(&m.mirror)), ("why", text(&m.why))]))
+        .collect();
     let contents = c.contents.map_or(Value::Null, |d| {
         object([
             ("bytes", int(d.bytes)),
@@ -347,7 +352,8 @@ pub fn verify_json(v: &Verified) -> String {
         ("contents", contents),
         ("namespaces", int(c.namespaces as u64)),
         ("packages", int(c.packages)),
-        ("repository", text(v.dir.display())),
+        ("passed_over", Value::Array(passed_over)),
+        ("repository", text(v.repository.display())),
         ("root", text(v.root)),
         ("snapshot", text(&c.snapshot)),
         ("stale", Value::Array(stale)),
@@ -564,13 +570,13 @@ mod tests {
     use std::path::PathBuf;
 
     use jiff::Timestamp;
-    use ordin_repo::{Checked, ContentCount, RootPin, Stale, Versions};
+    use ordin_repo::{Checked, ContentCount, PassedOver, RootPin, Stale, Versions};
 
     use super::*;
 
     fn verified(stale: Vec<Stale>, state: Option<PathBuf>) -> Verified {
         Verified {
-            dir: PathBuf::from("repo"),
+            repository: PathBuf::from("repo"),
             root: RootPin::of(b"root"),
             state,
             checked: Checked {
@@ -586,6 +592,7 @@ mod tests {
                 packages: 1,
                 namespaces: 2,
                 contents: None,
+                passed_over: Vec::new(),
             },
         }
     }
@@ -608,10 +615,35 @@ mod tests {
         assert_eq!(m["state"], Value::Null);
         assert_eq!(m["contents"], Value::Null);
         assert_eq!(m["stale"], Value::Array(Vec::new()));
+        assert_eq!(m["passed_over"], Value::Array(Vec::new()));
         assert_eq!(m["packages"], Value::Int(1));
         assert_eq!(m["namespaces"], Value::Int(2));
         assert_eq!(m["root"], text(RootPin::of(b"root")));
         assert_eq!(m["timestamp_expires"], text("2026-12-16T12:00:00Z"));
+    }
+
+    #[test]
+    fn a_mirror_passed_over_is_warned_about_and_listed() {
+        let mut v = verified(Vec::new(), None);
+        v.checked.passed_over = vec![PassedOver {
+            mirror: "https://a.example/".to_owned(),
+            why: "it is broken".to_owned(),
+        }];
+        assert_eq!(
+            v.warnings(),
+            ["the mirror https://a.example/ was passed over: it is broken"]
+        );
+        let json: Value = json::parse(&verify_json(&v)).unwrap();
+        let Value::Object(m) = json else {
+            panic!("not an object")
+        };
+        assert_eq!(
+            m["passed_over"],
+            Value::Array(vec![object([
+                ("mirror", text("https://a.example/")),
+                ("why", text("it is broken")),
+            ])])
+        );
     }
 
     #[test]
@@ -668,7 +700,7 @@ mod tests {
         assert_eq!(
             verify_json(&v),
             format!(
-                r#"{{"contents":null,"namespaces":2,"packages":1,"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
+                r#"{{"contents":null,"namespaces":2,"packages":1,"passed_over":[],"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
                 RootPin::of(b"root")
             )
         );
