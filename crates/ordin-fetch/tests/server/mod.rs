@@ -66,10 +66,20 @@ impl Ca {
 /// What a client asked for.
 #[derive(Clone, Debug)]
 pub struct Request {
-    /// The path, without the first `/`.
+    /// `GET`, `HEAD`, `POST` or `PUT`.
+    pub method: String,
+    /// Who was asked: a host and port.
+    pub host: String,
+    /// The path and query, without the first `/`.
     pub path: String,
     /// The first byte of the range asked for.
     pub from: Option<usize>,
+    /// The last one, if the range has an end.
+    pub to: Option<usize>,
+    /// The `Authorization` header.
+    pub authorization: Option<String>,
+    /// What was sent.
+    pub body: Vec<u8>,
     /// How many requests for this path came before.
     pub before: usize,
 }
@@ -89,20 +99,22 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// A 200 with a whole file, or a 206 with the rest of it, or a 416.
+    /// A 200 with a whole file, or a 206 with the part of it asked for, or
+    /// a 416.
     pub fn file(bytes: &[u8], request: &Request) -> Self {
         let (status, first) = match request.from {
             None => (200, 0),
             Some(from) if from < bytes.len() => (206, from),
             Some(_) => return Self::status(416),
         };
+        let end = request.to.map_or(bytes.len(), |to| bytes.len().min(to + 1));
         let mut reply = Self {
             status,
-            body: bytes[first..].to_vec(),
+            body: bytes[first..end].to_vec(),
             ..Self::default()
         };
         if status == 206 {
-            let range = format!("bytes {first}-{}/{}", bytes.len() - 1, bytes.len());
+            let range = format!("bytes {first}-{}/{}", end - 1, bytes.len());
             reply.headers.push(("Content-Range".to_owned(), range));
         }
         reply
@@ -159,6 +171,7 @@ impl Server {
     pub fn directory(ca: &Ca, dir: impl Into<PathBuf>) -> Self {
         let dir = dir.into();
         Self::start(ca, move |request| {
+            assert_eq!(request.method, "GET");
             match std::fs::read(dir.join(&request.path)) {
                 Ok(bytes) => Reply::file(&bytes, request),
                 Err(_) => Reply::status(404),
@@ -207,23 +220,39 @@ fn answer(
     let Some(first) = lines.first() else {
         return Ok(());
     };
-    let path = first.split(' ').nth(1).unwrap_or("/");
+    let mut words = first.split(' ');
+    let method = words.next().unwrap_or_default().to_owned();
+    let path = words.next().unwrap_or("/");
     let headers: BTreeMap<String, &str> = lines
         .iter()
         .skip(1)
         .filter_map(|l| l.split_once(": "))
         .map(|(name, value)| (name.to_ascii_lowercase(), value))
         .collect();
+    let range = headers
+        .get("range")
+        .and_then(|r| r.strip_prefix("bytes=")?.split_once('-'));
+    let length = headers
+        .get("content-length")
+        .map_or(0, |n| n.parse().unwrap());
     let mut request = Request {
+        method,
+        host: headers.get("host").map_or("", |&h| h).to_owned(),
         path: path.trim_start_matches('/').to_owned(),
-        from: headers
-            .get("range")
-            .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok()),
+        from: range.and_then(|(from, _)| from.parse().ok()),
+        to: range.and_then(|(_, to)| to.parse().ok()),
+        authorization: headers.get("authorization").map(|&a| a.to_owned()),
+        body: vec![0; length],
         before: 0,
     };
+    // A client that stops halfway never asked.
+    reader.read_exact(&mut request.body)?;
     {
         let mut log = log.lock().unwrap();
-        request.before = log.iter().filter(|r| r.path == request.path).count();
+        request.before = log
+            .iter()
+            .filter(|r| r.path == request.path && r.method == request.method)
+            .count();
         log.push(request.clone());
     }
     let reply = handler(&request);
@@ -240,6 +269,10 @@ fn answer(
         head += &format!("{name}: {value}\r\n");
     }
     stream.write_all(format!("{head}\r\n").as_bytes())?;
+    if request.method == "HEAD" {
+        stream.conn.send_close_notify();
+        return stream.flush();
+    }
     let sent = &reply.body[..reply.cut.unwrap_or(reply.body.len()).min(reply.body.len())];
     match reply.pace {
         None => stream.write_all(sent)?,

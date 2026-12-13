@@ -91,6 +91,35 @@ impl PackTable {
         }
     }
 
+    /// The table of a pack that holds `frames` back to back, in order:
+    /// each chunk's digest and its frame's length. They were made at the
+    /// zstd level `level`.
+    ///
+    /// # Errors
+    ///
+    /// The table would break a rule of its format: see
+    /// [`from_canonical_bytes`](Self::from_canonical_bytes).
+    pub fn of_frames(
+        level: i32,
+        frames: impl IntoIterator<Item = (Digest, u64)>,
+    ) -> Result<Self, PackTableError> {
+        let mut end = 0_u64;
+        let chunks = frames
+            .into_iter()
+            .map(|(digest, length)| {
+                let offset = end;
+                end = end.saturating_add(length);
+                PackEntry {
+                    digest,
+                    offset,
+                    length,
+                }
+            })
+            .collect();
+        // Reading it back applies every rule a reader does.
+        Self::from_canonical_bytes(&Self::new(level, chunks).to_canonical_bytes(), end)
+    }
+
     /// Reads a table from its canonical bytes, for a pack of `pack_size`
     /// bytes. Only the exact canonical form is accepted, and it is read
     /// without building a JSON value, so memory stays near the size of
@@ -455,6 +484,25 @@ mod tests {
 
     fn builder<W: Write>(max_size: u64, out: W) -> PackBuilder<W> {
         PackBuilder::new(facet(), 19, NonZeroUsize::MIN, max_size, out)
+    }
+
+    #[test]
+    fn a_table_of_frames_says_where_each_is() {
+        let [a, b] = [b"a", b"b"].map(|bytes| Digest::blake3(bytes));
+        let table = PackTable::of_frames(19, [(a, 10), (b, 20)]).unwrap();
+        assert_eq!(table.level(), 19);
+        let at = |d: &Digest| table.find(d).map(|e| (e.offset, e.length));
+        assert_eq!((at(&a), at(&b)), (Some((0, 10)), Some((10, 20))));
+        assert_eq!(table.pack_size(), 30);
+        let empty = PackTable::of_frames(19, []).unwrap();
+        assert_eq!((empty.chunks().len(), empty.pack_size()), (0, 0));
+        for frames in [
+            vec![(a, 10), (a, 10)],
+            vec![(a, 0)],
+            vec![(a, MAX_FRAME + 1)],
+        ] {
+            assert!(PackTable::of_frames(19, frames).is_err());
+        }
     }
 
     #[test]

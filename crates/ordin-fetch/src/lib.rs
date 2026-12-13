@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! HTTPS transport (ORD-320): a repository's files from any of its
-//! mirrors, with range requests, failover and parallel downloads.
+//! mirrors, with range requests, failover and parallel downloads. A mirror
+//! is a web server, or an OCI registry (ORD-321), which [`Target`] writes.
 //!
 //! **No mirror is trusted.** Whoever asks for a file gives a [`Check`] that
 //! tells the right bytes from any others, and a file is returned only once
@@ -22,18 +23,23 @@
 //! [`Options::parallel`] requests run at once, and no more than
 //! [`MAX_HELD`] bytes of files are held while they arrive.
 //!
-//! OCI registries come with ORD-321, and credentials with ORD-322.
+//! Credentials for reading come with ORD-322.
 
 use std::time::Duration;
 
+pub mod challenge;
 mod http;
 mod mirrors;
+mod push;
 pub mod range;
+mod registry;
 
 /// A URL, as [`Remote::new`] takes its mirrors'.
 pub use url::Url;
 
 pub use mirrors::{Check, MAX_HELD, MAX_MIRRORS, Metadata, Remote, Want};
+pub use push::{Content, Pieces, Target};
+pub use registry::{Credentials, Item, Place};
 
 /// The most files fetched at once that [`Options::parallel`] may ask for.
 pub const MAX_PARALLEL: usize = 64;

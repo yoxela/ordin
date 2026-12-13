@@ -8,7 +8,7 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, RANGE};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, ClientBuilder, Response, StatusCode};
 use url::Url;
 
 use crate::range::ContentRange;
@@ -48,6 +48,21 @@ impl Failure {
 /// response is the file's own bytes or it is refused, so that a range
 /// means what it says and a small answer can't become a large one.
 pub(crate) fn client(options: &Options) -> Result<Client, Error> {
+    build(builder(options)?.read_timeout(options.stall))
+}
+
+/// As [`client`], but a server may be silent for as long as a request may
+/// take: it is while it is sent something.
+pub(crate) fn sender(options: &Options) -> Result<Client, Error> {
+    build(builder(options)?)
+}
+
+fn build(builder: ClientBuilder) -> Result<Client, Error> {
+    builder.build().map_err(|e| Error::Client(reason(&e)))
+}
+
+/// What every client has in common.
+fn builder(options: &Options) -> Result<ClientBuilder, Error> {
     let mut builder = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -58,8 +73,7 @@ pub(crate) fn client(options: &Options) -> Result<Client, Error> {
         .no_zstd()
         .referer(false)
         .user_agent(concat!("ordin/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(options.connect)
-        .read_timeout(options.stall);
+        .connect_timeout(options.connect);
     if let Some(roots) = &options.roots {
         let roots = roots
             .iter()
@@ -68,12 +82,12 @@ pub(crate) fn client(options: &Options) -> Result<Client, Error> {
             .map_err(|e| Error::Client(reason(&e)))?;
         builder = builder.tls_certs_only(roots);
     }
-    builder.build().map_err(|e| Error::Client(reason(&e)))
+    Ok(builder)
 }
 
 /// `e` and everything that caused it, without the URL, which the caller
 /// gives.
-fn reason(e: &reqwest::Error) -> String {
+pub(crate) fn reason(e: &reqwest::Error) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut next = e.source();
     while let Some(cause) = next {
@@ -101,7 +115,7 @@ fn reason(e: &reqwest::Error) -> String {
 }
 
 /// Whether asking again later may get another answer.
-fn may_pass(status: StatusCode) -> bool {
+pub(crate) fn may_pass(status: StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
 }
 
@@ -116,55 +130,113 @@ pub(crate) async fn transfer(
     max: u64,
     time: Duration,
 ) -> Result<(), Failure> {
-    let have = part.bytes.len() as u64;
     let mut request = client
         .get(url.clone())
         .header(ACCEPT_ENCODING, "identity")
         .timeout(time);
-    if have > 0 {
-        request = request.header(RANGE, format!("bytes={have}-"));
+    if let Some(range) = range(part, None) {
+        request = request.header(RANGE, range);
     }
-    let mut response = request
+    let response = request
         .send()
         .await
         .map_err(|e| Failure::Broken(reason(&e)))?;
-    // The length the whole file must have, if the server gives it.
-    let total = match response.status() {
-        StatusCode::OK => {
-            // The whole file, whether or not a range was asked for.
-            *part = Part::default();
-            None
-        }
-        StatusCode::PARTIAL_CONTENT if have > 0 => {
-            let range = content_range(&response)
-                .filter(|r| r.first == have)
-                .ok_or_else(|| {
-                    Failure::Refused("the server sent another range than the one asked for".into())
-                })?;
-            // Without a total, the range must reach the end.
-            let total = range.total.unwrap_or(range.last.saturating_add(1));
-            if total > max {
-                return Err(too_large(max));
-            }
-            part.joined = true;
-            Some(total)
-        }
-        StatusCode::RANGE_NOT_SATISFIABLE if have > 0 => {
-            // Its file ends before what is held: start again.
-            *part = Part::default();
-            return Err(Failure::Broken("its file is shorter than expected".into()));
-        }
+    match response.status() {
         // An object store that hides its listing answers 403 for a file
         // it doesn't have.
         status @ (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::GONE) => {
-            return Err(Failure::Missing(format!("HTTP {status}")));
+            Err(Failure::Missing(format!("HTTP {status}")))
+        }
+        status if status.is_redirection() => Err(Failure::Refused(format!(
+            "HTTP {status}: redirects aren't followed"
+        ))),
+        _ => receive(response, part, None, max).await,
+    }
+}
+
+/// Where a file is inside a larger one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    /// Where it starts.
+    pub(crate) offset: u64,
+    /// How long it is, at least 1.
+    pub(crate) length: u64,
+}
+
+/// The most bytes read and dropped to reach a [`Window`], from a server
+/// that sends the whole file although asked for a range.
+pub(crate) const MAX_SKIPPED: u64 = 64 << 20;
+
+/// The `Range` header that asks for what `part` lacks, if it isn't all.
+pub(crate) fn range(part: &Part, window: Option<Window>) -> Option<String> {
+    let have = part.bytes.len() as u64;
+    match window {
+        Some(w) => {
+            let last = w.offset.saturating_add(w.length).saturating_sub(1);
+            Some(format!("bytes={}-{last}", w.offset.saturating_add(have)))
+        }
+        None if have > 0 => Some(format!("bytes={have}-")),
+        None => None,
+    }
+}
+
+/// Takes the answer to a request for what `part` lacked, as [`range`] asks
+/// for it, of a file of at most `max` bytes.
+pub(crate) async fn receive(
+    mut response: Response,
+    part: &mut Part,
+    window: Option<Window>,
+    max: u64,
+) -> Result<(), Failure> {
+    if window.is_some_and(|w| w.length > max) {
+        return Err(too_large(max));
+    }
+    let have = part.bytes.len() as u64;
+    let ranged = have > 0 || window.is_some();
+    let start = window.map_or(0, |w| w.offset);
+    // The length the whole file must have, if it is known, and how many
+    // bytes come before it.
+    let (total, mut skip) = match response.status() {
+        StatusCode::OK => {
+            // The whole file, whether or not a range was asked for.
+            *part = Part::default();
+            if start > MAX_SKIPPED {
+                return Err(Failure::Refused(
+                    "the server doesn't send part of a file, and the whole is too large".into(),
+                ));
+            }
+            (window.map(|w| w.length), start)
+        }
+        StatusCode::PARTIAL_CONTENT if ranged => {
+            let other =
+                || Failure::Refused("the server sent another range than the one asked for".into());
+            let range = content_range(&response)
+                .filter(|r| r.first == start.saturating_add(have))
+                .ok_or_else(other)?;
+            let total = match window {
+                Some(w) if range.last >= w.offset.saturating_add(w.length) => return Err(other()),
+                Some(w) => w.length,
+                // Without a total, the range must reach the end.
+                None => range.total.unwrap_or(range.last.saturating_add(1)),
+            };
+            if total > max {
+                return Err(too_large(max));
+            }
+            part.joined = have > 0;
+            (Some(total), 0)
+        }
+        StatusCode::RANGE_NOT_SATISFIABLE if ranged => {
+            // Its file ends before what is asked for: start again, if
+            // that asks for something else.
+            *part = Part::default();
+            let why = "its file is shorter than expected".to_owned();
+            return Err(if have > 0 {
+                Failure::Broken(why)
+            } else {
+                Failure::Refused(why)
+            });
         }
         status if may_pass(status) => return Err(Failure::Broken(format!("HTTP {status}"))),
-        status if status.is_redirection() => {
-            return Err(Failure::Refused(format!(
-                "HTTP {status}: redirects aren't followed"
-            )));
-        }
         status => return Err(Failure::Refused(format!("HTTP {status}"))),
     };
     if response
@@ -177,18 +249,28 @@ pub(crate) async fn transfer(
         ));
     }
     let left = max.saturating_sub(part.bytes.len() as u64);
-    if response.content_length().is_some_and(|n| n > left) {
+    if window.is_none() && response.content_length().is_some_and(|n| n > left) {
         return Err(too_large(max));
     }
-    while let Some(bytes) = response
-        .chunk()
-        .await
-        .map_err(|e| Failure::Broken(reason(&e)))?
+    while window.is_none_or(|w| w.length > part.bytes.len() as u64)
+        && let Some(bytes) = response
+            .chunk()
+            .await
+            .map_err(|e| Failure::Broken(reason(&e)))?
     {
+        let dropped = usize::try_from(skip).unwrap_or(usize::MAX).min(bytes.len());
+        skip = skip.saturating_sub(dropped as u64);
+        let mut bytes = bytes.get(dropped..).unwrap_or_default();
+        if let Some(w) = window {
+            // What follows the part asked for is left unread.
+            let wanted = w.length.saturating_sub(part.bytes.len() as u64);
+            let wanted = usize::try_from(wanted).unwrap_or(usize::MAX);
+            bytes = bytes.get(..wanted).unwrap_or(bytes);
+        }
         if bytes.len() as u64 > max.saturating_sub(part.bytes.len() as u64) {
             return Err(too_large(max));
         }
-        part.bytes.extend_from_slice(&bytes);
+        part.bytes.extend_from_slice(bytes);
     }
     if total.is_some_and(|t| part.bytes.len() as u64 != t) {
         return Err(Failure::Broken(

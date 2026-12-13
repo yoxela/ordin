@@ -3,10 +3,11 @@
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
 //! grants` (ORD-301), `ordin repo gc` (ORD-302), `ordin repo verify`
-//! (ORD-310, and over HTTPS ORD-320), and `ordin repo root`, `targets`, `sign` and `apply`
-//! (ORD-311): a repository in a local directory, as `ordin-repo` makes
-//! it, publishes to it, changes its grants and keys, collects its
-//! garbage, and checks it as a host would.
+//! (ORD-310, and over HTTPS ORD-320), `ordin repo push` (ORD-321), and
+//! `ordin repo root`, `targets`, `sign` and `apply` (ORD-311): a repository
+//! in a local directory, as `ordin-repo` makes it, publishes to it, changes
+//! its grants and keys, collects its garbage, copies it to a registry, and
+//! checks it as a host would.
 
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
@@ -16,18 +17,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
-use ordin_fetch::{Options, Remote, Url};
+use ordin_fetch::{Credentials, Options, Remote, Url};
 use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
     Applied, Checked, Collected, Contents, Depth, Draft, Freshness, GrantKeys, GrantsSet,
     GrantsTarget, InitKeys, Initialized, Lifetimes, LocalDir, MAX_DRAFT, OfflineKeys, OnlineKeys,
-    Published, Retention, RoleKey, RootChange, RootPin,
+    Published, Pushed, Retention, RoleKey, RootChange, RootPin, Target,
 };
 use ordin_sign::PublicKey;
+use zeroize::Zeroizing;
 
 use crate::cli::{
-    OnlineKeyArgs, RepoApplyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs, RepoPublishArgs,
-    RepoRootArgs, RepoSignArgs, RepoTargetsArgs, RepoVerifyArgs,
+    OnlineKeyArgs, RegistryArgs, RepoApplyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs,
+    RepoPublishArgs, RepoPushArgs, RepoRootArgs, RepoSignArgs, RepoTargetsArgs, RepoVerifyArgs,
 };
 use crate::{files, keys, output, passphrase, sign, verify};
 
@@ -86,6 +88,19 @@ pub struct Done {
     pub dir: PathBuf,
     /// What was published.
     pub published: Published,
+    /// What was pushed to a registry, if one was given.
+    pub copied: Option<Copied>,
+}
+
+/// What `ordin repo push` did.
+#[derive(Debug)]
+pub struct Copied {
+    /// The repository's directory.
+    pub dir: PathBuf,
+    /// The registry.
+    pub registry: Url,
+    /// What was pushed.
+    pub pushed: Pushed,
 }
 
 /// What `ordin repo grants` did.
@@ -237,16 +252,75 @@ pub fn init(args: &RepoInitArgs) -> Result<Made> {
     })
 }
 
+/// The longest password or access token read, in bytes.
+const MAX_PASSWORD: u64 = 64 << 10;
+
+/// The registry at `url`, to be written as `args` say.
+fn target(url: &Url, args: &RegistryArgs) -> Result<Target> {
+    let credentials = match (&args.registry_user, &args.registry_password_file) {
+        (Some(user), Some(path)) => {
+            let bytes = Zeroizing::new(files::read_secret(path, MAX_PASSWORD, "a password file")?);
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| anyhow::anyhow!("{}: isn't UTF-8 text", path.display()))?;
+            // An editor ends the line.
+            let text = text.strip_suffix('\n').unwrap_or(text);
+            let password = text.strip_suffix('\r').unwrap_or(text);
+            if password.is_empty() || password.contains(char::is_control) {
+                bail!("{}: a password is one line, and not empty", path.display());
+            }
+            Some(Credentials {
+                user: user.clone(),
+                password: Zeroizing::new(password.to_owned()),
+            })
+        }
+        _ => None,
+    };
+    Ok(Target::new(url, credentials, Options::default())?)
+}
+
+/// Runs `ordin repo push`.
+///
+/// # Errors
+///
+/// The URL isn't a registry's, the password file couldn't be read or
+/// others have access to it, or the push failed: see [`ordin_repo::push`].
+pub fn push(args: &RepoPushArgs) -> Result<Copied> {
+    let target = target(&args.registry, &args.credentials)?;
+    let mut out = LocalDir::open(&args.dir)?;
+    copy(&args.dir, &mut out, &target)
+}
+
+/// Pushes the repository `out`, in `dir`, to `target`.
+fn copy(dir: &Path, out: &mut LocalDir, target: &Target) -> Result<Copied> {
+    Ok(Copied {
+        dir: dir.to_owned(),
+        registry: target.url().clone(),
+        pushed: ordin_repo::push(out, target, Timestamp::now())?,
+    })
+}
+
 /// Runs `ordin repo publish`.
 ///
 /// # Errors
 ///
 /// The `--trusted-root` file isn't a trusted root, a key couldn't be
-/// loaded, or the publish failed: see [`ordin_repo::publish`].
+/// loaded, or the publish failed: see [`ordin_repo::publish`]. With
+/// `--oci`, also as [`push`]: the registry is checked before anything is
+/// published, and if the push fails after that, the error says so.
 pub fn publish(args: &RepoPublishArgs) -> Result<Done> {
     let sigstore = verify::trusted_root(args.trusted_root.as_deref())?;
+    if args.oci.is_none() && args.credentials.registry_user.is_some() {
+        bail!("--registry-user is for the registry that --oci gives");
+    }
+    let target = match &args.oci {
+        Some(url) => Some(target(url, &args.credentials)?),
+        None => None,
+    };
     let (keys, _) = online(&args.online)?;
     let mut out = LocalDir::open(&args.dir)?;
+    if let Some(target) = &target {
+        ordin_repo::check_target(&mut out, target)?;
+    }
     let published = ordin_repo::publish(
         &mut out,
         &args.files,
@@ -255,9 +329,20 @@ pub fn publish(args: &RepoPublishArgs) -> Result<Done> {
         Timestamp::now(),
         &Lifetimes::default(),
     )?;
+    let copied = match &target {
+        Some(target) => Some(copy(&args.dir, &mut out, target).with_context(|| {
+            format!(
+                "snapshot {} was published to {}, but not pushed; finish with ordin repo push",
+                published.snapshot,
+                args.dir.display()
+            )
+        })?),
+        None => None,
+    };
     Ok(Done {
         dir: args.dir.clone(),
         published,
+        copied,
     })
 }
 
@@ -359,7 +444,7 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
     } else {
         if !args.mirrors.is_empty() || args.download_dir.is_some() {
             bail!(
-                "{}: is a directory's path; --mirror and --download-dir are for a repository at an https:// URL",
+                "{}: is a directory's path; --mirror and --download-dir are for a repository at a URL",
                 args.repository.display()
             );
         }

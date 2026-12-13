@@ -16,7 +16,7 @@ use ordin_tree::chunk::{ChunkIndex, ChunkRef, chunk_file};
 use ordin_tree::{File, FileDigests, Kind, Tree, TreePath};
 
 use crate::Error;
-use crate::files::{Files, Needed};
+use crate::files::{Files, Holder, Needed};
 use crate::index::Entry;
 use crate::layout::RepoPath;
 
@@ -196,12 +196,14 @@ pub(crate) fn check(
             (facet, listed, needed)
         })
         .collect();
+    let held = |needed: Needed| (Holder::Package(entry.manifest), needed);
     files.expect(
         texts
             .iter()
             .chain([&index])
             .chain(trees.iter().map(|(_, _, tree)| tree))
-            .cloned(),
+            .cloned()
+            .map(held),
     )?;
     for text in &texts {
         files.read(text)?;
@@ -225,7 +227,7 @@ pub(crate) fn check(
                     _ => None,
                 })
                 .flatten()
-                .map(Needed::Chunk),
+                .map(|chunk| held(Needed::Chunk(chunk))),
         )?;
         for file in tree.entries() {
             let Kind::File(f) = &file.kind else {

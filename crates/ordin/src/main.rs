@@ -254,6 +254,17 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(&e, args.json),
         },
+        Command::Repo(RepoCommand::Push(args)) => match repo::push(&args) {
+            Ok(copied) => {
+                if args.json {
+                    output::print(&output::repo::push_json(&copied), &[]);
+                } else {
+                    output::print(&output::repo::push_text(&copied), &[]);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
         Command::Repo(RepoCommand::Grants(args)) => match repo::set_grants(&args) {
             Ok(granted) => {
                 if args.json {

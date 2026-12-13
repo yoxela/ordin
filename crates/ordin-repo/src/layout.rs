@@ -127,6 +127,13 @@ impl fmt::Display for RepoPath {
     }
 }
 
+/// The tag a package's image has in a registry: `blake3-` and the 64 hex
+/// digits of its manifest's digest.
+#[must_use]
+pub fn package_tag(package: &Digest) -> String {
+    format!("blake3-{}", hex(package))
+}
+
 /// How a snapshot's name is written: UTC, to the second, in ISO 8601's
 /// basic format, with no `:`.
 const SNAPSHOT_FORMAT: &str = "%Y%m%dT%H%M%SZ";

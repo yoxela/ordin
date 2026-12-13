@@ -42,6 +42,10 @@ The ustar writer and the OCI JSON are Ordin's own, so a dependency update can't 
 
 A hostile file can't make the reader hold more than one part at a time. Each error names the `Part` that failed. `FORMAT.md` lists every check and limit.
 
+## In a registry
+
+`Image` is the image manifest of something in an OCI registry (ORD-321): a package, as its `.ordin` file has it; a snapshot of a repository, with its shards; or one file of a repository. `from_bytes` takes only exactly what `to_bytes` writes, with the layers its kind has. `ordin-fetch` moves them, and `ordin-repo`'s [`FORMAT.md`](../ordin-repo/FORMAT.md) says which tag holds what.
+
 ## Verifying
 
 `reader.verify()` checks every byte that opening didn't, and returns what it checked per facet (`Verified`):

@@ -64,6 +64,8 @@ The file is a ustar archive of regular files only. It has no directory entries, 
 
 This includes the config descriptor and the manifest's descriptor in `index.json`.
 
+**In a registry.** A repository pushed to an OCI registry has each package as this image manifest and its blobs, without the tar archive, and other artifacts beside them, written by the same rules. `ordin-repo`'s `FORMAT.md` lists them under OCI registries.
+
 ## Layers
 
 | Order | Part | Media type | Annotations besides `com.ordinpm.blake3` |

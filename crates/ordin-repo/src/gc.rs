@@ -148,7 +148,11 @@ fn index_file_snapshot(file: &str) -> Option<&str> {
 }
 
 /// The object `digest`, checked against its name, at most `max` bytes.
-fn read_object(out: &mut dyn Output, digest: &Digest, max: u64) -> Result<Vec<u8>, Error> {
+pub(crate) fn read_object(
+    out: &mut dyn Output,
+    digest: &Digest,
+    max: u64,
+) -> Result<Vec<u8>, Error> {
     let path = RepoPath::object(digest);
     let bytes = out
         .read(&path, max)?

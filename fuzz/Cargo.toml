@@ -196,3 +196,17 @@ path = "fuzz_targets/content_range_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "challenge_parse"
+path = "fuzz_targets/challenge_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_parse"
+path = "fuzz_targets/image_parse.rs"
+test = false
+doc = false
+bench = false

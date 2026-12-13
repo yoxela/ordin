@@ -24,18 +24,23 @@
 //! within its own limit, and checked against its digests: a chunk against
 //! its BLAKE3 digest, and a file put together from its chunks against its
 //! tree.
+//!
+//! An [`Image`] is an image manifest on its own, as a registry holds a
+//! package, a snapshot or a file of a repository (ORD-321).
 
 mod blob;
 mod compress;
 mod error;
+mod image;
 mod oci;
 mod pack;
 mod read;
 mod tar;
 mod write;
 
-pub use blob::BlobId;
+pub use blob::{BlobHasher, BlobId};
 pub use error::{PackTableError, PackTableErrorKind, Part, ReadError, ReadErrorKind, WriteError};
+pub use image::{Image, SNAPSHOT_SHARDS};
 pub use oci::{EMPTY_CONFIG, OCI_LAYOUT, annotations, media};
 pub use pack::{
     MAX_CHUNK, MAX_FRAME, MAX_PACK_CHUNKS, MAX_PACK_TABLE_SIZE, PACK_TABLE_VERSION, PackEntry,

@@ -3,9 +3,13 @@
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
 //! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
-//! (ORD-310, and over HTTPS ORD-320), with keys from `ordin key generate` and packages from
-//! `ordin pack` and `ordin sign`.
+//! (ORD-310, and over HTTPS ORD-320), and `ordin repo push` (ORD-321),
+//! with keys from `ordin key generate` and packages from `ordin pack` and
+//! `ordin sign`.
 
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/fake/mod.rs"]
+mod fake;
 #[cfg(test)]
 #[path = "../../ordin-fetch/tests/server/mod.rs"]
 mod server;
@@ -14,9 +18,11 @@ mod server;
 mod repo {
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
+    use crate::fake::Fake;
     use crate::server::{Ca, Reply, Server};
     use serde_json::Value;
 
@@ -241,7 +247,6 @@ mod repo {
             ["root threshold 1 of 1", "targets threshold 1 of 1"]
         );
         // A directory that can't be made says why.
-        use std::os::unix::fs::PermissionsExt;
         fs::create_dir(d.join("ro")).unwrap();
         fs::set_permissions(d.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
         if fs::write(d.join("ro/probe"), b"").is_ok() {
@@ -895,9 +900,9 @@ mod repo {
         format!("-----BEGIN CERTIFICATE-----{text}\n-----END CERTIFICATE-----\n")
     }
 
-    /// Runs `ordin repo verify` with `args` on a system that trusts `ca`,
-    /// with a proxy in its environment that isn't there.
-    fn verify_at(d: &Path, ca: &Ca, args: &[&str]) -> Output {
+    /// Runs `ordin repo` with `args` on a system that trusts `ca`, with a
+    /// proxy in its environment that isn't there.
+    fn trusting(d: &Path, ca: &Ca, args: &[&str]) -> Output {
         fs::write(d.join("ca.pem"), pem(ca)).unwrap();
         Command::new(env!("CARGO_BIN_EXE_ordin"))
             .current_dir(d)
@@ -905,10 +910,15 @@ mod repo {
             .env_remove("SSL_CERT_DIR")
             .env("HTTPS_PROXY", "http://127.0.0.1:1")
             .env("ALL_PROXY", "http://127.0.0.1:1")
-            .args(["repo", "verify", "--root", &pin(d)])
+            .arg("repo")
             .args(args)
             .output()
             .unwrap()
+    }
+
+    /// Runs `ordin repo verify` with `args` as [`trusting`] does.
+    fn verify_at(d: &Path, ca: &Ca, args: &[&str]) -> Output {
+        trusting(d, ca, &[&["verify", "--root", &pin(d)][..], args].concat())
     }
 
     #[test]
@@ -973,7 +983,7 @@ mod repo {
         for (args, why) in [
             (
                 &["http://a.example/"][..],
-                "http://a.example/: isn't an https:// URL",
+                "http://a.example/: isn't an https:// or oci:// URL",
             ),
             (
                 &["https://me:secret@a.example/"],
@@ -986,11 +996,11 @@ mod repo {
             ),
             (
                 &["repo", "--mirror", "https://a.example/"],
-                "repo: is a directory's path; --mirror and --download-dir are for a repository at an https:// URL",
+                "repo: is a directory's path; --mirror and --download-dir are for a repository at a URL",
             ),
             (
                 &["repo", "--download-dir", "x"],
-                "repo: is a directory's path; --mirror and --download-dir are for a repository at an https:// URL",
+                "repo: is a directory's path; --mirror and --download-dir are for a repository at a URL",
             ),
         ] {
             let out = verify_at(d, &ca, args);
@@ -1017,6 +1027,216 @@ mod repo {
                 "{error}"
             );
         }
+    }
+
+    /// A registry that only `someone` with the password `secret` may use.
+    fn registry(ca: &Ca) -> Fake {
+        let sha256 = |bytes: &[u8]| {
+            let id = ordin_archive::BlobId::of(bytes);
+            id.sha256.to_string()["sha256:".len()..].to_owned()
+        };
+        let fake = Fake::start(ca, sha256, |_| None);
+        fake.store.lock().unwrap().authorization = Some("Basic c29tZW9uZTpzZWNyZXQ=".to_owned());
+        fake
+    }
+
+    /// Writes `bytes` as `password`, a file with `mode`.
+    fn password(d: &Path, bytes: &[u8], mode: u32) {
+        let path = d.join("password");
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The flags that say who pushes.
+    const SOMEONE: [&str; 4] = [
+        "--registry-user",
+        "someone",
+        "--registry-password-file",
+        "password",
+    ];
+
+    #[test]
+    fn a_repository_is_pushed_to_a_registry_and_checked_there() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        let ca = Ca::new();
+        let fake = registry(&ca);
+        let url = fake.url();
+        password(d, b"secret\r\n", 0o600);
+        let push = |extra: &[&str]| {
+            trusting(
+                d,
+                &ca,
+                &[&["push", "repo", &url][..], &SOMEONE, extra].concat(),
+            )
+        };
+
+        let out = push(&["--json"]);
+        ok(&out);
+        let first = json(&out);
+        assert_eq!(first["repository"], "repo");
+        assert_eq!(first["registry"], format!("{url}/"));
+        assert_eq!(first["timestamp"], 1);
+        let none = serde_json::json!({"written": 0, "reused": 0});
+        assert_eq!(first["packages"], none);
+        // The snapshot, grants, targets, index, snapshot, root and
+        // timestamp.
+        let seven = serde_json::json!({"written": 7, "reused": 0});
+        assert_eq!(first["files"], seven);
+        assert!(first["blobs"]["written"].as_u64().unwrap() > 256);
+        assert!(first["bytes"].as_u64().unwrap() > 1000);
+
+        // Again, as text: nothing new.
+        let out = push(&[]);
+        ok(&out);
+        assert_eq!(stderr(&out), "");
+        let snapshot = first["snapshot"].as_str().unwrap();
+        assert_eq!(
+            stdout(&out),
+            format!(
+                "pushed snapshot {snapshot} of repo to {url}/\n0 packages pushed, 0 already there; 0 files pushed, 7 already there\n0 blobs pushed, 0 already there, 0 B\nmetadata: timestamp 1\n"
+            )
+        );
+
+        // Publishing can push too.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let publish = |extra: &[&str]| {
+            let args = [
+                &["publish", "repo", "pkgs/app.ordin", "--oci", &url][..],
+                &ONLINE,
+                &SOMEONE,
+                extra,
+            ];
+            trusting(d, &ca, &args.concat())
+        };
+        let out = publish(&["--json"]);
+        ok(&out);
+        let published = json(&out);
+        assert_eq!(published["total"], 1);
+        assert_eq!(published["pushed"]["snapshot"], published["snapshot"]);
+        assert_eq!(published["pushed"]["packages"]["written"], 1);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let out = publish(&[]);
+        ok(&out);
+        let text = stdout(&out);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[4], "metadata: index 3, snapshot 3, timestamp 3");
+        assert!(lines[5].starts_with("pushed snapshot "), "{text}");
+        assert!(
+            lines[6].starts_with("0 packages pushed, 1 already there; "),
+            "{text}"
+        );
+        assert_eq!(lines.len(), 9, "{text}");
+
+        // A host reads it from there.
+        fake.store.lock().unwrap().authorization = None;
+        let out = verify_at(d, &ca, &[&url, "--deep", "--json"]);
+        ok(&out);
+        assert_eq!(json(&out)["repository"], url);
+        assert_eq!(json(&out)["packages"], 1);
+        let files = Server::directory(&ca, d.join("repo"));
+        ok(&verify_at(d, &ca, &[&files.url(), "--mirror", &url]));
+        // What isn't pushed is said so.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let out = self::publish(d, &[], &["--json"]);
+        ok(&out);
+        assert_eq!(json(&out)["pushed"], Value::Null);
+    }
+
+    #[test]
+    fn a_push_that_is_refused_says_why_and_never_shows_the_password() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        let before = files(&d.join("repo"));
+        let ca = Ca::new();
+        let fake = registry(&ca);
+        let url = fake.url();
+        let refused = |args: &[&str], code: i32, why: &str| {
+            let out = trusting(d, &ca, args);
+            assert_eq!(out.status.code(), Some(code), "{args:?}");
+            let error = stderr(&out);
+            assert!(error.contains(why), "{args:?}: {error}");
+            assert!(!error.contains("wrong-secret"), "{error}");
+            assert_eq!(files(&d.join("repo")), before);
+        };
+        let push = [&["push", "repo", &url][..], &SOMEONE].concat();
+        let publish = [
+            &["publish", "repo", "pkgs/app.ordin", "--oci", &url][..],
+            &ONLINE,
+            &SOMEONE,
+        ]
+        .concat();
+        for args in [&push, &publish] {
+            let asked = fake.asked().len();
+            // Without a password file.
+            let _ = fs::remove_file(d.join("password"));
+            refused(args, 1, "password: No such file");
+            for (bytes, mode, why) in [
+                (&b"secret"[..], 0o640, "must be readable by its owner only"),
+                (b"", 0o600, "a password is one line, and not empty"),
+                (b"\n", 0o600, "a password is one line, and not empty"),
+                (b"a\nb", 0o600, "a password is one line, and not empty"),
+                (b"a\xff", 0o600, "password: isn't UTF-8 text"),
+                (&[b'a'; (64 << 10) + 1], 0o600, "password: "),
+            ] {
+                password(d, bytes, mode);
+                refused(args, 1, why);
+            }
+            assert_eq!(fake.asked().len(), asked);
+            // With a wrong one, or none.
+            password(d, b"wrong-secret", 0o600);
+            refused(args, 1, "401");
+            let without = &args[..args.len() - SOMEONE.len()];
+            refused(without, 1, "401");
+            // One flag needs the other.
+            refused(&args[..args.len() - 2], 2, "--registry-password-file");
+            let file = [without, &SOMEONE[2..]].concat();
+            refused(&file, 2, "--registry-user");
+        }
+        let idle = [&["publish", "repo"][..], &ONLINE, &SOMEONE].concat();
+        refused(
+            &idle,
+            1,
+            "--registry-user is for the registry that --oci gives",
+        );
+        refused(
+            &["push", "repo", "https://a.example/"],
+            1,
+            "https://a.example/: isn't an oci:// URL",
+        );
+        refused(&["push", "nowhere", &url], 1, "nowhere");
+    }
+
+    #[test]
+    fn a_snapshot_published_but_not_pushed_is_said_so() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let ca = Ca::new();
+        // It can be asked, but not written to.
+        let sha256 = |_: &[u8]| String::new();
+        let fake = Fake::start(&ca, sha256, |r| {
+            (r.method == "POST").then(|| Reply::status(403))
+        });
+        let url = fake.url();
+        let args = [
+            &["publish", "repo", "pkgs/app.ordin", "--oci", &url][..],
+            &ONLINE,
+        ];
+        let out = trusting(d, &ca, &args.concat());
+        assert_eq!(out.status.code(), Some(1));
+        let error = stderr(&out);
+        assert!(error.starts_with("ordin: error: snapshot "), "{error}");
+        assert!(
+            error.contains(" was published to repo, but not pushed; finish with ordin repo push: "),
+            "{error}"
+        );
+        assert!(error.contains("403"), "{error}");
+        assert!(fake.asked().iter().any(|(method, _)| method == "POST"));
+        assert_eq!(host(d)["packages"], 1);
     }
 
     /// Runs `ordin repo sign DRAFT --key KEY --yes` with `extra`.

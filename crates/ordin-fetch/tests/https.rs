@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! ORD-320: files fetched over real TLS, from servers that misbehave.
+//! ORD-320: files fetched over real TLS, from servers that misbehave; and
+//! from OCI registries (ORD-321), in `oci`.
 
+#[cfg(test)]
+mod fake;
+#[cfg(test)]
+mod oci;
 #[cfg(test)]
 mod server;
 
@@ -14,7 +19,8 @@ mod https {
     use std::time::{Duration, Instant};
 
     use crate::server::{Ca, Reply, Server};
-    use ordin_fetch::{Error, MAX_HELD, Options, Remote, Want};
+    use ordin_core::Digest;
+    use ordin_fetch::{Error, Item, MAX_HELD, Options, Place, Remote, Want};
     use ordin_tuf::{Fetch, MAX_FETCH};
     use url::Url;
 
@@ -63,11 +69,20 @@ mod https {
         bytes
     }
 
+    /// Where a file is in a registry, which no server here is.
+    fn nowhere() -> Place {
+        Place {
+            tag: String::new(),
+            item: Item::Blob(Digest::blake3(b"")),
+        }
+    }
+
     /// A wish for the file `path` that is `bytes`.
     fn want(path: &str, bytes: &[u8]) -> Want {
         let digest = blake3::hash(bytes);
         Want {
             path: path.to_owned(),
+            place: nowhere(),
             max: bytes.len() as u64,
             check: Arc::new(move |got| {
                 if blake3::hash(got) == digest {
@@ -806,7 +821,7 @@ mod https {
         for (url, why) in [
             (
                 "http://a.example/",
-                "http://a.example/: isn't an https:// URL",
+                "http://a.example/: isn't an https:// or oci:// URL",
             ),
             (
                 "https://me:secret@a.example/",
@@ -910,9 +925,11 @@ mod https {
 
     #[test]
     fn a_want_shows_what_it_is() {
-        assert_eq!(
-            format!("{:?}", want("a", b"x")),
-            r#"Want { path: "a", max: 1, .. }"#
+        let shown = format!("{:?}", want("a", b"x"));
+        assert!(
+            shown.starts_with(r#"Want { path: "a", place: Place { tag: "", item: Blob("#),
+            "{shown}"
         );
+        assert!(shown.ends_with("max: 1, .. }"), "{shown}");
     }
 }

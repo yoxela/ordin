@@ -412,7 +412,7 @@ fn finish<R: Read + Seek>(
 ) -> Result<(BlobId, u64), WriteError> {
     let config = BlobId::of(EMPTY_CONFIG);
     contents.blob(config, Data::Bytes(EMPTY_CONFIG.to_vec()));
-    let image = image_manifest(&config, &contents.layers);
+    let image = image_manifest(media::PACKAGE, &config, &contents.layers);
     check_image_size(image.len() as u64)?;
     let image_id = BlobId::of(&image);
     contents.blob(image_id, Data::Bytes(image));

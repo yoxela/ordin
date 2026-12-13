@@ -35,6 +35,17 @@ pub mod media {
     pub const PACK_TABLE: &str = "application/vnd.ordin.pack-table.v1+json";
     /// One facet's chunk pack: independent zstd frames, back to back.
     pub const CHUNK_PACK: &str = "application/vnd.ordin.chunk-pack.v1+zstd";
+    /// The `artifactType` of a repository's snapshot in a registry.
+    pub const SNAPSHOT: &str = "application/vnd.ordin.snapshot.v1";
+    /// A snapshot's index file, in canonical JSON.
+    pub const SNAPSHOT_INDEX: &str = "application/vnd.ordin.snapshot-index.v1+json";
+    /// One of a snapshot's index shards: one zstd frame.
+    pub const SNAPSHOT_SHARD: &str = "application/vnd.ordin.snapshot-shard.v1+zstd";
+    /// The `artifactType` of one file of a repository in a registry: its
+    /// TUF metadata or a grants file.
+    pub const REPOSITORY_FILE: &str = "application/vnd.ordin.repository-file.v1";
+    /// That file.
+    pub const REPOSITORY_JSON: &str = "application/vnd.ordin.repository-file.v1+json";
     /// OCI's image index (`index.json`).
     pub const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
     /// OCI's image manifest.
@@ -107,15 +118,15 @@ fn descriptor(
     ])
 }
 
-/// The image manifest: an artifact with the empty config and `layers` in
-/// order.
-pub(crate) fn image_manifest(config: &BlobId, layers: &[Layer]) -> Vec<u8> {
+/// The image manifest: an artifact of type `artifact` with the empty
+/// config and `layers` in order.
+pub(crate) fn image_manifest(artifact: &str, config: &BlobId, layers: &[Layer]) -> Vec<u8> {
     let layers = layers
         .iter()
         .map(|l| Value::Object(descriptor(l.media_type, &l.id, &l.annotations)))
         .collect();
     let manifest = object([
-        ("artifactType", string(media::PACKAGE)),
+        ("artifactType", string(artifact)),
         (
             "config",
             Value::Object(descriptor(media::OCI_EMPTY, config, &BTreeMap::new())),
@@ -259,10 +270,28 @@ pub(crate) fn read_index(bytes: &[u8]) -> Result<BlobId, ReadErrorKind> {
     Ok(id)
 }
 
-/// Reads the image manifest and returns its config's identity and its
-/// layers. The bytes must be exactly what [`image_manifest`] writes for
-/// them, and every layer's media type must be one of [`LAYER_TYPES`].
-pub(crate) fn read_image_manifest(bytes: &[u8]) -> Result<(BlobId, Vec<Layer>), ReadErrorKind> {
+/// The image manifest's `artifactType`.
+pub(crate) fn artifact_type(bytes: &[u8]) -> Result<String, ReadErrorKind> {
+    match json(bytes)? {
+        Value::Object(mut o) => match o.remove("artifactType") {
+            Some(Value::Str(artifact)) => Ok(artifact),
+            _ => Err(ReadErrorKind::Malformed(
+                "it has no artifactType".to_owned(),
+            )),
+        },
+        _ => Err(ReadErrorKind::Malformed("it isn't an object".to_owned())),
+    }
+}
+
+/// Reads the image manifest of an artifact of type `artifact` and returns
+/// its config's identity and its layers. The bytes must be exactly what
+/// [`image_manifest`] writes for them, and every layer's media type must
+/// be one of `types`.
+pub(crate) fn read_image_manifest(
+    bytes: &[u8],
+    artifact: &str,
+    types: &[&'static str],
+) -> Result<(BlobId, Vec<Layer>), ReadErrorKind> {
     let value = json(bytes)?;
     let Value::Object(o) = &value else {
         return Err(ReadErrorKind::Malformed("it isn't an object".to_owned()));
@@ -280,8 +309,9 @@ pub(crate) fn read_image_manifest(bytes: &[u8]) -> Result<(BlobId, Vec<Layer>), 
         .iter()
         .map(|d| {
             let d = read_descriptor(d).map_err(ReadErrorKind::Malformed)?;
-            let media_type = LAYER_TYPES
-                .into_iter()
+            let media_type = types
+                .iter()
+                .copied()
                 .find(|t| *t == d.media_type)
                 .ok_or(ReadErrorKind::UnknownLayer(d.media_type))?;
             Ok(Layer {
@@ -291,13 +321,17 @@ pub(crate) fn read_image_manifest(bytes: &[u8]) -> Result<(BlobId, Vec<Layer>), 
             })
         })
         .collect::<Result<Vec<_>, ReadErrorKind>>()?;
-    as_written(bytes, &image_manifest(&config, &layers))?;
+    as_written(bytes, &image_manifest(artifact, &config, &layers))?;
     Ok((config, layers))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_package(bytes: &[u8]) -> Result<(BlobId, Vec<Layer>), ReadErrorKind> {
+        read_image_manifest(bytes, media::PACKAGE, &LAYER_TYPES)
+    }
 
     #[test]
     fn the_empty_config_is_ocis() {
@@ -366,10 +400,10 @@ mod tests {
             layer(media::PACK_TABLE, &[(annotations::FACET, "doc")], b"p"),
             layer(media::CHUNK_PACK, &[(annotations::FACET, "doc")], b""),
         ];
-        let bytes = image_manifest(&config, &layers);
-        assert_eq!(read_image_manifest(&bytes).unwrap(), (config, layers));
-        let none = image_manifest(&config, &[]);
-        assert_eq!(read_image_manifest(&none).unwrap(), (config, Vec::new()));
+        let bytes = image_manifest(media::PACKAGE, &config, &layers);
+        assert_eq!(read_package(&bytes).unwrap(), (config, layers));
+        let none = image_manifest(media::PACKAGE, &config, &[]);
+        assert_eq!(read_package(&none).unwrap(), (config, Vec::new()));
     }
 
     #[test]
@@ -410,10 +444,10 @@ mod tests {
 
         let config = BlobId::of(EMPTY_CONFIG);
         let layers = [layer(media::TREE, &[(annotations::FACET, "doc")], b"tree")];
-        let bytes = String::from_utf8(image_manifest(&config, &layers)).unwrap();
+        let bytes = String::from_utf8(image_manifest(media::PACKAGE, &config, &layers)).unwrap();
         let other_type = bytes.replace(media::PACKAGE, "application/vnd.other");
         assert!(matches!(
-            read_image_manifest(other_type.as_bytes()),
+            read_package(other_type.as_bytes()),
             Err(ReadErrorKind::NotAsWritten { .. })
         ));
     }
@@ -422,13 +456,14 @@ mod tests {
     fn layers_of_unknown_types_are_refused() {
         let config = BlobId::of(EMPTY_CONFIG);
         let bytes = String::from_utf8(image_manifest(
+            media::PACKAGE,
             &config,
             &[layer(media::CHUNK_INDEX, &[], b"i")],
         ))
         .unwrap();
         let unknown = bytes.replace(media::CHUNK_INDEX, "application/vnd.ordin.signature.v1");
         assert!(matches!(
-            read_image_manifest(unknown.as_bytes()),
+            read_package(unknown.as_bytes()),
             Err(ReadErrorKind::UnknownLayer(t)) if t == "application/vnd.ordin.signature.v1"
         ));
     }
@@ -467,7 +502,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                malformed(read_image_manifest(text.as_bytes()).unwrap_err()),
+                malformed(read_package(text.as_bytes()).unwrap_err()),
                 message,
                 "{text}"
             );

@@ -3,10 +3,13 @@
 
 //! Making a repository and publishing to it (ORD-300), its grants
 //! (ORD-301), retention and garbage collection (ORD-302), and checking one
-//! from its mirrors over HTTPS (ORD-320). What is published is checked as a
+//! from its mirrors over HTTPS (ORD-320) and in OCI registries (ORD-321). What is published is checked as a
 //! client would read the result: through the TUF chain, to the grants, the
 //! index file, its shards, and each object and chunk they name.
 
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/fake/mod.rs"]
+mod fake;
 #[cfg(test)]
 #[path = "../../ordin-fetch/tests/server/mod.rs"]
 mod server;
@@ -3474,6 +3477,9 @@ mod publish {
 
     /// Drafts of the offline roles, signed one key at a time, and applied
     /// with the online keys (ORD-311).
+    /// Pushing to an OCI registry, and reading from one (ORD-321).
+    mod registry;
+
     mod drafts {
         use super::*;
         use ordin_repo::{Draft, Freshness, RootChange, RootPin, apply, draft_root, draft_targets};

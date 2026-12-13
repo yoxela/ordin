@@ -428,7 +428,7 @@ impl Apart {
                         .collect(),
                 })
                 .collect();
-            image_manifest(&BlobId::of(&self.config), &layers)
+            image_manifest(media::PACKAGE, &BlobId::of(&self.config), &layers)
         })
     }
 

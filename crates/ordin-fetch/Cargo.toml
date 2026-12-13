@@ -12,11 +12,17 @@ publish.workspace = true
 layer = 1
 
 [dependencies]
+bytes.workspace = true
+http-body.workspace = true
+ordin-archive = { path = "../ordin-archive" }
+ordin-core = { path = "../ordin-core" }
 ordin-tuf = { path = "../ordin-tuf" }
 reqwest = { workspace = true, features = ["http2", "rustls"] }
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 url.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 blake3.workspace = true

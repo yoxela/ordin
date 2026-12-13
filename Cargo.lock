@@ -1741,14 +1741,20 @@ name = "ordin-fetch"
 version = "0.1.1"
 dependencies = [
  "blake3",
+ "bytes",
+ "http-body",
+ "ordin-archive",
+ "ordin-core",
  "ordin-tuf",
  "rcgen",
  "reqwest",
  "rustls",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "url",
+ "zeroize",
 ]
 
 [[package]]
