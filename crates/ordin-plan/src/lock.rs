@@ -32,6 +32,9 @@ pub struct Lock {
     pub arch: Arch,
     /// What was asked for.
     pub request: Vec<Expr>,
+    /// The snapshot the packages came from, if they came from a
+    /// repository.
+    pub snapshot: Option<Snapshot>,
     /// The preference policy, beyond the default.
     pub policy: Policy,
     /// Every package, one per name.
@@ -42,6 +45,27 @@ pub struct Lock {
     /// Every recommend and supplement that installed something or was
     /// skipped, and which.
     pub soft: Vec<Soft>,
+}
+
+/// A repository's snapshot: everything the packages were chosen from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Its name: the UTC time it was published, `20261206T164012Z`.
+    pub name: String,
+    /// The SHA-256 digest of its index file, which fixes every package in
+    /// it.
+    pub index: Digest,
+}
+
+/// Whether `name` is written as a snapshot's name is: eight digits, `T`,
+/// six digits and `Z`.
+fn snapshot_name(name: &str) -> bool {
+    name.len() == 16
+        && name.bytes().enumerate().all(|(i, b)| match i {
+            8 => b == b'T',
+            15 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        })
 }
 
 /// A recommend or supplement, and what came of it.
@@ -279,6 +303,12 @@ impl Lock {
         request.sort();
         request.dedup();
         put(&mut o, "request", strings(request));
+        if let Some(snapshot) = &self.snapshot {
+            let mut e = BTreeMap::new();
+            e.insert("index".to_owned(), s(snapshot.index));
+            e.insert("name".to_owned(), s(&snapshot.name));
+            o.insert("snapshot".to_owned(), Value::Object(e));
+        }
         if !self.policy.prefer.is_empty() {
             let prefer = self
                 .policy
@@ -368,6 +398,30 @@ fn decode(v: &Value) -> R<Lock> {
             request.push(e);
         }
     }
+    let snapshot = match o.opt("snapshot") {
+        None => None,
+        Some((v, p)) => {
+            let mut e = Obj::new(v, &p)?;
+            let (name, np) = e.req("name")?;
+            let name = string(name, &np)?;
+            if !snapshot_name(name) {
+                return rule(
+                    &np,
+                    "a snapshot's name is a UTC time such as 20261206T164012Z",
+                );
+            }
+            let (index, ip) = e.req("index")?;
+            let index: Digest = canonical(index, &ip)?;
+            if index.algorithm() != ordin_core::Algorithm::Sha256 {
+                return rule(&ip, "an index file is named by its SHA-256 digest");
+            }
+            e.finish()?;
+            Some(Snapshot {
+                name: name.to_owned(),
+                index,
+            })
+        }
+    };
     let mut policy = Policy::default();
     if let Some((v, p)) = o.opt("policy") {
         let mut po = Obj::new(v, &p)?;
@@ -518,6 +572,7 @@ fn decode(v: &Value) -> R<Lock> {
     Ok(Lock {
         arch,
         request,
+        snapshot,
         policy,
         packages,
         choices,

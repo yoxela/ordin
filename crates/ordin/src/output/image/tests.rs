@@ -8,6 +8,7 @@ use ordin_image::{Guid, Guids};
 
 use super::*;
 use crate::install::{Install, Outcome};
+use crate::resolve::Origin;
 
 fn layout(arch: Arch) -> Layout {
     let guids = Guids {
@@ -26,9 +27,11 @@ fn image(layout: Option<Layout>) -> Image {
         layout,
         install: Install {
             root: PathBuf::from("out/disk.raw, partition 2"),
-            from: PathBuf::from("pkgs"),
-            offered: 2,
-            skipped: Vec::new(),
+            origin: Origin::Dir {
+                from: PathBuf::from("pkgs"),
+                offered: 2,
+                skipped: Vec::new(),
+            },
             outcome: Outcome::Unsolvable("nothing provides app".to_owned()),
         },
         warnings: vec!["the loop device /dev/loop7 was still in use".to_owned()],

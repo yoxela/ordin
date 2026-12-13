@@ -5,16 +5,29 @@
 //! from a server. The first byte picks what the rest is read as: an index
 //! file, a shard's JSON (the second byte its number), or a compressed
 //! shard. Bytes either are refused, or are read and write back exactly.
+//! What each entry of a shard says of its package is then read as
+//! resolving reads it (ORD-323).
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use ordin_core::Digest;
+use ordin_manifest::Listing;
 use ordin_repo::index::{IndexFile, Shard, ShardRef};
 
 /// The largest shard decompressed here: big enough for every rule, small
 /// enough to keep each run fast.
 const MAX_SIZE: u64 = 1 << 20;
+
+/// Reads the listing of each of `shard`'s packages.
+fn listings(shard: &Shard) {
+    for entry in shard.keys.values().flatten() {
+        if let Ok(listing) = Listing::from_fields(&entry.fields) {
+            assert_eq!(listing.name.as_str(), entry.identity().name);
+            assert_eq!(listing.version, entry.identity().version);
+        }
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((&kind, rest)) = data.split_first() else {
@@ -33,6 +46,7 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(shard) = Shard::from_json(json, number) {
                 assert_eq!(shard.number, number);
                 assert_eq!(shard.to_json(), json, "a shard read writes back");
+                listings(&shard);
             }
         }
         _ => {
@@ -53,6 +67,7 @@ fuzz_target!(|data: &[u8]| {
             };
             if let Ok(shard) = Shard::from_compressed(bytes, &record, number) {
                 assert_eq!(shard.to_json().len() as u64, size);
+                listings(&shard);
             }
         }
     }

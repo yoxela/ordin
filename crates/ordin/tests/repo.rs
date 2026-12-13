@@ -20,6 +20,9 @@ mod server;
 
 #[cfg(test)]
 mod repo {
+    /// Taking packages from a repository (ORD-323).
+    mod packages;
+
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
@@ -882,9 +885,14 @@ mod repo {
         );
     }
 
-    /// Runs `ordin repo` with `args` on a system that trusts `ca`, with a
-    /// proxy in its environment that isn't there.
+    /// Runs `ordin repo` with `args` as [`run_trusting`] does.
     fn trusting(d: &Path, ca: &Ca, args: &[&str]) -> Output {
+        run_trusting(d, ca, &[&["repo"][..], args].concat())
+    }
+
+    /// Runs `ordin` with `args` on a system that trusts `ca`, with a
+    /// proxy in its environment that isn't there.
+    fn run_trusting(d: &Path, ca: &Ca, args: &[&str]) -> Output {
         fs::write(d.join("ca.pem"), pem("CERTIFICATE", &ca.der())).unwrap();
         Command::new(env!("CARGO_BIN_EXE_ordin"))
             .current_dir(d)
@@ -892,7 +900,6 @@ mod repo {
             .env_remove("SSL_CERT_DIR")
             .env("HTTPS_PROXY", "http://127.0.0.1:1")
             .env("ALL_PROXY", "http://127.0.0.1:1")
-            .arg("repo")
             .args(args)
             .output()
             .unwrap()

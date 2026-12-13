@@ -165,6 +165,7 @@ mod mount {
         let lock = Lock {
             arch: Arch::X86_64,
             request: Vec::new(),
+            snapshot: None,
             policy: Policy::default(),
             packages: vec![Package {
                 name: "aa".parse().unwrap(),

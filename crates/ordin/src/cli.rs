@@ -43,13 +43,13 @@ pub enum Command {
     /// Remove old generations, and the objects nothing kept refers to.
     Gc(GcArgs),
     /// Work out what a request installs, from a directory of packages.
-    Resolve(ResolveArgs),
+    Resolve(Box<ResolveArgs>),
     /// Install a first generation into an empty root, from a directory of
     /// packages.
-    Install(InstallArgs),
+    Install(Box<InstallArgs>),
     /// Make a disk image: an EFI system partition, and a root file system
     /// holding a first generation, ready for boot entries. Needs root.
-    Image(ImageArgs),
+    Image(Box<ImageArgs>),
     /// Show a system's refs and generations.
     Status(StatusArgs),
     /// List the packages a generation installs.
@@ -530,38 +530,51 @@ pub struct GcArgs {
     pub json: bool,
 }
 
-/// What to install and where packages come from: what `ordin resolve`
-/// and `ordin install` share.
+/// What to install and where packages come from: what `ordin resolve`,
+/// `ordin install` and `ordin image` share.
 #[derive(Debug, Args)]
-#[command(group(
-    ArgGroup::new("trusting")
-        .args(["trust", "identity", "unchecked"])
-        .required(true)
-        .multiple(true)
-))]
 pub struct RequestArgs {
     /// What must be installed: one requirement each, such as `nginx` or
     /// `openssl >= 3`.
     #[arg(required = true, value_name = "REQ")]
     pub requires: Vec<Expr>,
     /// The directory of .ordin files to take packages from. Only the files
-    /// directly in it are read, and no symbolic link is followed.
-    #[arg(long, value_name = "DIR")]
-    pub from: PathBuf,
+    /// directly in it are read, and no symbolic link is followed. Say whom
+    /// you trust with --trust, --identity or --unchecked.
+    #[arg(long, value_name = "DIR", required_unless_present = "repo")]
+    pub from: Option<PathBuf>,
+    /// The repository to take packages from, instead of a directory.
+    #[command(flatten)]
+    pub repository: RepositoryArgs,
     /// The machine to resolve for: x86_64 or aarch64. This machine's if
     /// it isn't given.
     #[arg(long, value_name = "ARCH")]
     pub arch: Option<Arch>,
     /// A public key file of a signer you trust. Give it once for each
     /// key; packages no trusted signer signed are left out.
-    #[arg(long, value_name = "KEY.pub")]
+    #[arg(
+        long,
+        value_name = "KEY.pub",
+        required_unless_present_any = ["identity", "unchecked", "repo"],
+        conflicts_with = "repo"
+    )]
     pub trust: Vec<PathBuf>,
     /// The identity a sigstore signature you trust comes from, matched
     /// exactly.
-    #[arg(long, value_name = "IDENTITY", requires = "issuer")]
+    #[arg(
+        long,
+        value_name = "IDENTITY",
+        requires = "issuer",
+        conflicts_with = "repo"
+    )]
     pub identity: Option<String>,
     /// The OIDC issuer that identity comes from, matched exactly.
-    #[arg(long, value_name = "URL", requires = "identity")]
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "identity",
+        conflicts_with = "repo"
+    )]
     pub issuer: Option<String>,
     /// Check sigstore signatures against this trusted root
     /// (trusted_root.json) instead of Sigstore's public-good instance.
@@ -571,13 +584,65 @@ pub struct RequestArgs {
     /// packages from somewhere trusted already, such as your own builds.
     #[arg(
         long,
-        conflicts_with_all = ["trust", "identity", "issuer", "trusted_root"]
+        conflicts_with_all = ["trust", "identity", "issuer", "trusted_root", "repo"]
     )]
     pub unchecked: bool,
     /// Install only what is required: not what packages recommend, nor
     /// the packages that supplement them.
     #[arg(long)]
     pub no_recommends: bool,
+}
+
+/// A remote repository to take packages from, and how to read it.
+///
+/// Each option names `--from` as a conflict itself: clap doesn't ask for
+/// an option that is required (`--repo`) if it conflicts with one given.
+#[derive(Debug, Args)]
+pub struct RepositoryArgs {
+    /// The URL of the repository to take packages from: https://… for a
+    /// web server, and oci://HOST/NAME for a registry. Its grants say who
+    /// may publish which package; nobody else's are taken.
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "repo_pin",
+        conflicts_with = "from"
+    )]
+    pub repo: Option<Url>,
+    /// The repository's root to trust, as `sha256:` and the SHA-256 digest
+    /// of one of its root files (`metadata/N.root.json`). Nothing is
+    /// trusted on first use.
+    #[arg(long, value_name = "PIN", requires = "repo", conflicts_with = "from")]
+    pub repo_pin: Option<ordin_repo::RootPin>,
+    /// Another URL the repository is served at. The fastest is asked
+    /// first, and another if it fails. Repeat for each. Nothing a mirror
+    /// serves is trusted before it is checked.
+    #[arg(
+        long = "mirror",
+        value_name = "URL",
+        requires = "repo",
+        conflicts_with = "from"
+    )]
+    pub mirrors: Vec<Url>,
+    /// Who reads it, if its own URL isn't public.
+    #[command(flatten)]
+    pub login: LoginArgs,
+    /// Download the repository's files to this directory and leave them
+    /// there, so that a run that was interrupted continues when it is run
+    /// again. It is made, owner-only, if it isn't there. Without it, files
+    /// are downloaded to a temporary directory.
+    #[arg(long, value_name = "DIR", requires = "repo", conflicts_with = "from")]
+    pub download_dir: Option<PathBuf>,
+    /// Keep the repository's metadata that verified in this directory, so
+    /// that a later run starts from it and can't be rolled back. It is
+    /// made, owner-only, if it isn't there. Without it, nothing is kept.
+    #[arg(long, value_name = "DIR", requires = "repo", conflicts_with = "from")]
+    pub state: Option<PathBuf>,
+    /// Accept repository metadata that has expired, and say so. Every
+    /// signature and version is still checked; only a person should ever
+    /// allow this.
+    #[arg(long, requires = "repo", conflicts_with = "from")]
+    pub allow_stale: bool,
 }
 
 /// `ordin resolve`.

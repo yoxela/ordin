@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `ordin image --out FILE`: a disk image whose root partition holds a
-//! first generation, from a directory of `.ordin` files (ORD-231).
+//! first generation, from a directory of `.ordin` files (ORD-231)
+//! or a remote repository (ORD-323).
 //!
 //! The packages are offered and trusted as `ordin install` offers and
 //! trusts them, and installed as an install by root does: with owners
@@ -17,7 +18,7 @@ use ordin_solve::Error as SolveError;
 
 use crate::cli::ImageArgs;
 use crate::install::{Install, Outcome, done};
-use crate::resolve::{Trusted, source};
+use crate::resolve::with_source;
 
 /// What making an image did.
 #[derive(Debug)]
@@ -29,8 +30,8 @@ pub struct Image {
     /// The install into its root partition, or why the request can't be
     /// met.
     pub install: Install,
-    /// Warnings: that the kernel hadn't let the image's loop device go
-    /// yet.
+    /// Warnings: about where the packages were taken from, and that the
+    /// kernel hadn't let the image's loop device go yet.
     pub warnings: Vec<String>,
 }
 
@@ -38,33 +39,29 @@ pub struct Image {
 ///
 /// # Errors
 ///
-/// A `--trust` file isn't a public key file, the `--trusted-root` file
-/// isn't a trusted root, the directory can't be read, or the image can't
-/// be made other than by finding the request can't be met.
+/// As [`with_source`]; or the image can't be made other than by finding
+/// the request can't be met.
 pub fn run(args: &ImageArgs) -> Result<Image> {
-    let trusted = Trusted::from_args(&args.request)?;
-    let trust = trusted.trust();
-    let (dir, request) = source(&args.request, &trust)?;
-    let made = image(&args.out, args.size, args.esp_size, &dir, &request, &trust);
-    let (layout, outcome, warnings) = match made {
-        Ok(imaged) => (
-            Some(imaged.layout),
-            done(imaged.installed)?,
-            imaged.warnings,
-        ),
-        Err(e) => {
-            let (why, warnings) = unsolvable(e)?;
-            (None, Outcome::Unsolvable(why), warnings)
+    let (origin, (layout, outcome, warnings)) = with_source(&args.request, |source, request| {
+        match image(&args.out, args.size, args.esp_size, source, request) {
+            Ok(imaged) => Ok((
+                Some(imaged.layout),
+                done(imaged.installed)?,
+                imaged.warnings,
+            )),
+            Err(e) => {
+                let (why, warnings) = unsolvable(e)?;
+                Ok((None, Outcome::Unsolvable(why), warnings))
+            }
         }
-    };
+    })?;
+    let warnings = origin.warnings().into_iter().chain(warnings).collect();
     Ok(Image {
         out: args.out.clone(),
         layout,
         install: Install {
             root: PathBuf::from(root_shown(&args.out)),
-            from: args.request.from.clone(),
-            offered: dir.packages().len(),
-            skipped: dir.skipped().to_vec(),
+            origin,
             outcome,
         },
         warnings,

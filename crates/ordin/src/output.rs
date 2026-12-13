@@ -31,7 +31,7 @@ use crate::install::{Install, Outcome as InstallOutcome};
 use crate::keys::Generated;
 use crate::lint::Linted;
 use crate::pack::Report;
-use crate::resolve::{Outcome, Resolution};
+use crate::resolve::{Origin, Outcome, Resolution};
 use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
 use crate::verify::{Report as Verification, Signer, Verdict};
@@ -380,12 +380,7 @@ pub fn store_json(path: &std::path::Path, v: &StoreCheck) -> String {
 /// there is one, and what was skipped. Names come from the directory and
 /// the packages, so every line is made safe for a terminal.
 pub fn resolve_text(r: &Resolution) -> String {
-    let mut lines = vec![show::safe(&format!(
-        "from {}: {} offered, {} skipped",
-        r.from.display(),
-        count(r.offered, "package"),
-        count(r.skipped.len(), "file")
-    ))];
+    let mut lines = vec![origin_line(&r.origin)];
     if let Outcome::Resolved { lock, .. } = &r.outcome {
         lines.push(format!(
             "resolved {} for {}:",
@@ -425,7 +420,7 @@ pub fn resolve_text(r: &Resolution) -> String {
             )));
         }
     }
-    lines.extend(skipped_lines(&r.skipped));
+    lines.extend(skipped_lines(&r.origin));
     lines.join("\n") + "\n"
 }
 
@@ -436,12 +431,37 @@ pub fn resolve_json(r: &Resolution) -> String {
         Outcome::Resolved { json, .. } => ("lock", json.clone()),
         Outcome::Unsolvable(why) => ("unsolvable", text(why)),
     };
-    json::canonical(&object([outcome, ("skipped", skipped_json(&r.skipped))]))
+    json::canonical(&with_origin([outcome], &r.origin))
+}
+
+/// Where packages were taken from, as a line.
+fn origin_line(origin: &Origin) -> String {
+    show::safe(&match origin {
+        Origin::Dir {
+            from,
+            offered,
+            skipped,
+        } => format!(
+            "from {}: {} offered, {} skipped",
+            from.display(),
+            count(*offered, "package"),
+            count(skipped.len(), "file")
+        ),
+        Origin::Repository(r) => format!(
+            "from {}: snapshot {} of {}",
+            r.url,
+            r.snapshot,
+            count(usize::try_from(r.packages).unwrap_or(usize::MAX), "package")
+        ),
+    })
 }
 
 /// The lines for files skipped in a package directory.
-fn skipped_lines(skipped: &[ordin_install::Skipped]) -> Vec<String> {
+fn skipped_lines(origin: &Origin) -> Vec<String> {
     let mut lines = Vec::new();
+    let Origin::Dir { skipped, .. } = origin else {
+        return lines;
+    };
     if !skipped.is_empty() {
         lines.push("skipped:".to_owned());
     }
@@ -451,14 +471,31 @@ fn skipped_lines(skipped: &[ordin_install::Skipped]) -> Vec<String> {
     lines
 }
 
-/// The files skipped in a package directory, as JSON.
-fn skipped_json(skipped: &[ordin_install::Skipped]) -> Value {
-    Value::Array(
-        skipped
+/// An object of `fields`, with where the packages were taken from: the
+/// files `skipped` in a directory, and the `repository`, if it was one.
+fn with_origin<const N: usize>(fields: [(&str, Value); N], origin: &Origin) -> Value {
+    let mut all: BTreeMap<String, Value> =
+        fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    let skipped = match origin {
+        Origin::Dir { skipped, .. } => skipped
             .iter()
             .map(|s| object([("file", text(&s.name)), ("why", text(&s.why))]))
             .collect(),
-    )
+        Origin::Repository(r) => {
+            let of = object([
+                ("index", text(r.index)),
+                ("packages", int(r.packages)),
+                ("passed_over", repo::passed_over_json(&r.passed_over)),
+                ("snapshot", text(&r.snapshot)),
+                ("stale", repo::stale_json(&r.stale)),
+                ("url", text(&r.url)),
+            ]);
+            all.insert("repository".to_owned(), of);
+            Vec::new()
+        }
+    };
+    all.insert("skipped".to_owned(), Value::Array(skipped));
+    Value::Object(all)
 }
 
 /// How `/etc` was owned, in words.
@@ -480,12 +517,7 @@ fn verity_word(verity: Verity) -> &'static str {
 /// `ordin install`'s result for people. Names come from the directory and
 /// the packages, so every line is made safe for a terminal.
 pub fn install_text(r: &Install) -> String {
-    let mut lines = vec![show::safe(&format!(
-        "from {}: {} offered, {} skipped",
-        r.from.display(),
-        count(r.offered, "package"),
-        count(r.skipped.len(), "file")
-    ))];
+    let mut lines = vec![origin_line(&r.origin)];
     if let InstallOutcome::Installed { installed, .. } = &r.outcome {
         let i = installed.as_ref();
         lines.push(show::safe(&format!(
@@ -524,7 +556,7 @@ pub fn install_text(r: &Install) -> String {
         lines.push(format!("generation record: {}", i.record));
         lines.push("refs: current, committed".to_owned());
     }
-    lines.extend(skipped_lines(&r.skipped));
+    lines.extend(skipped_lines(&r.origin));
     lines.join("\n") + "\n"
 }
 
@@ -536,7 +568,6 @@ pub fn install_json(r: &Install) -> String {
 
 /// [`install_json`]'s value, which `ordin image` holds too.
 pub(crate) fn install_value(r: &Install) -> Value {
-    let skipped = ("skipped", skipped_json(&r.skipped));
     match &r.outcome {
         InstallOutcome::Installed { installed, lock } => {
             let i = installed.as_ref();
@@ -557,7 +588,7 @@ pub(crate) fn install_value(r: &Install) -> Value {
                     ])
                 })
                 .collect();
-            object([
+            let fields = [
                 ("etc", int(i.etc as u64)),
                 ("generation", int(i.generation.number)),
                 (
@@ -576,11 +607,11 @@ pub(crate) fn install_value(r: &Install) -> Value {
                     Value::Array(vec![text("committed"), text("current")]),
                 ),
                 ("root", text(r.root.display())),
-                skipped,
                 ("verity", text(verity_word(i.options.verity))),
-            ])
+            ];
+            with_origin(fields, &r.origin)
         }
-        InstallOutcome::Unsolvable(why) => object([skipped, ("unsolvable", text(why))]),
+        InstallOutcome::Unsolvable(why) => with_origin([("unsolvable", text(why))], &r.origin),
     }
 }
 

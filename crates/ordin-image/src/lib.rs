@@ -35,7 +35,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use ordin_install::{Installed, LocalDir, Options, Owners, Trust, Verity, install_at};
+use ordin_install::{Installed, Options, Owners, Source, Verity, install_at};
 use ordin_solve::Request;
 
 pub mod gpt;
@@ -194,9 +194,8 @@ pub fn image(
     out: &Path,
     size: Size,
     esp: Size,
-    source: &LocalDir,
+    source: &Source<'_>,
     request: &Request,
-    trust: &Trust<'_>,
 ) -> Result<Imaged, Error> {
     let guids = Guids::random().map_err(Error::Random)?;
     let layout = Layout::new(size.bytes(), esp.bytes(), request.arch, guids)?;
@@ -212,7 +211,7 @@ pub fn image(
         owners: Owners::Set,
     };
     match fill(&created, &tools, &layout, |root| {
-        install_at(root, &shown, source, request, trust, options)
+        install_at(root, &shown, source, request, options)
     }) {
         Ok((installed, warnings)) => Ok(Imaged {
             layout,

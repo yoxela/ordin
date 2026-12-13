@@ -200,6 +200,7 @@ fn a_file_object_is_written_once_with_fs_verity() {
     let fake = Fake::default();
     let st = store(&s.path, Verity::Require, &fake);
     let d = digests(b"hello world");
+    assert!(!st.has_file(&d.fsverity).unwrap());
     assert_eq!(
         st.add_file(&d, writing(b"hello world")).unwrap(),
         Added {
@@ -207,6 +208,16 @@ fn a_file_object_is_written_once_with_fs_verity() {
             verity: true
         }
     );
+    assert!(st.has_file(&d.fsverity).unwrap());
+    // Another in the same directory, by its first two digits, isn't there.
+    let mut near = *d.fsverity.bytes();
+    near[31] ^= 1;
+    let near = Digest::new(Algorithm::Sha256, near);
+    assert!(!st.has_file(&near).unwrap());
+    assert!(matches!(
+        st.has_file(&d.content),
+        Err(Error::WrongAlgorithm(..))
+    ));
     let path = file_path(&s.path, &d);
     assert_eq!(fs::read(&path).unwrap(), b"hello world");
     let meta = fs::metadata(&path).unwrap();

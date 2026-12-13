@@ -23,29 +23,36 @@
 //! exclusive already, so that what it imports stays until the caller
 //! refers to it.
 //!
-//! Packages come from a [`source`]: so far a directory of `.ordin` files
+//! Packages come from a [`Source`]: a directory of `.ordin` files
 //! ([`LocalDir`]), which offers the solver only the packages an import
-//! would take.
+//! would take, or the current snapshot of a remote repository
+//! ([`ordin_repo::Snapshot`], ORD-323), whose index says what it holds and
+//! whose grants say who may publish it. A repository's package is written
+//! to the store as a file's is, from its own objects and chunks.
 //!
 //! [`install()`] installs a root's first generation from one (ORD-230), and
 //! [`install_at`] into a root already opened (ORD-231).
 
-use std::collections::BTreeSet;
-use std::io::{Read, Seek};
+use std::collections::btree_map::Entry as Slot;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Seek, Write};
 
-use ordin_archive::{ReadError, Reader};
+use ordin_archive::{PackTable, ReadError, Reader};
 use ordin_core::{Digest, Facet};
+use ordin_manifest::Manifest;
 use ordin_sign::{Pin, PublicKey, TrustedRoot};
 use ordin_store::{Exclusive, Store};
-use ordin_tree::{FileDigests, Kind};
+use ordin_tree::chunk::ChunkIndex;
+use ordin_tree::{File, FileDigests, Kind, Tree, TreePath};
 
 pub mod install;
+mod repository;
 pub mod source;
 
 pub use install::{Installed, Options, STORE, install, install_at};
 pub use ordin_compose::Owners;
 pub use ordin_store::Verity;
-pub use source::{Found, LocalDir, MAX_FILES, Skipped};
+pub use source::{Found, LocalDir, MAX_FILES, Resolved, Skipped, Source};
 
 /// Whose packages to take.
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +117,9 @@ pub enum Error {
     /// A source of packages couldn't be read.
     #[error("{0}")]
     Source(String),
+    /// A repository's file couldn't be read, or failed its checks.
+    #[error(transparent)]
+    Repository(#[from] ordin_repo::Error),
     /// The root can't be installed into as it is, or couldn't be written.
     #[error("{0}")]
     Root(String),
@@ -231,40 +241,153 @@ pub(crate) fn import_as<R: Read + Seek>(
     reader.verify()?;
     let trusted_by = trusted(&reader, trust)?;
     let manifest = reader.manifest().clone();
+    let package = reader.package();
+    let signatures = reader
+        .signatures()
+        .iter()
+        .map(|s| s.to_bytes().to_vec())
+        .chain(reader.bundles().iter().map(|b| b.to_bytes().to_vec()))
+        .collect();
+    let checked = Checked {
+        package,
+        manifest: &manifest,
+        trusted_by,
+        signatures,
+    };
+    let mut parts = FromReader {
+        index: reader.chunk_index()?,
+        tables: BTreeMap::new(),
+        reader,
+    };
+    write_parts(store, &checked, facets, &mut parts)
+}
+
+/// A package checked and trusted, to be written to a store.
+pub(crate) struct Checked<'a> {
+    pub(crate) package: Digest,
+    pub(crate) manifest: &'a Manifest,
+    pub(crate) trusted_by: Option<String>,
+    /// Each signature and bundle it carries.
+    pub(crate) signatures: Vec<Vec<u8>>,
+}
+
+/// Where the parts of a package are read from. Each is checked against
+/// the manifest as it is read.
+pub(crate) trait Parts {
+    /// Why a file couldn't be read.
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// The tree of `facet`.
+    fn tree(&mut self, facet: &Facet) -> Result<Tree, Error>;
+
+    /// The text of the license `id`, whose digest is `digest`.
+    fn license_text(&mut self, id: &str, digest: &Digest) -> Result<Vec<u8>, Error>;
+
+    /// Says that `files`, of `facet`, are about to be read.
+    fn expect(&mut self, facet: &Facet, files: &[(&TreePath, &File)]) -> Result<(), Error>;
+
+    /// Writes the content of `file`, at `path` in `facet`, to `out`.
+    fn read_file(
+        &mut self,
+        facet: &Facet,
+        path: &TreePath,
+        file: &File,
+        out: &mut dyn Write,
+    ) -> Result<(), Self::Error>;
+}
+
+/// The parts of a `.ordin` file.
+struct FromReader<R> {
+    reader: Reader<R>,
+    index: ChunkIndex,
+    /// Each facet's pack table, once a file of it is read.
+    tables: BTreeMap<Facet, PackTable>,
+}
+
+impl<R: Read + Seek> Parts for FromReader<R> {
+    type Error = ReadError;
+
+    fn tree(&mut self, facet: &Facet) -> Result<Tree, Error> {
+        Ok(self.reader.tree(facet)?)
+    }
+
+    fn license_text(&mut self, id: &str, _: &Digest) -> Result<Vec<u8>, Error> {
+        Ok(self.reader.license_text(id)?)
+    }
+
+    fn expect(&mut self, _: &Facet, _: &[(&TreePath, &File)]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn read_file(
+        &mut self,
+        facet: &Facet,
+        path: &TreePath,
+        file: &File,
+        out: &mut dyn Write,
+    ) -> Result<(), ReadError> {
+        let table = match self.tables.entry(facet.clone()) {
+            Slot::Occupied(there) => there.into_mut(),
+            Slot::Vacant(slot) => slot.insert(self.reader.pack_table(facet)?),
+        };
+        self.reader
+            .read_file(facet, table, &self.index, path, file, &mut &mut *out)
+    }
+}
+
+/// Writes `checked` to `store`, reading the files of `facets` and
+/// everything else it holds from `parts`.
+///
+/// # Errors
+///
+/// The package has no facet asked for, before anything is written; or a
+/// part can't be read, or the store refuses an object.
+pub(crate) fn write_parts(
+    store: &Store,
+    checked: &Checked<'_>,
+    facets: &BTreeSet<Facet>,
+    parts: &mut impl Parts,
+) -> Result<Imported, Error> {
+    let Checked {
+        package, manifest, ..
+    } = checked;
     if let Some(missing) = facets.iter().find(|f| !manifest.facets.contains_key(*f)) {
         return Err(Error::NoFacet(missing.clone()));
     }
-    let package = reader.package();
-
     let mut imported = Imported {
-        package,
-        trusted_by,
+        package: *package,
+        trusted_by: checked.trusted_by.clone(),
         facets: facets.clone(),
         written: 0,
         present: 0,
         bytes: 0,
         verity: true,
     };
-    let index = reader.chunk_index()?;
     let mut done = BTreeSet::new();
     for facet in facets {
-        let tree = reader.tree(facet)?;
-        let table = reader.pack_table(facet)?;
-        for entry in tree.entries() {
-            let Kind::File(file) = &entry.kind else {
-                continue;
-            };
-            if !done.insert(file.fsverity) {
-                continue;
+        let tree = parts.tree(facet)?;
+        let files: Vec<(&TreePath, &File)> = tree
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                Kind::File(file) if done.insert(file.fsverity) => Some((&entry.path, file)),
+                _ => None,
+            })
+            .collect();
+        let mut wanted = Vec::new();
+        for (path, file) in &files {
+            if !store.has_file(&file.fsverity)? {
+                wanted.push((*path, *file));
             }
+        }
+        parts.expect(facet, &wanted)?;
+        for (path, file) in files {
             let expected = FileDigests {
                 size: file.size,
                 content: file.content,
                 fsverity: file.fsverity,
             };
-            let added = store.add_file(&expected, |out| {
-                reader.read_file(facet, &table, &index, &entry.path, file, out)
-            })?;
+            let added = store.add_file(&expected, |out| parts.read_file(facet, path, file, out))?;
             if added.new {
                 imported.written += 1;
                 imported.bytes = imported.bytes.saturating_add(file.size);
@@ -276,25 +399,22 @@ pub(crate) fn import_as<R: Read + Seek>(
     }
 
     for (facet, entry) in &manifest.facets {
-        let bytes = reader
+        let bytes = parts
             .tree(facet)?
             .to_canonical_bytes()
             .map_err(|_| Error::Encoding(format!("the tree of facet {facet}")))?;
         store.add_meta(&entry.tree, &bytes)?;
     }
     for (id, digest) in &manifest.license.texts {
-        let bytes = reader.license_text(id)?;
+        let bytes = parts.license_text(id, digest)?;
         store.add_meta(digest, &bytes)?;
     }
-    for signature in reader.signatures() {
-        store.add_signature(&package, &signature.to_bytes())?;
-    }
-    for bundle in reader.bundles() {
-        store.add_signature(&package, &bundle.to_bytes())?;
+    for signature in &checked.signatures {
+        store.add_signature(package, signature)?;
     }
     let bytes = manifest
         .to_canonical_bytes()
         .map_err(|_| Error::Encoding("the manifest".to_owned()))?;
-    store.add_meta(&package, &bytes)?;
+    store.add_meta(package, &bytes)?;
     Ok(imported)
 }

@@ -3,7 +3,7 @@
 
 //! Installing a first generation into an empty root (ORD-230).
 //!
-//! [`install`] resolves a request against a [`LocalDir`], imports what the
+//! [`install`] resolves a request against a [`Source`], imports what the
 //! lock chooses into a new store, composes `/usr`, writes generation 1 and
 //! points `refs/current` and `refs/committed` at it, and writes the root's
 //! `/etc` from the packages' config defaults. `refs/booted` waits for the
@@ -44,12 +44,12 @@ use std::path::Path;
 use ordin_compose::{Accounts, EtcPlan, Owners, compose, initial_etc, write_etc_at};
 use ordin_core::Digest;
 use ordin_plan::{Generation, Lock};
-use ordin_solve::{Request, solve};
+use ordin_solve::Request;
 use ordin_store::{RefName, Store, Verity};
 use rustix::fs::{self as sys, AtFlags, FileType, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
 
-use crate::{Error, Imported, LocalDir, Trust};
+use crate::{Error, Imported, Resolved, Source};
 
 /// Where the store is below a system's root.
 pub const STORE: &str = "var/lib/ordin";
@@ -304,27 +304,26 @@ impl Made<'_> {
 }
 
 /// Installs what `request` asks for, from `source`, into the empty root
-/// `root`, as its first generation. Only packages `trust` trusts are
-/// imported; `source` should have been opened with the same trust.
+/// `root`, as its first generation.
 ///
 /// # Errors
 ///
 /// Returns an error, before writing anything, if `root` isn't a directory
 /// this user may install into, already has a store or a non-empty `/etc`,
-/// or the request can't be met ([`Error::Solve`]); and afterwards, having
+/// the request can't be met ([`Error::Solve`]), or a package a repository
+/// offers fails its checks; and afterwards, having
 /// removed what it wrote, if a package can't be imported, `/usr` or `/etc`
 /// can't be composed, or the store, `/etc` or the root can't be written.
 pub fn install(
     root: &Path,
-    source: &LocalDir,
+    source: &Source<'_>,
     request: &Request,
-    trust: &Trust<'_>,
     options: Options,
 ) -> Result<Installed, Error> {
     let shown = root.display().to_string();
     let fd = sys::open(root, ROOT_OPEN, Mode::empty())
         .map_err(|e| Error::Root(format!("opening {shown}: {e}")))?;
-    install_at(fd, &shown, source, request, trust, options)
+    install_at(fd, &shown, source, request, options)
 }
 
 /// [`install`] into the root `root`, already opened, which errors and
@@ -337,14 +336,13 @@ pub fn install(
 pub fn install_at(
     root: OwnedFd,
     shown: &str,
-    source: &LocalDir,
+    source: &Source<'_>,
     request: &Request,
-    trust: &Trust<'_>,
     options: Options,
 ) -> Result<Installed, Error> {
     check_root(&root, shown)?;
     let shown = shown.to_owned();
-    let lock = solve(&source.candidates(0), request)?;
+    let resolved = source.resolve(request)?;
     let (var, made_var) = make_checked(&root, "var", &format!("{shown}/var"))?;
     let (lib, made_lib) = make_checked(&var, "lib", &format!("{shown}/var/lib")).map_err(|e| {
         let made = Made {
@@ -367,7 +365,7 @@ pub fn install_at(
     let store = Store::create_at(lib.as_fd(), NEW_STORE, &new_shown, options.verity)
         .map_err(|e| made.undo(e.into()))?;
     let (generation, record, imported, plan) =
-        build(&store, source, &lock, trust).map_err(|e| made.undo(e))?;
+        build(&store, &resolved).map_err(|e| made.undo(e))?;
     sys::renameat_with(&lib, NEW_STORE, &lib, STORE_NAME, RenameFlags::NOREPLACE)
         .and_then(|()| sys::fsync(&lib))
         .map_err(|e| {
@@ -386,7 +384,7 @@ pub fn install_at(
         });
     }
     Ok(Installed {
-        lock,
+        lock: resolved.lock,
         generation,
         record,
         imported,
@@ -399,14 +397,13 @@ pub fn install_at(
 /// and its refs. Returns them, and the plan for `/etc`.
 fn build(
     store: &Store,
-    source: &LocalDir,
-    lock: &Lock,
-    trust: &Trust<'_>,
+    resolved: &Resolved<'_>,
 ) -> Result<(Generation, Digest, Vec<Imported>, EtcPlan), Error> {
+    let lock = &resolved.lock;
     let held = store.exclusive()?;
     let mut imported = Vec::with_capacity(lock.packages.len());
     for package in &lock.packages {
-        imported.push(source.import_held(&held, &package.manifest, &package.facets, trust)?);
+        imported.push(resolved.import(&held, package)?);
     }
     let accounts = Accounts::default();
     let image = compose(store, lock, &accounts)?;

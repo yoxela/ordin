@@ -586,6 +586,24 @@ impl Store {
         Ok(open_object(&dir, &rest, &label)?.is_some())
     }
 
+    /// Whether the file object with the fs-verity digest `digest` is in
+    /// the store. Its content isn't read: [`add_file`](Self::add_file)
+    /// checks it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `digest` isn't a SHA-256 digest, or a system
+    /// call fails.
+    pub fn has_file(&self, digest: &Digest) -> Result<bool, Error> {
+        require(digest, Algorithm::Sha256)?;
+        let (prefix, rest) = split(digest);
+        let label = format!("objects/files/{prefix}/{rest}");
+        let Some(dir) = Self::existing_dir(&self.files, &prefix, &label)? else {
+            return Ok(false);
+        };
+        Ok(open_object(&dir, &rest, &label)?.is_some())
+    }
+
     /// The content of the file object `expected` names, which must be at
     /// most `max` bytes, checked against both its digests: for a file
     /// small enough to keep elsewhere, such as inline in an image.

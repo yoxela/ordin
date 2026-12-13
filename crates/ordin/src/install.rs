@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `ordin install --root DIR`: a first generation in an empty root, from a
-//! directory of `.ordin` files (ORD-230).
+//! directory of `.ordin` files (ORD-230) or a remote repository (ORD-323).
 //!
 //! The packages are offered as `ordin resolve` offers them, and imported
 //! only if trusted the same way. Owners in `/etc` are set when run as
@@ -13,23 +13,19 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use ordin_core::json::{self, Value};
-use ordin_install::{Error as InstallError, Installed, Options, Owners, Skipped, Verity, install};
+use ordin_install::{Error as InstallError, Installed, Options, Owners, Verity, install};
 use ordin_solve::Error as SolveError;
 
 use crate::cli::{InstallArgs, VerityMode};
-use crate::resolve::{Trusted, source};
+use crate::resolve::{Origin, with_source};
 
 /// What installing did.
 #[derive(Debug)]
 pub struct Install {
     /// The root.
     pub root: PathBuf,
-    /// The directory read.
-    pub from: PathBuf,
-    /// How many packages it offered.
-    pub offered: usize,
-    /// The files left out, and why.
-    pub skipped: Vec<Skipped>,
+    /// Where the packages were taken from.
+    pub origin: Origin,
     /// What was installed, or why the request can't be met.
     pub outcome: Outcome,
 }
@@ -70,13 +66,9 @@ pub fn done(installed: Installed) -> Result<Outcome> {
 ///
 /// # Errors
 ///
-/// A `--trust` file isn't a public key file, the `--trusted-root` file
-/// isn't a trusted root, the directory can't be read, or the install
-/// fails other than by finding the request can't be met.
+/// As [`with_source`]; or the install fails other than by finding the
+/// request can't be met.
 pub fn run(args: &InstallArgs) -> Result<Install> {
-    let trusted = Trusted::from_args(&args.request)?;
-    let trust = trusted.trust();
-    let (dir, request) = source(&args.request, &trust)?;
     let options = Options {
         verity: match args.verity {
             VerityMode::Require => Verity::Require,
@@ -84,16 +76,16 @@ pub fn run(args: &InstallArgs) -> Result<Install> {
         },
         owners: owners(rustix::process::geteuid().is_root()),
     };
-    let outcome = match install(&args.root, &dir, &request, &trust, options) {
-        Ok(installed) => done(installed)?,
-        Err(InstallError::Solve(SolveError::Unsolvable(why))) => Outcome::Unsolvable(why),
-        Err(e) => return Err(e.into()),
-    };
+    let (origin, outcome) = with_source(&args.request, |source, request| {
+        match install(&args.root, source, request, options) {
+            Ok(installed) => done(installed),
+            Err(InstallError::Solve(SolveError::Unsolvable(why))) => Ok(Outcome::Unsolvable(why)),
+            Err(e) => Err(e.into()),
+        }
+    })?;
     Ok(Install {
         root: args.root.clone(),
-        from: args.request.from.clone(),
-        offered: dir.packages().len(),
-        skipped: dir.skipped().to_vec(),
+        origin,
         outcome,
     })
 }

@@ -17,6 +17,7 @@ mod gc {
         Lock {
             arch,
             request: Vec::new(),
+            snapshot: None,
             policy: Policy::default(),
             packages: Vec::new(),
             choices: Vec::new(),

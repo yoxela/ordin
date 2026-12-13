@@ -33,6 +33,7 @@ fn lock(chosen: &[&Candidate]) -> Lock {
     Lock {
         arch: Arch::X86_64,
         request: Vec::new(),
+        snapshot: None,
         policy: Policy::default(),
         packages: chosen
             .iter()

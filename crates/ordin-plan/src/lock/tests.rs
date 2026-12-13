@@ -32,6 +32,10 @@ fn sample() -> Lock {
     Lock {
         arch: Arch::X86_64,
         request: vec![e("nginx[doc] >= 1.0"), e("cap:ssh-server")],
+        snapshot: Some(Snapshot {
+            name: "20261206T164012Z".to_owned(),
+            index: Digest::new(Algorithm::Sha256, [7; 32]),
+        }),
         policy: Policy {
             prefer: BTreeMap::from([("cap:mta".parse().unwrap(), name("postfix"))]),
         },
@@ -107,7 +111,8 @@ const SAMPLE: &str = concat!(
     r#"{"arch":"noarch","manifest":"MANIFEST_openssh-server","name":"openssh-server","version":"1.0-1"},"#,
     r#"{"arch":"x86_64","manifest":"MANIFEST_postfix","name":"postfix","version":"1.0-1"}],"#,
     r#""policy":{"prefer":{"cap:mta":"postfix"}},"#,
-    r#""request":["cap:ssh-server","nginx[doc] >= 1.0"],"soft":["#,
+    r#""request":["cap:ssh-server","nginx[doc] >= 1.0"],"#,
+    r#""snapshot":{"index":"sha256:0707070707070707070707070707070707070707070707070707070707070707","name":"20261206T164012Z"},"soft":["#,
     r#"{"by":"lang-fr","kind":"supplements","requires":"nginx","result":"conflicts"},"#,
     r#"{"by":"nginx","kind":"recommends","requires":"exim4 or sendmail","result":"conflicts"},"#,
     r#"{"by":"nginx","kind":"recommends","requires":"geoip-database","result":"missing"},"#,
@@ -139,6 +144,7 @@ fn a_lock_encodes_canonically_and_reads_back() {
     let empty = Lock {
         arch: Arch::Aarch64,
         request: Vec::new(),
+        snapshot: None,
         policy: Policy::default(),
         packages: Vec::new(),
         choices: Vec::new(),
@@ -222,6 +228,7 @@ fn a_lock_too_large_to_write_is_refused() {
     let lock = Lock {
         arch: Arch::X86_64,
         request,
+        snapshot: None,
         policy: Policy::default(),
         packages: Vec::new(),
         choices: Vec::new(),
@@ -632,5 +639,54 @@ fn errors_show_their_field() {
     assert_eq!(
         ErrorKind::Invalid("bad".to_owned()).to_string(),
         ErrorKind::Rule("bad".to_owned()).to_string()
+    );
+}
+
+#[test]
+fn a_snapshot_is_named_by_its_time_and_the_digest_of_its_index_file() {
+    let bytes = sorted(sample()).to_canonical_bytes().unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let index = format!("sha256:{}", "07".repeat(32));
+    let snapshot = format!(r#""snapshot":{{"index":"{index}","name":"20261206T164012Z"}}"#);
+    assert!(text.contains(&snapshot), "{text}");
+    let refused = |with: &str| {
+        let changed = text.replace(&snapshot, with);
+        assert_ne!(changed, text);
+        Lock::from_bytes(changed.as_bytes())
+            .unwrap_err()
+            .to_string()
+    };
+    for name in [
+        "",
+        "20261206T164012",
+        "20261206T164012ZZ",
+        "20261206t164012Z",
+        "20261206T164012z",
+        "2026120aT164012Z",
+        "20261206T16401aZ",
+        "2026-12-06T1640Z",
+    ] {
+        let e = refused(&format!(
+            r#""snapshot":{{"index":"{index}","name":"{name}"}}"#
+        ));
+        assert!(e.contains("a snapshot's name is a UTC time"), "{name}: {e}");
+    }
+    let blake3 = index.replace("sha256", "blake3");
+    let e = refused(&format!(
+        r#""snapshot":{{"index":"{blake3}","name":"20261206T164012Z"}}"#
+    ));
+    assert!(e.contains("named by its SHA-256 digest"), "{e}");
+    // Both are required, and nothing else is known.
+    refused(r#""snapshot":{"name":"20261206T164012Z"}"#);
+    refused(&format!(r#""snapshot":{{"index":"{index}"}}"#));
+    refused(&format!(
+        r#""snapshot":{{"index":"{index}","name":"20261206T164012Z","packages":1}}"#
+    ));
+    // Left out, there is none.
+    let without = text.replace(&format!(",{snapshot}"), "");
+    assert_ne!(without, text);
+    assert_eq!(
+        Lock::from_bytes(without.as_bytes()).unwrap().0.snapshot,
+        None
     );
 }

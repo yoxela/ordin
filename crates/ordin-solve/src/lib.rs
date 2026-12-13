@@ -197,6 +197,7 @@ mod tests {
         Lock {
             arch,
             request: Vec::new(),
+            snapshot: None,
             policy: ordin_plan::Policy::default(),
             packages: Vec::new(),
             choices: Vec::new(),
