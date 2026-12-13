@@ -124,6 +124,22 @@ pub struct OnlineKeyArgs {
     pub passphrase_file: Option<PathBuf>,
 }
 
+/// A hardware token or HSM that holds keys given as `pkcs11:` URIs
+/// (ORD-313), such as `pkcs11:token=ordin;object=root-1`.
+#[derive(Debug, Args)]
+pub struct TokenArgs {
+    /// The token's PKCS#11 module: an absolute path to a file that only
+    /// root and you could have put there. Needed when a key is a
+    /// `pkcs11:` URI, and refused when none is.
+    #[arg(long, value_name = "PATH")]
+    pub pkcs11_module: Option<PathBuf>,
+    /// Read the token's user PIN from this file instead of asking for it.
+    /// It must belong to root or to you, and be readable by its owner
+    /// only.
+    #[arg(long, value_name = "FILE", requires = "pkcs11_module")]
+    pub pin_file: Option<PathBuf>,
+}
+
 /// `ordin repo init`.
 #[derive(Debug, Args)]
 pub struct RepoInitArgs {
@@ -133,15 +149,17 @@ pub struct RepoInitArgs {
     /// identities may publish which names.
     #[arg(long, value_name = "FILE")]
     pub grants: PathBuf,
-    /// A secret key file of the `root` role; give it once for each root
-    /// key. Keep them offline.
+    /// A secret key file of the `root` role, or a `pkcs11:` URI of a key
+    /// in a hardware token; give it once for each root key. Keep them
+    /// offline.
     #[arg(long, value_name = "NAME", required = true)]
     pub root_key: Vec<PathBuf>,
     /// How many of the root keys must sign each new root.
     #[arg(long, value_name = "N", default_value = "1")]
     pub root_threshold: NonZeroU64,
-    /// A secret key file of the `targets` role; give it once for each
-    /// `targets` key. Keep them offline.
+    /// A secret key file of the `targets` role, or a `pkcs11:` URI of a
+    /// key in a hardware token; give it once for each `targets` key. Keep
+    /// them offline.
     #[arg(long, value_name = "NAME", required = true)]
     pub targets_key: Vec<PathBuf>,
     /// How many of the `targets` keys must sign each new `targets`.
@@ -150,6 +168,9 @@ pub struct RepoInitArgs {
     /// The online roles' keys.
     #[command(flatten)]
     pub online: OnlineKeyArgs,
+    /// The token that holds the keys given as `pkcs11:` URIs.
+    #[command(flatten)]
+    pub token: TokenArgs,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,
@@ -241,13 +262,17 @@ pub struct RepoGrantsArgs {
     /// The new grants, a TOML file, as `ordin repo init --grants` takes.
     /// The same grants again renew the `targets` metadata.
     pub grants: PathBuf,
-    /// A secret key file of the `targets` role; give it once for each
-    /// key that signs, as many as the threshold.
+    /// A secret key file of the `targets` role, or a `pkcs11:` URI of a
+    /// key in a hardware token; give it once for each key that signs, as
+    /// many as the threshold.
     #[arg(long, value_name = "NAME", required = true)]
     pub targets_key: Vec<PathBuf>,
     /// The online roles' keys.
     #[command(flatten)]
     pub online: OnlineKeyArgs,
+    /// The token that holds the keys given as `pkcs11:` URIs.
+    #[command(flatten)]
+    pub token: TokenArgs,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,
@@ -261,17 +286,19 @@ pub struct RepoRootArgs {
     /// Write the draft to this file, which mustn't exist yet.
     #[arg(long, value_name = "FILE")]
     pub out: PathBuf,
-    /// A public key file of the `root` role, for the new root; give it
-    /// once for each key, the whole new set. Without it, the root keys
-    /// stay as they are.
+    /// A public key file of the `root` role, for the new root: Ed25519, or
+    /// ECDSA P-256 for a key in a hardware token. Give it once for each
+    /// key, the whole new set. Without it, the root keys stay as they
+    /// are.
     #[arg(long, value_name = "FILE")]
     pub root_key: Vec<PathBuf>,
     /// How many of the root keys must sign each new root.
     #[arg(long, value_name = "N")]
     pub root_threshold: Option<NonZeroU64>,
-    /// A public key file of the `targets` role, for the new root; give it
-    /// once for each key, the whole new set. A `targets` draft signed
-    /// with the new keys must be applied with the root.
+    /// A public key file of the `targets` role, for the new root: Ed25519,
+    /// or ECDSA P-256 for a key in a hardware token. Give it once for
+    /// each key, the whole new set. A `targets` draft signed with the new
+    /// keys must be applied with the root.
     #[arg(long, value_name = "FILE")]
     pub targets_key: Vec<PathBuf>,
     /// How many of the `targets` keys must sign each new `targets`.
@@ -314,9 +341,10 @@ pub struct RepoTargetsArgs {
 pub struct RepoSignArgs {
     /// The draft file, which is replaced with the draft signed.
     pub draft: PathBuf,
-    /// The secret key file to sign with: a root key for a root draft, or a
-    /// `targets` key for a `targets` draft. A new root is signed by the
-    /// root keys before it and by its own.
+    /// The secret key file to sign with, or a `pkcs11:` URI of a key in a
+    /// hardware token: a root key for a root draft, or a `targets` key for
+    /// a `targets` draft. A new root is signed by the root keys before it
+    /// and by its own.
     #[arg(long, value_name = "NAME")]
     pub key: PathBuf,
     /// The grants a `targets` draft lists, a TOML file, to be shown before
@@ -330,6 +358,9 @@ pub struct RepoSignArgs {
     /// Read the key's passphrase from this file instead of asking for it.
     #[arg(long, value_name = "FILE")]
     pub passphrase_file: Option<PathBuf>,
+    /// The token that holds the key, if it is a `pkcs11:` URI.
+    #[command(flatten)]
+    pub token: TokenArgs,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,
@@ -432,24 +463,68 @@ pub enum VersionFrom {
 #[derive(Debug, Subcommand)]
 pub enum KeyCommand {
     /// Make a new Ed25519 key pair: NAME, the secret key, and NAME.pub.
+    /// With --pkcs11, make the key pair in a hardware token instead,
+    /// where its secret can never be let out.
     Generate(KeyGenerateArgs),
+    /// Write the public key file of a key in a hardware token, for
+    /// `ordin repo root` and `ordin repo targets` to name it by.
+    Public(KeyPublicArgs),
+}
+
+/// The kinds of key a hardware token may make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum KeyType {
+    /// Ed25519, as every Ordin key is.
+    Ed25519,
+    /// ECDSA P-256, for a token that can't hold Ed25519.
+    P256,
 }
 
 /// `ordin key generate`.
 #[derive(Debug, Args)]
 pub struct KeyGenerateArgs {
     /// The secret key file to write; the public key goes in NAME.pub.
+    /// With --pkcs11, the public key file to write.
     pub name: PathBuf,
     /// Who or what the key is for, written in the public key file.
     #[arg(long)]
     pub comment: Option<String>,
     /// Read the passphrase from this file instead of asking for it.
-    #[arg(long, value_name = "FILE", conflicts_with = "no_passphrase")]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["no_passphrase", "pkcs11"])]
     pub passphrase_file: Option<PathBuf>,
     /// Store the secret key in the clear, protected only by its file's
     /// permissions.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "pkcs11")]
     pub no_passphrase: bool,
+    /// Make the key pair in a hardware token, labelled and identified as
+    /// this `pkcs11:` URI says, such as `pkcs11:token=ordin;object=root-1`.
+    #[arg(long, value_name = "URI", requires = "pkcs11_module")]
+    pub pkcs11: Option<String>,
+    /// The kind of key to make in the token.
+    #[arg(long = "type", value_name = "TYPE", requires = "pkcs11")]
+    pub key_type: Option<KeyType>,
+    /// The token.
+    #[command(flatten)]
+    pub token: TokenArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin key public`.
+#[derive(Debug, Args)]
+pub struct KeyPublicArgs {
+    /// The key, a `pkcs11:` URI such as `pkcs11:token=ordin;object=root-1`.
+    pub key: String,
+    /// The public key file to write, which mustn't exist yet.
+    #[arg(long, value_name = "FILE")]
+    pub out: PathBuf,
+    /// Who or what the key is for, written in the public key file.
+    #[arg(long)]
+    pub comment: Option<String>,
+    /// The token.
+    #[command(flatten)]
+    pub token: TokenArgs,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

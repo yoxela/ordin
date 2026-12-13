@@ -45,7 +45,7 @@ pub use draft::{
     Applied, Contents, Draft, Drafts, MAX_DRAFT, MAX_ROLE_KEYS, RootChange, RootKeys, Signers,
     TargetsLayout, apply, draft_root, draft_targets, inspect_applying,
 };
-pub use key::{RoleKey, tuf_public};
+pub use key::{MetadataSigner, RoleKey, tuf_p256, tuf_public, tuf_role_public};
 pub use meta::{
     Current, Error, GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location,
     OfflineKeys, OnlineKeys, Signed, check_grant_keys, check_init_keys, check_online_keys, grants,

@@ -14,7 +14,7 @@ mod draft {
     use std::path::PathBuf;
 
     use jiff::{SignedDuration, Timestamp};
-    use ordin_sign::{PublicKey, SecretKey};
+    use ordin_sign::{PublicKey, RolePublicKey, SecretKey};
     use ordin_tuf::{
         Applied, Contents, Draft, Drafts, Error, Freshness, GrantKeys, GrantsTarget, IndexTarget,
         InitKeys, Lifetimes, Location, MAX_DRAFT, MAX_ROLE_KEYS, OfflineKeys, OnlineKeys, RoleKey,
@@ -32,8 +32,16 @@ mod draft {
         (0..n).map(|_| key()).collect()
     }
 
-    fn public(keys: &[RoleKey]) -> Vec<PublicKey> {
+    fn public(keys: &[RoleKey]) -> Vec<RolePublicKey> {
         keys.iter().map(RoleKey::public_key).collect()
+    }
+
+    /// The Ed25519 public key of `key`, which an online role's must have.
+    fn ed(key: &RoleKey) -> PublicKey {
+        let RolePublicKey::Ed25519(public) = key.public_key() else {
+            panic!("{key:?} isn't Ed25519")
+        };
+        public
     }
 
     fn n(v: u64) -> NonZeroU64 {
@@ -277,8 +285,8 @@ mod draft {
         assert_eq!(keys.root.keys, public(&repo.root));
         assert_eq!(keys.root.threshold, n(2));
         assert_eq!(keys.targets.keys, public(&repo.targets));
-        assert_eq!(keys.snapshot, repo.online.snapshot.public_key());
-        assert_eq!(keys.timestamp, repo.online.timestamp.public_key());
+        assert_eq!(keys.snapshot, ed(&repo.online.snapshot));
+        assert_eq!(keys.timestamp, ed(&repo.online.timestamp));
     }
 
     #[test]
@@ -399,8 +407,8 @@ mod draft {
             timestamp: key(),
         };
         let change = RootChange {
-            snapshot: Some(online.snapshot.public_key()),
-            timestamp: Some(online.timestamp.public_key()),
+            snapshot: Some(ed(&online.snapshot)),
+            timestamp: Some(ed(&online.timestamp)),
             ..RootChange::default()
         };
         let draft = signed(repo.draft_root(&change).unwrap(), &[&repo.root[0]]);
@@ -428,15 +436,13 @@ mod draft {
         repo.refresh().unwrap();
         let index = key();
         let grants = b"{\"grants\":2}";
-        let draft = repo
-            .draft_targets(grants, Some(&index.public_key()))
-            .unwrap();
+        let draft = repo.draft_targets(grants, Some(&ed(&index))).unwrap();
         assert_eq!((draft.role(), draft.version()), ("targets", 2));
         let Contents::Targets(layout) = draft.contents() else {
             panic!("a root draft");
         };
         assert_eq!(layout.grants, GrantsTarget::of(grants));
-        assert_eq!(layout.index, index.public_key());
+        assert_eq!(layout.index, ed(&index));
         let online = OnlineKeys {
             index,
             ..repo.online.clone()
@@ -625,8 +631,8 @@ mod draft {
             timestamp: key(),
         };
         let change = RootChange {
-            snapshot: Some(online.snapshot.public_key()),
-            timestamp: Some(online.timestamp.public_key()),
+            snapshot: Some(ed(&online.snapshot)),
+            timestamp: Some(ed(&online.timestamp)),
             ..RootChange::default()
         };
         let draft = signed(repo.draft_root(&change).unwrap(), &[&repo.root[0]]);
@@ -833,14 +839,14 @@ mod draft {
             ),
             (
                 RootChange {
-                    timestamp: Some(repo.online.snapshot.public_key()),
+                    timestamp: Some(ed(&repo.online.snapshot)),
                     ..RootChange::default()
                 },
                 "already another role's key",
             ),
             (
                 RootChange {
-                    snapshot: Some(repo.online.index.public_key()),
+                    snapshot: Some(ed(&repo.online.index)),
                     ..RootChange::default()
                 },
                 "index key is already another role's key",
@@ -850,7 +856,7 @@ mod draft {
             assert!(e.to_string().contains(why), "{e} / {why}");
         }
         let e = repo
-            .draft_targets(GRANTS, Some(&repo.targets[0].public_key()))
+            .draft_targets(GRANTS, Some(&ed(&repo.targets[0])))
             .unwrap_err();
         assert!(e.to_string().contains("index key is already"), "{e}");
         // 16 keys is the most.
@@ -974,7 +980,7 @@ mod draft {
                 let keys = v["signed"]["keys"].as_object_mut().unwrap();
                 let id = keys.keys().next().unwrap().clone();
                 keys.remove(&id);
-                let spare = ordin_tuf::tuf_public(&key().public_key());
+                let spare = ordin_tuf::tuf_public(&ed(&key()));
                 let spare_id: String = spare
                     .key_id()
                     .unwrap()
@@ -1064,7 +1070,7 @@ mod draft {
             matches!(&e, Error::Keys(w) if w == "the snapshot role has 2 keys; it is online, and has exactly one"),
             "{e}"
         );
-        let spare = ordin_tuf::tuf_public(&key().public_key());
+        let spare = ordin_tuf::tuf_public(&ed(&key()));
         let spare_id = hex(&spare.key_id().unwrap());
         draft_error(
             edited(&root, |v| {
@@ -1075,8 +1081,118 @@ mod draft {
         // Keys TUF reads that aren't Ed25519 public keys as Ordin writes
         // them: too short, or with a field TUF doesn't define, on the key
         // or in its value. They replace the root role's keys.
-        let public = hex(&key().public_key().to_bytes());
-        let not_ed25519 = "isn't an Ed25519 key";
+        let public = hex(&ed(&key()).to_bytes());
+        let not_ed25519 = "isn't an Ed25519 or ECDSA P-256 key";
+        // A P-256 key, as a hardware token may hold for root (ORD-313):
+        // read only as Ordin writes it, with its key as PEM.
+        let p256 = {
+            use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+            let pair = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap();
+            ordin_sign::P256PublicKey::from_sec1(pair.public_key().as_ref()).unwrap()
+        };
+        let as_written = serde_json::to_value(ordin_tuf::tuf_p256(&p256)).unwrap();
+        let pem = as_written["keyval"]["public"].as_str().unwrap().to_owned();
+        let not_p256 = "isn't a P-256 key recorded as Ordin records one";
+        for (key, why) in [
+            (as_written.clone(), None),
+            (
+                serde_json::json!({
+                    "keytype": "ecdsa",
+                    "keyval": {"public": hex(&p256.uncompressed())},
+                    "scheme": "ecdsa-sha2-nistp256",
+                }),
+                Some(not_p256),
+            ),
+            (
+                serde_json::json!({
+                    "keytype": "ecdsa-sha2-nistp256",
+                    "keyval": {"public": pem},
+                    "scheme": "ecdsa-sha2-nistp256",
+                }),
+                Some(not_p256),
+            ),
+            (
+                serde_json::json!({
+                    "keytype": "ecdsa",
+                    "keyval": {"public": pem, "x": 1},
+                    "scheme": "ecdsa-sha2-nistp256",
+                }),
+                Some(not_p256),
+            ),
+            (
+                serde_json::json!({
+                    "keytype": "ecdsa",
+                    "keyval": {"public": pem.replace('\n', "\r\n")},
+                    "scheme": "ecdsa-sha2-nistp256",
+                }),
+                Some(not_p256),
+            ),
+            (
+                serde_json::json!({
+                    "keytype": "ecdsa",
+                    "keyval": {"public": hex(&p256.compressed())},
+                    "scheme": "ecdsa-sha2-nistp256",
+                }),
+                Some(not_p256),
+            ),
+        ] {
+            // TUF's key ID, as `tough` computes it from canonical JSON.
+            let tuf_key: tough::schema::key::Key = serde_json::from_value(key.clone()).unwrap();
+            let id = hex(&tuf_key.key_id().unwrap());
+            let read = edited(&root, |v| {
+                let old = v["signed"]["roles"]["root"]["keyids"].clone();
+                let keys = v["signed"]["keys"].as_object_mut().unwrap();
+                for id in old.as_array().unwrap() {
+                    keys.remove(id.as_str().unwrap());
+                }
+                keys.insert(id.clone(), key);
+                v["signed"]["roles"]["root"]["keyids"] = serde_json::json!([id]);
+                v["signatures"] = serde_json::json!([]);
+            });
+            match (read, why) {
+                (Err(e), Some(why)) => assert!(
+                    matches!(&e, Error::Keys(w) if w.contains(why)),
+                    "{e} / {why}"
+                ),
+                (Ok(draft), None) => assert_eq!(
+                    root_of(&draft).root.keys,
+                    [ordin_sign::RolePublicKey::P256(p256)]
+                ),
+                (read, why) => panic!("{read:?} / {why:?}"),
+            }
+        }
+        // A P-256 key is for root and targets only: never an online
+        // role's, nor the index delegation's.
+        let p256_tuf: tough::schema::key::Key = serde_json::from_value(as_written.clone()).unwrap();
+        let p256_id = hex(&p256_tuf.key_id().unwrap());
+        for role in ["snapshot", "timestamp"] {
+            let e = edited(&root, |v| {
+                let old = v["signed"]["roles"][role]["keyids"][0].clone();
+                let keys = v["signed"]["keys"].as_object_mut().unwrap();
+                keys.remove(old.as_str().unwrap());
+                keys.insert(p256_id.clone(), as_written.clone());
+                v["signed"]["roles"][role]["keyids"] = serde_json::json!([p256_id]);
+                v["signatures"] = serde_json::json!([]);
+            })
+            .unwrap_err();
+            let why =
+                format!("the {role} key {p256} is ECDSA P-256; an online role's key is Ed25519");
+            assert!(matches!(&e, Error::Keys(w) if *w == why), "{e}");
+        }
+        let e = edited(&targets, |v| {
+            let delegations = &mut v["signed"]["delegations"];
+            let old = delegations["roles"][0]["keyids"][0].clone();
+            let keys = delegations["keys"].as_object_mut().unwrap();
+            keys.remove(old.as_str().unwrap());
+            keys.insert(p256_id.clone(), as_written.clone());
+            delegations["roles"][0]["keyids"] = serde_json::json!([p256_id]);
+            v["signatures"] = serde_json::json!([]);
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&e, Error::Keys(w) if w == "the index key isn't an Ed25519 key; an online role's key is Ed25519"),
+            "{e}"
+        );
         for (key, why) in [
             (
                 serde_json::json!({

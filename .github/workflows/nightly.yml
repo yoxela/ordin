@@ -191,12 +191,28 @@ jobs:
           sudo chmod 0755 "$mnt"
           echo "ORDIN_TEST_VERITY_DIR=$mnt" >> "$GITHUB_ENV"
           echo "ORDIN_TEST_VERITY_REQUIRED=1" >> "$GITHUB_ENV"
+      # Hardware keys are tested against SoftHSM (ORD-313). Its tests fail,
+      # never skip, without it.
+      - name: Install SoftHSM
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends softhsm2
+          module=/usr/lib/softhsm/libsofthsm2.so
+          test -f "$module"
+          command -v softhsm2-util
+          echo "ORDIN_TEST_SOFTHSM=$module" >> "$GITHUB_ENV"
       # Report only: 0, 2 (missed) and 3 (timeouts) are results, anything
       # else is a failure to run.
       - name: Test this shard's mutants
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          # cargo-mutants copies the tree into $TMPDIR. Under /tmp, which
+          # anyone may write to, ordin-pkcs11 rightly refuses to load a
+          # module, so its tests need a directory only this user can write.
+          export TMPDIR="$GITHUB_WORKSPACE/../mutants-tmp"
+          mkdir -m 0700 "$TMPDIR"
           set +e
           cargo mutants --workspace --jobs 2 --no-shuffle --shard "$SHARD/8" --sharding round-robin
           rc=$?
@@ -256,6 +272,17 @@ jobs:
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$toolchain"
           cargo "+$toolchain" install cargo-llvm-cov --locked --version "$CARGO_LLVM_COV_VERSION"
+      # Hardware keys are tested against SoftHSM (ORD-313). Its tests fail,
+      # never skip, without it.
+      - name: Install SoftHSM
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends softhsm2
+          module=/usr/lib/softhsm/libsofthsm2.so
+          test -f "$module"
+          command -v softhsm2-util
+          echo "ORDIN_TEST_SOFTHSM=$module" >> "$GITHUB_ENV"
       - name: Measure branch coverage
         run: |
           cargo "+$NIGHTLY" llvm-cov --workspace --locked --branch --summary-only

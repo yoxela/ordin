@@ -35,13 +35,20 @@ mod publish {
         Listed, LocalDir, OnlineKeys, Output, Published, RepoPath, Retention, RoleKey, Swept,
         collect, init, publish, set_grants, snapshot_name, snapshot_time,
     };
-    use ordin_sign::{Pin, PublicKey, SecretKey, TrustedRoot};
+    use ordin_sign::{Pin, PublicKey, RolePublicKey, SecretKey, TrustedRoot};
     use ordin_tree::chunk::ChunkParams;
     use ordin_tree::{Entry, File, Kind, Tree, TreePath, Xattrs, file_digests};
     use ordin_tuf::{Current, IndexTarget, Location, OfflineKeys};
 
     const DAY: i64 = 86_400;
 
+    /// The Ed25519 public key of `key`, which an online role's must have.
+    fn ed(key: &RoleKey) -> PublicKey {
+        let RolePublicKey::Ed25519(public) = key.public_key() else {
+            panic!("{key:?} isn't Ed25519")
+        };
+        public
+    }
     fn role_key() -> RoleKey {
         RoleKey::new(SecretKey::generate().unwrap())
     }
@@ -3667,7 +3674,7 @@ mod publish {
             (0..count).map(|_| role_key()).collect()
         }
 
-        fn public(keys: &[RoleKey]) -> Vec<PublicKey> {
+        fn public(keys: &[RoleKey]) -> Vec<RolePublicKey> {
             keys.iter().map(RoleKey::public_key).collect()
         }
 
@@ -3727,7 +3734,7 @@ mod publish {
             let change = RootChange {
                 root: Some(public(&root)),
                 root_threshold: Some(n(2)),
-                snapshot: Some(online.snapshot.public_key()),
+                snapshot: Some(ed(&online.snapshot)),
                 ..RootChange::default()
             };
             let draft =
@@ -3833,7 +3840,7 @@ mod publish {
             let e = draft_targets(
                 &mut open(&repo),
                 None,
-                Some(&repo.keys.snapshot.public_key()),
+                Some(&ed(&repo.keys.snapshot)),
                 repo.at(1),
                 &Lifetimes::default(),
             )
@@ -3911,7 +3918,7 @@ mod publish {
             let draft = draft_targets(
                 &mut open(&repo),
                 None,
-                Some(&index.public_key()),
+                Some(&ed(&index)),
                 repo.at(4),
                 &Lifetimes::default(),
             )
@@ -3988,7 +3995,7 @@ mod publish {
             let change = RootChange {
                 targets: Some(public(&targets)),
                 targets_threshold: Some(n(2)),
-                timestamp: Some(online.timestamp.public_key()),
+                timestamp: Some(ed(&online.timestamp)),
                 ..RootChange::default()
             };
             let root =
@@ -4171,7 +4178,7 @@ mod publish {
                 ..repo.online()
             };
             let change = RootChange {
-                snapshot: Some(online.snapshot.public_key()),
+                snapshot: Some(ed(&online.snapshot)),
                 ..RootChange::default()
             };
             let mut draft =
@@ -4345,7 +4352,7 @@ mod publish {
             let e = draft_targets(
                 &mut open(&repo),
                 Some(&next),
-                Some(&repo.keys.snapshot.public_key()),
+                Some(&ed(&repo.keys.snapshot)),
                 repo.at(1),
                 &Lifetimes::default(),
             )

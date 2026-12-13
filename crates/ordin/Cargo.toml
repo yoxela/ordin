@@ -29,6 +29,7 @@ ordin-image = { path = "../ordin-image" }
 ordin-install = { path = "../ordin-install" }
 ordin-manifest = { path = "../ordin-manifest" }
 ordin-pack = { path = "../ordin-pack" }
+ordin-pkcs11 = { path = "../ordin-pkcs11" }
 ordin-plan = { path = "../ordin-plan" }
 ordin-recipe = { path = "../ordin-recipe" }
 ordin-repo = { path = "../ordin-repo" }

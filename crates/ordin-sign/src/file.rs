@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 use crate::error::Error;
 use crate::hex;
 use crate::key::{KEY_PREFIX, PublicKey, SecretKey};
+use crate::p256::{P256_PREFIX, RolePublicKey};
 
 /// The largest key file, in bytes.
 pub const MAX_KEY_FILE_SIZE: usize = 4096;
@@ -23,6 +24,9 @@ pub const MAX_COMMENT: usize = 256;
 
 /// What a public key file's line starts with.
 pub const PUBLIC_KEY_FILE_PREFIX: &str = "ordin-ed25519";
+
+/// What a P-256 public key file's line starts with (ORD-313).
+pub const P256_KEY_FILE_PREFIX: &str = "ordin-ecdsa-p256";
 
 /// The format version's key in a secret key file.
 const FORMAT: &str = "ordin-secret-key";
@@ -58,7 +62,13 @@ pub struct PublicKeyFile {
     pub comment: String,
 }
 
-fn check_comment(comment: &str) -> Result<(), Error> {
+/// Checks a public key file's comment: at most [`MAX_COMMENT`]
+/// characters, no control characters, and no space at either end.
+///
+/// # Errors
+///
+/// The comment breaks one of those rules.
+pub fn check_comment(comment: &str) -> Result<(), Error> {
     if comment.chars().count() > MAX_COMMENT {
         return Err(Error::malformed(
             PUBLIC,
@@ -134,6 +144,82 @@ impl PublicKeyFile {
         let key: PublicKey = format!("{KEY_PREFIX}{hex}").parse()?;
         let file = Self::new(key, comment)?;
         if file.to_text() != text {
+            return Err(Error::malformed(
+                PUBLIC,
+                "it isn't written as Ordin writes it",
+            ));
+        }
+        Ok(file)
+    }
+}
+
+/// A role's public key file (ORD-313): an Ed25519 one, as
+/// [`PublicKeyFile`] writes it, or `ordin-ecdsa-p256`, the 66 hex digits
+/// of a P-256 key's compressed point and an optional comment, on one line.
+/// Only `root` and `targets` keys may be P-256.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RolePublicKeyFile {
+    /// The key.
+    pub key: RolePublicKey,
+    /// Who or what the key is for, as in a [`PublicKeyFile`].
+    pub comment: String,
+}
+
+impl RolePublicKeyFile {
+    /// A key with a comment.
+    ///
+    /// # Errors
+    ///
+    /// The comment is too long, holds a control character, or starts or
+    /// ends with a space.
+    pub fn new(key: RolePublicKey, comment: &str) -> Result<Self, Error> {
+        check_comment(comment)?;
+        Ok(Self {
+            key,
+            comment: comment.to_owned(),
+        })
+    }
+
+    /// The file's text: one line, ending with a line break.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let (prefix, hex) = match &self.key {
+            RolePublicKey::Ed25519(key) => (PUBLIC_KEY_FILE_PREFIX, hex::encode(&key.to_bytes())),
+            RolePublicKey::P256(key) => (P256_KEY_FILE_PREFIX, hex::encode(&key.compressed())),
+        };
+        if self.comment.is_empty() {
+            format!("{prefix} {hex}\n")
+        } else {
+            format!("{prefix} {hex} {}\n", self.comment)
+        }
+    }
+
+    /// Reads a role's public key file. The bytes must be exactly what
+    /// [`to_text`](Self::to_text) writes.
+    ///
+    /// # Errors
+    ///
+    /// The file is too large, isn't one line in either format, or names
+    /// an unusable key.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let Some(rest) = bytes
+            .strip_prefix(P256_KEY_FILE_PREFIX.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b" "))
+        else {
+            let file = PublicKeyFile::from_bytes(bytes)?;
+            return Self::new(file.key.into(), &file.comment);
+        };
+        too_large(PUBLIC, bytes.len())?;
+        let text =
+            std::str::from_utf8(rest).map_err(|_| Error::malformed(PUBLIC, "it isn't UTF-8"))?;
+        let line = text
+            .strip_suffix('\n')
+            .filter(|line| !line.contains('\n'))
+            .ok_or_else(|| Error::malformed(PUBLIC, "it is one line, ending with a line break"))?;
+        let (hex, comment) = line.split_once(' ').unwrap_or((line, ""));
+        let key: RolePublicKey = format!("{P256_PREFIX}{hex}").parse()?;
+        let file = Self::new(key, comment)?;
+        if file.to_text().as_bytes() != bytes {
             return Err(Error::malformed(
                 PUBLIC,
                 "it isn't written as Ordin writes it",
@@ -802,5 +888,111 @@ mod tests {
         .derive(b"p", &[0; 16])
         .unwrap_err();
         assert!(matches!(e, Error::Kdf(_)), "{e}");
+    }
+
+    fn p256_key() -> crate::P256PublicKey {
+        use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+        let pair = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+        crate::P256PublicKey::from_sec1(pair.public_key().as_ref()).unwrap()
+    }
+
+    #[test]
+    fn a_role_key_file_holds_either_kind() {
+        let ed = SecretKey::generate().unwrap().public_key();
+        let p = p256_key();
+        for (key, prefix, hex) in [
+            (
+                RolePublicKey::Ed25519(ed),
+                "ordin-ed25519",
+                hex::encode(&ed.to_bytes()),
+            ),
+            (
+                RolePublicKey::P256(p),
+                "ordin-ecdsa-p256",
+                hex::encode(&p.compressed()),
+            ),
+        ] {
+            for comment in ["", "root key 1 (YubiHSM)"] {
+                let file = RolePublicKeyFile::new(key, comment).unwrap();
+                let text = file.to_text();
+                let expected = if comment.is_empty() {
+                    format!("{prefix} {hex}\n")
+                } else {
+                    format!("{prefix} {hex} {comment}\n")
+                };
+                assert_eq!(text, expected);
+                assert_eq!(
+                    RolePublicKeyFile::from_bytes(text.as_bytes()).unwrap(),
+                    file
+                );
+            }
+        }
+        // An Ed25519 role key file is a public key file, and back.
+        let plain = PublicKeyFile::new(ed, "c").unwrap();
+        let role = RolePublicKeyFile::from_bytes(plain.to_text().as_bytes()).unwrap();
+        assert_eq!(role.to_text(), plain.to_text());
+        // A P-256 one isn't.
+        let p_text = RolePublicKeyFile::new(p.into(), "").unwrap().to_text();
+        assert!(PublicKeyFile::from_bytes(p_text.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_p256_key_file_is_read_strictly() {
+        let p = p256_key();
+        let hex = hex::encode(&p.compressed());
+        let not_ordins = Error::malformed(PUBLIC, "it isn't written as Ordin writes it");
+        let one_line = Error::malformed(PUBLIC, "it is one line, ending with a line break");
+        let long = format!("ordin-ecdsa-p256 {hex} {}\n", "c".repeat(MAX_KEY_FILE_SIZE));
+        for (text, e) in [
+            (format!("ordin-ecdsa-p256 {hex} \n"), not_ordins),
+            (format!("ordin-ecdsa-p256 {hex}"), one_line.clone()),
+            (format!("ordin-ecdsa-p256 {hex}\n\n"), one_line.clone()),
+            (format!("ordin-ecdsa-p256 {hex}\nx\n"), one_line),
+            (
+                format!("ordin-ecdsa-p256 {hex}  c\n"),
+                Error::malformed(PUBLIC, "a comment can't start or end with a space"),
+            ),
+            (
+                format!("ordin-ecdsa-p256 {}\n", hex.to_uppercase()),
+                Error::malformed(
+                    "a public key",
+                    format!(
+                        "\"ecdsa-p256:{}\" isn't ecdsa-p256: and 66 lowercase hex digits",
+                        hex.to_uppercase()
+                    ),
+                ),
+            ),
+            (
+                format!("ordin-ecdsa-p256 02{}\n", "ff".repeat(32)),
+                Error::BadP256Key(format!("02{}", "ff".repeat(32))),
+            ),
+            (
+                format!("ordin-ecdsa-p256 {hex} c\u{7}\n"),
+                Error::malformed(PUBLIC, "a comment can't hold control characters"),
+            ),
+            (
+                long.clone(),
+                Error::TooLarge {
+                    what: PUBLIC,
+                    max: MAX_KEY_FILE_SIZE,
+                    len: long.len(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                RolePublicKeyFile::from_bytes(text.as_bytes()),
+                Err(e),
+                "{text:?}"
+            );
+        }
+        let mut bytes = format!("ordin-ecdsa-p256 {hex} ").into_bytes();
+        bytes.extend([0xff, b'\n']);
+        assert_eq!(
+            RolePublicKeyFile::from_bytes(&bytes),
+            Err(Error::malformed(PUBLIC, "it isn't UTF-8"))
+        );
+        // Anything else is read as an Ed25519 file, and refused as one.
+        assert!(RolePublicKeyFile::from_bytes(b"ordin-ecdsa-p256\n").is_err());
+        assert!(RolePublicKeyFile::from_bytes(format!("ordin-rsa {hex}\n").as_bytes()).is_err());
     }
 }

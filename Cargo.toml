@@ -103,6 +103,8 @@ tar = { version = "0.4.46", default-features = false }
 tough = { version = "=0.24.0", default-features = false }
 jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+# Hardware keys (ORD-313), behind ordin-pkcs11.
+cryptoki = "0.12.1"
 url = "2.5.9"
 # HTTPS (ORD-320), behind ordin-fetch, which adds rustls and HTTP/2; and
 # plain HTTP for the TUF conformance suite's client (ORD-310), which only

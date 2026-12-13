@@ -26,13 +26,14 @@ use ordin_repo::{
     GrantsTarget, InitKeys, Initialized, Lifetimes, LocalDir, MAX_DRAFT, OfflineKeys, OnlineKeys,
     PassedOver, Published, Pushed, Retention, RoleKey, RootChange, RootPin, Stale, Target,
 };
-use ordin_sign::PublicKey;
+use ordin_sign::{MAX_KEY_FILE_SIZE, PublicKey, RolePublicKey, RolePublicKeyFile};
 
 use crate::cli::{
     LoginArgs, OnlineKeyArgs, RegistryArgs, RepoApplyArgs, RepoGcArgs, RepoGrantsArgs,
     RepoInitArgs, RepoPublishArgs, RepoPushArgs, RepoRootArgs, RepoSignArgs, RepoTargetsArgs,
     RepoVerifyArgs,
 };
+use crate::token::{Tokens, uri_of};
 use crate::{files, keys, output, passphrase, sign, verify};
 
 /// What `ordin repo init` made.
@@ -45,7 +46,7 @@ pub struct Made {
     /// How many namespaces its grants have.
     pub namespaces: usize,
     /// Each role, and the public key of each of its keys.
-    pub keys: Vec<(&'static str, PublicKey)>,
+    pub keys: Vec<(&'static str, RolePublicKey)>,
     /// How many keys of `root` and of `targets` must sign.
     pub thresholds: [NonZeroU64; 2],
 }
@@ -69,7 +70,7 @@ pub struct SignedDraft {
     /// The draft, signed.
     pub draft: Draft,
     /// The key it was signed with.
-    pub key: PublicKey,
+    pub key: RolePublicKey,
     /// The grants a `targets` draft lists.
     pub grants: Option<Grants>,
 }
@@ -235,11 +236,33 @@ fn grants(path: &Path) -> Result<Grants> {
     Grants::from_toml(&text).map_err(|e| anyhow::anyhow!("{}: {}", path.display(), e.0))
 }
 
-/// Loads a role's secret key, asking for its passphrase if it is encrypted
-/// and no passphrase file is given.
+/// Loads an online role's secret key, asking for its passphrase if it is
+/// encrypted and no passphrase file is given. An online key is a file:
+/// every publish signs with it, with nobody there to give a PIN.
 fn role(path: &Path, passphrase: Option<&Path>) -> Result<(PublicKey, RoleKey)> {
+    if uri_of(path)?.is_some() {
+        bail!(
+            "{}: an online role's key is a secret key file; pkcs11: URIs are for root and targets keys",
+            path.display()
+        );
+    }
     let key = keys::load(path, passphrase)?;
     Ok((key.public_key(), RoleKey::new(key)))
+}
+
+/// Loads an offline role's key: from the token if `spec` is a `pkcs11:`
+/// URI, or as [`role`] does.
+fn offline_role(
+    spec: &Path,
+    passphrase: Option<&Path>,
+    tokens: &Tokens,
+) -> Result<(RolePublicKey, RoleKey)> {
+    if let Some(uri) = uri_of(spec)? {
+        let key = tokens.role_key(&uri)?;
+        return Ok((key.public_key(), key));
+    }
+    let key = keys::load(spec, passphrase)?;
+    Ok((key.public_key().into(), RoleKey::new(key)))
 }
 
 /// The online roles' keys, with their public keys.
@@ -258,9 +281,16 @@ fn online(args: &OnlineKeyArgs) -> Result<(OnlineKeys, [PublicKey; 3])> {
     ))
 }
 
-/// The secret keys at `paths`, with their public keys.
-fn roles(paths: &[PathBuf], passphrase: Option<&Path>) -> Result<Vec<(PublicKey, RoleKey)>> {
-    paths.iter().map(|path| role(path, passphrase)).collect()
+/// The offline keys `specs`, with their public keys.
+fn roles(
+    specs: &[PathBuf],
+    passphrase: Option<&Path>,
+    tokens: &Tokens,
+) -> Result<Vec<(RolePublicKey, RoleKey)>> {
+    specs
+        .iter()
+        .map(|spec| offline_role(spec, passphrase, tokens))
+        .collect()
 }
 
 /// Runs `ordin repo init`: the grants are read and every key is loaded
@@ -275,19 +305,26 @@ fn roles(paths: &[PathBuf], passphrase: Option<&Path>) -> Result<Vec<(PublicKey,
 pub fn init(args: &RepoInitArgs) -> Result<Made> {
     let grants = grants(&args.grants)?;
     let p = args.online.passphrase_file.as_deref();
-    let root = roles(&args.root_key, p)?;
-    let targets = roles(&args.targets_key, p)?;
+    let tokens = Tokens::new(
+        &args.token,
+        args.root_key
+            .iter()
+            .chain(&args.targets_key)
+            .map(PathBuf::as_path),
+    )?;
+    let root = roles(&args.root_key, p, &tokens)?;
+    let targets = roles(&args.targets_key, p, &tokens)?;
     let (online, [index_public, snapshot_public, timestamp_public]) = online(&args.online)?;
-    let mut made_keys: Vec<(&'static str, PublicKey)> = Vec::new();
+    let mut made_keys: Vec<(&'static str, RolePublicKey)> = Vec::new();
     for (name, list) in [("root", &root), ("targets", &targets)] {
         made_keys.extend(list.iter().map(|(public, _)| (name, *public)));
     }
     made_keys.extend([
-        ("index", index_public),
-        ("snapshot", snapshot_public),
-        ("timestamp", timestamp_public),
+        ("index", index_public.into()),
+        ("snapshot", snapshot_public.into()),
+        ("timestamp", timestamp_public.into()),
     ]);
-    let offline = |list: Vec<(PublicKey, RoleKey)>, threshold| OfflineKeys {
+    let offline = |list: Vec<(RolePublicKey, RoleKey)>, threshold| OfflineKeys {
         keys: list.into_iter().map(|(_, key)| key).collect(),
         threshold,
     };
@@ -465,7 +502,12 @@ pub fn publish(args: &RepoPublishArgs) -> Result<Done> {
 /// change failed: see [`ordin_repo::set_grants`].
 pub fn set_grants(args: &RepoGrantsArgs) -> Result<Granted> {
     let grants = grants(&args.grants)?;
-    let targets = roles(&args.targets_key, args.online.passphrase_file.as_deref())?;
+    let tokens = Tokens::new(&args.token, args.targets_key.iter().map(PathBuf::as_path))?;
+    let targets = roles(
+        &args.targets_key,
+        args.online.passphrase_file.as_deref(),
+        &tokens,
+    )?;
     let (online, _) = online(&args.online)?;
     let keys = GrantKeys {
         targets: targets.into_iter().map(|(_, key)| key).collect(),
@@ -594,14 +636,20 @@ pub fn gc(args: &RepoGcArgs) -> Result<Cleaned> {
     })
 }
 
-/// The public keys in the files `paths`, or `None` if there are none.
-fn public_keys(paths: &[PathBuf]) -> Result<Option<Vec<PublicKey>>> {
+/// The role public keys in the files `paths`, Ed25519 or P-256, or
+/// `None` if there are none.
+fn public_keys(paths: &[PathBuf]) -> Result<Option<Vec<RolePublicKey>>> {
     if paths.is_empty() {
         return Ok(None);
     }
     paths
         .iter()
-        .map(|path| verify::trusted_key(path))
+        .map(|path| {
+            let bytes = files::read_small(path, MAX_KEY_FILE_SIZE as u64, "a public key file")?;
+            Ok(RolePublicKeyFile::from_bytes(&bytes)
+                .with_context(|| path.display().to_string())?
+                .key)
+        })
         .collect::<Result<_>>()
         .map(Some)
 }
@@ -726,7 +774,14 @@ fn sign_asking(
 ) -> Result<SignedDraft> {
     let mut draft = read_draft(&args.draft)?;
     let grants = draft_grants(&draft, args.grants.as_deref())?;
-    let key = keys::load(&args.key, args.passphrase_file.as_deref())?;
+    let tokens = Tokens::new(&args.token, [args.key.as_path()])?;
+    let key = match uri_of(&args.key)? {
+        Some(_) if args.passphrase_file.is_some() => {
+            bail!("a key in a token takes its PIN, not a --passphrase-file")
+        }
+        Some(uri) => tokens.role_key(&uri)?,
+        None => RoleKey::new(keys::load(&args.key, args.passphrase_file.as_deref())?),
+    };
     let public = key.public_key();
     if !args.yes {
         let shown = output::repo::draft_review(&draft, grants.as_ref());
@@ -735,7 +790,7 @@ fn sign_asking(
             bail!("{}: not signed", args.draft.display());
         }
     }
-    draft.sign(&RoleKey::new(key), Timestamp::now())?;
+    draft.sign(&key, Timestamp::now())?;
     let bytes = draft.to_bytes()?;
     sign::replace(&args.draft, |w| Ok(w.write_all(&bytes)?))?;
     Ok(SignedDraft {
@@ -784,6 +839,7 @@ mod tests {
     use ordin_sign::{SecretKey, SecretKeyFile};
 
     use super::*;
+    use crate::cli::TokenArgs;
 
     /// A repository in `d`, its root key in the file `d/root`, and a draft
     /// of its next root in `d/root.draft`, with the draft and the root's
@@ -843,8 +899,13 @@ mod tests {
             grants: None,
             yes: false,
             passphrase_file: None,
+            token: TokenArgs {
+                pkcs11_module: None,
+                pin_file: None,
+            },
             json: false,
         };
+        let public = RolePublicKey::from(public);
         let asked = RefCell::new(Vec::new());
         let e = sign_asking(&args, |shown, question| {
             asked

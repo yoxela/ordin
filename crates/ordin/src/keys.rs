@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! `ordin key generate`, and loading a secret key to sign with.
+//! `ordin key generate`, `ordin key public` (ORD-313), and loading a
+//! secret key to sign with.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use ordin_sign::{MAX_KEY_FILE_SIZE, PublicKey, PublicKeyFile, SecretKey, SecretKeyFile};
+use ordin_sign::{
+    MAX_KEY_FILE_SIZE, PublicKey, PublicKeyFile, RolePublicKey, RolePublicKeyFile, SecretKey,
+    SecretKeyFile, check_comment,
+};
 use zeroize::Zeroizing;
 
-use crate::cli::KeyGenerateArgs;
+use crate::cli::{KeyGenerateArgs, KeyPublicArgs, KeyType};
 use crate::files;
 use crate::passphrase::{self, Passphrase};
+use crate::token::{Tokens, uri_of};
 
 /// The public key file beside a secret key file: its name with `.pub`.
 #[must_use]
@@ -100,6 +105,92 @@ pub fn generate(args: &KeyGenerateArgs) -> Result<Generated> {
         public: public_path,
         key: public.key,
         encrypted: sealed.is_encrypted(),
+    })
+}
+
+/// A key in a hardware token, and the public key file written for it.
+#[derive(Debug)]
+pub struct InToken {
+    /// The key's URI, as Ordin writes it.
+    pub uri: String,
+    /// The public key file.
+    pub public: PathBuf,
+    /// The public key.
+    pub key: RolePublicKey,
+    /// Whether the key was made now.
+    pub made: bool,
+}
+
+/// Refuses to write over `path`, before anything else is done.
+fn not_there(path: &Path) -> Result<()> {
+    if path.symlink_metadata().is_ok() {
+        bail!(
+            "{}: already exists; a key file is never replaced",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// The URI `spec`, which must be a `pkcs11:` one.
+fn token_uri(spec: &str) -> Result<ordin_pkcs11::Uri> {
+    uri_of(Path::new(spec))?.with_context(|| format!("{spec:?} isn't a pkcs11: URI"))
+}
+
+/// Writes the public key file of `key` at `path`.
+fn write_public(path: &Path, key: RolePublicKey, comment: &str) -> Result<()> {
+    let file = RolePublicKeyFile::new(key, comment)?;
+    files::write_new(path, file.to_text().as_bytes(), 0o644)
+}
+
+/// Runs `ordin key generate --pkcs11`: the key pair is made in the token,
+/// where its secret can never be let out, and its public key file is
+/// written at NAME.
+///
+/// # Errors
+///
+/// The comment isn't allowed, the file exists, the URI or module is
+/// refused, the PIN is refused, the token holds a key with the label or
+/// ID already, or writing failed.
+pub fn generate_in_token(args: &KeyGenerateArgs) -> Result<InToken> {
+    let spec = args.pkcs11.as_deref().context("--pkcs11 is needed")?;
+    let uri = token_uri(spec)?;
+    not_there(&args.name)?;
+    let comment = args.comment.as_deref().unwrap_or("");
+    // Check the comment before the token is asked for anything.
+    check_comment(comment)?;
+    let tokens = Tokens::open(&args.token, true)?;
+    let key = tokens.generate(&uri, args.key_type.unwrap_or(KeyType::Ed25519))?;
+    write_public(&args.name, key, comment)?;
+    Ok(InToken {
+        uri: uri.to_string(),
+        public: args.name.clone(),
+        key,
+        made: true,
+    })
+}
+
+/// Runs `ordin key public`: the key in the token is found and checked as
+/// signing with it would, and its public key file written.
+///
+/// # Errors
+///
+/// The comment isn't allowed, the file exists, the URI or module is
+/// refused, the PIN is refused, the key isn't one Ordin signs with, or
+/// writing failed.
+pub fn public(args: &KeyPublicArgs) -> Result<InToken> {
+    let uri = token_uri(&args.key)?;
+    not_there(&args.out)?;
+    let comment = args.comment.as_deref().unwrap_or("");
+    check_comment(comment)?;
+    let tokens = Tokens::open(&args.token, true)?;
+    let key = tokens.key(&uri)?.public_key();
+    write_public(&args.out, key, comment)?;
+    Ok(InToken {
+        uri: uri.to_string(),
+        public: args.out.clone(),
+        key,
+        made: false,
     })
 }
 

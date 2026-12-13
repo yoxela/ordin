@@ -27,6 +27,7 @@ mod repo;
 mod resolve;
 mod show;
 mod sign;
+mod token;
 mod unpack;
 mod verify;
 
@@ -230,6 +231,30 @@ fn main() -> ExitCode {
                 } else {
                     ExitCode::SUCCESS
                 }
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Key(KeyCommand::Generate(args)) if args.pkcs11.is_some() => {
+            match keys::generate_in_token(&args) {
+                Ok(made) if args.json => {
+                    output::print(&output::token_key_json(&made), &[]);
+                    ExitCode::SUCCESS
+                }
+                Ok(made) => {
+                    output::print(&output::token_key_text(&made), &[]);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e, args.json),
+            }
+        }
+        Command::Key(KeyCommand::Public(args)) => match keys::public(&args) {
+            Ok(found) if args.json => {
+                output::print(&output::token_key_json(&found), &[]);
+                ExitCode::SUCCESS
+            }
+            Ok(found) => {
+                output::print(&output::token_key_text(&found), &[]);
+                ExitCode::SUCCESS
             }
             Err(e) => fail(&e, args.json),
         },

@@ -47,6 +47,18 @@ impl PublicKey {
     pub(crate) fn verifying(&self) -> &VerifyingKey {
         &self.0
     }
+
+    /// Whether `signature` is this key's signature of `signed`, the
+    /// canonical form of TUF metadata, by Ed25519's strict rules.
+    #[must_use]
+    pub fn verifies_tuf(&self, signed: &[u8], signature: &[u8]) -> bool {
+        let Ok(bytes) = <[u8; 64]>::try_from(signature) else {
+            return false;
+        };
+        self.0
+            .verify_strict(signed, &ed25519_dalek::Signature::from_bytes(&bytes))
+            .is_ok()
+    }
 }
 
 impl PartialOrd for PublicKey {

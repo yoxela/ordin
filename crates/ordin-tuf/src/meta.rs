@@ -429,12 +429,12 @@ fn first_root(keys: &InitKeys, expires: Timestamp) -> Result<tough::schema::Root
             keys: public(&keys.targets.keys),
             threshold: keys.targets.threshold,
         },
-        snapshot: keys.snapshot.public_key(),
-        timestamp: keys.timestamp.public_key(),
+        snapshot: keys.snapshot.ed25519("snapshot")?,
+        timestamp: keys.timestamp.ed25519("timestamp")?,
     };
     let root = layout.root_metadata(version(1)?, expires)?;
     root_keys(&root)?;
-    check_apart(&layout, &keys.index.public_key())?;
+    check_apart(&layout, &keys.index.ed25519(INDEX_ROLE)?)?;
     Ok(root)
 }
 

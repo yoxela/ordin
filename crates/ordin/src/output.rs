@@ -28,7 +28,7 @@ use ordin_install::{Owners, Verity};
 use ordin_pack::Finding;
 
 use crate::install::{Install, Outcome as InstallOutcome};
-use crate::keys::Generated;
+use crate::keys::{Generated, InToken};
 use crate::lint::Linted;
 use crate::pack::Report;
 use crate::resolve::{Origin, Outcome, Resolution};
@@ -214,6 +214,29 @@ pub fn key_text(made: &Generated) -> String {
         made.secret.display(),
         made.public.display(),
         made.key
+    )
+}
+
+/// `ordin key generate --pkcs11`'s or `ordin key public`'s result, as
+/// JSON.
+pub fn token_key_json(key: &InToken) -> String {
+    json::canonical(&object([
+        ("key", text(key.key)),
+        ("made", Value::Bool(key.made)),
+        ("public", text(key.public.display())),
+        ("token", text(&key.uri)),
+    ]))
+}
+
+/// `ordin key generate --pkcs11`'s or `ordin key public`'s result for
+/// people.
+pub fn token_key_text(key: &InToken) -> String {
+    let how = if key.made { "made" } else { "found" };
+    format!(
+        "{how} {} in the token, as {}\nwrote {} (the public key)\n",
+        key.key,
+        key.uri,
+        key.public.display()
     )
 }
 

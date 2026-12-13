@@ -44,7 +44,8 @@ pub use layout::{
 pub use local::LocalDir;
 pub use ordin_tuf::{
     Applied, Contents, Draft, GrantKeys, GrantsTarget, InitKeys, Lifetimes, MAX_DRAFT,
-    MAX_ROLE_KEYS, OfflineKeys, OnlineKeys, RoleKey, RootChange, RootKeys, Signers, TargetsLayout,
+    MAX_ROLE_KEYS, MetadataSigner, OfflineKeys, OnlineKeys, RoleKey, RootChange, RootKeys, Signers,
+    TargetsLayout,
 };
 pub use ordin_tuf::{Freshness, RootPin, Stale, Versions};
 pub use output::{Created, Kind, Listed, Output};

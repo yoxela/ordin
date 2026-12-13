@@ -25,6 +25,7 @@ ordin-depexpr = { path = "../crates/ordin-depexpr" }
 ordin-fetch = { path = "../crates/ordin-fetch" }
 ordin-manifest = { path = "../crates/ordin-manifest" }
 ordin-pack = { path = "../crates/ordin-pack" }
+ordin-pkcs11 = { path = "../crates/ordin-pkcs11" }
 ordin-plan = { path = "../crates/ordin-plan" }
 ordin-recipe = { path = "../crates/ordin-recipe" }
 ordin-repo = { path = "../crates/ordin-repo" }
@@ -207,6 +208,13 @@ bench = false
 [[bin]]
 name = "image_parse"
 path = "fuzz_targets/image_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkcs11_parse"
+path = "fuzz_targets/pkcs11_parse.rs"
 test = false
 doc = false
 bench = false
