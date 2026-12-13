@@ -20,8 +20,9 @@ pub const LAYER_0_IO_DENYLIST: &[&str] =
 /// The privileged daemon.
 pub const ORDIND: &str = "ordind";
 /// Crates `ordind` may not depend on, directly or not: archive, decompression,
-/// ELF, solver and network code run in `ordin-helper` instead, and PKCS#11
-/// modules are loaded only by the publisher's own commands.
+/// ELF, solver and network code run in `ordin-helper` instead, PKCS#11
+/// modules are loaded only by the publisher's own commands, and the site
+/// cache is a program of its own.
 pub const ORDIND_DENYLIST: &[&str] = &[
     "tar",
     "zstd",
@@ -43,6 +44,9 @@ pub const ORDIND_DENYLIST: &[&str] = &[
     // only a publisher signs, never the daemon.
     "ordin-pkcs11",
     "cryptoki",
+    // The site cache (ORD-330): a network server for publishers' and
+    // sites' hosts, never part of the daemon.
+    "ordin-cache",
 ];
 
 /// The license a workspace crate must carry.

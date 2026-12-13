@@ -329,6 +329,7 @@ impl Remote {
             // It is never closed.
             .map_err(|e| Error::Options(e.to_string()))?;
         let mut tried = Vec::new();
+        let mut missing = true;
         let mut part = Part::default();
         for mirror in self.order() {
             match self.0.fetch_from(mirror, want, &mut part).await {
@@ -340,6 +341,7 @@ impl Remote {
                     // A mirror that is only behind has its other files.
                     if !matches!(failure, Failure::Missing(_) | Failure::Forbidden(_)) {
                         mirror.failing.store(true, Ordering::Relaxed);
+                        missing = false;
                     }
                     tried.push((mirror.url.to_string(), failure.why()));
                 }
@@ -348,6 +350,7 @@ impl Remote {
         Err(Error::Failed {
             path: want.path.clone(),
             tried,
+            missing,
         })
     }
 

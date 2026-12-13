@@ -20,6 +20,8 @@ mod server;
 
 #[cfg(test)]
 mod repo {
+    /// Through a site cache (ORD-330).
+    mod cache;
     /// Taking packages from a repository (ORD-323).
     mod packages;
 

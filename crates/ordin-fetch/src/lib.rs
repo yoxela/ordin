@@ -117,5 +117,9 @@ pub enum Error {
         path: String,
         /// Each mirror tried, in order, and why it didn't give the file.
         tried: Vec<(String, String)>,
+        /// Whether every mirror said it doesn't have the file, or wouldn't
+        /// give it, which may mean the same: none failed otherwise. A
+        /// cache answers that it doesn't have the file either.
+        missing: bool,
     },
 }
