@@ -89,6 +89,11 @@ jobs:
       # failure to run.
       - name: Test the mutants in the changed code
         run: |
+          # cargo-mutants copies the tree into $TMPDIR. Under /tmp, which
+          # anyone may write to, ordin-pkcs11 rightly refuses to load a
+          # module, so its tests need a directory only this user can write.
+          export TMPDIR="$GITHUB_WORKSPACE/../mutants-tmp"
+          mkdir -m 0700 "$TMPDIR"
           set +e
           cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --jobs 2 --no-shuffle
           rc=$?

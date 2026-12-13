@@ -208,6 +208,11 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          # cargo-mutants copies the tree into $TMPDIR. Under /tmp, which
+          # anyone may write to, ordin-pkcs11 rightly refuses to load a
+          # module, so its tests need a directory only this user can write.
+          export TMPDIR="$GITHUB_WORKSPACE/../mutants-tmp"
+          mkdir -m 0700 "$TMPDIR"
           set +e
           cargo mutants --workspace --jobs 2 --no-shuffle --shard "$SHARD/8" --sharding round-robin
           rc=$?

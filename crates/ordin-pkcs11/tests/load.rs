@@ -27,7 +27,9 @@ mod loading {
             let m = fs::metadata(d).unwrap();
             assert!(
                 (m.uid() == 0 || m.uid() == me()) && m.mode() & 0o022 == 0,
-                "{} must be out of others' reach for these tests",
+                "{} must be out of others' reach for these tests; cargo-mutants \
+                 copies the tree into $TMPDIR, so point TMPDIR at a directory \
+                 only you can write",
                 d.display()
             );
         }
