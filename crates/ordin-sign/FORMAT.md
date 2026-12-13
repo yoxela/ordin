@@ -51,6 +51,8 @@ A public key is written `ed25519:` and its 32 bytes in hex. **The key is its own
 
 A key of small order, which every message would verify against, is refused, as is 32 bytes that aren't a point on the curve.
 
+**ECDSA P-256 keys** (ORD-313) are for a repository's `root` and `targets` roles only, and only in a hardware token: they never sign packages, and no secret key file holds one. One is written `ecdsa-p256:` and its 33-byte SEC 1 compressed point in 66 lowercase hex digits. A point not on the curve is refused. TUF records it as `ordin-repo`'s `FORMAT.md` says, under TUF metadata, and its signatures are ECDSA with SHA-256 over the same unprefixed canonical JSON, DER-encoded.
+
 ## The public key file
 
 One line, ending with a line break:
@@ -62,6 +64,14 @@ ordin-ed25519 <64 hex> <comment>
 - **The comment** is optional and says who or what the key is for. It is at most 256 characters, has no control characters, and doesn't start or end with a space. `ordin key generate` writes no comment unless asked, so a key never carries a user or host name by accident.
 - **Strict.** A reader requires exactly this layout: one space between the parts, no other line, and no space after the key when there is no comment.
 - A public key file is at most 4 KiB.
+
+A P-256 key's public key file has the same layout and rules, with `ordin-ecdsa-p256` in place of `ordin-ed25519` and 66 hex digits:
+
+```
+ordin-ecdsa-p256 <66 hex> <comment>
+```
+
+Only commands that take a repository's `root` or `targets` key read it; where a package signer's key is expected, it is refused.
 
 ## The secret key file
 

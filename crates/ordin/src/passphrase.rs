@@ -57,6 +57,19 @@ pub fn ask(prompt: &str, confirm: bool) -> Result<Passphrase> {
     ask_on(Path::new("/dev/tty"), prompt, confirm)
 }
 
+/// Asks for a token's PIN on the terminal (ORD-313), with echo off. Only
+/// when standard input is a terminal.
+pub fn ask_pin(token: &str) -> Result<Passphrase> {
+    if !termios::isatty(std::io::stdin()) {
+        bail!("no terminal to ask for the PIN of the token {token:?} on; give it with --pin-file");
+    }
+    ask_on(
+        Path::new("/dev/tty"),
+        &format!("PIN for the token {token:?}: "),
+        false,
+    )
+}
+
 /// Asks on the terminal at `tty`.
 fn ask_on(tty: &Path, prompt: &str, confirm: bool) -> Result<Passphrase> {
     let first = read_hidden(tty, prompt)?;

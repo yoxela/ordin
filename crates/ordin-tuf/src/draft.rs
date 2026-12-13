@@ -18,7 +18,7 @@ use std::fs;
 use std::num::NonZeroU64;
 
 use jiff::Timestamp;
-use ordin_sign::PublicKey;
+use ordin_sign::{P256PublicKey, PublicKey, RolePublicKey};
 use serde_json::Value;
 use tough::editor::RepositoryEditor;
 use tough::editor::targets::TargetsEditor;
@@ -30,7 +30,7 @@ use tough::schema::{
 };
 use tough::{ExpirationEnforcement, Repository, TargetName};
 
-use crate::key::{RoleKey, tuf_public};
+use crate::key::{RoleKey, tuf_p256, tuf_public, tuf_role_public};
 use crate::meta::{
     Current, Error, GRANTS, GrantsTarget, INDEX_ROLE, INDEX_SUFFIX, Lifetimes, Location,
     MAX_GRANTS, OnlineKeys, SPEC_VERSION, Signed as Files, as_stored, boxed, check, check_trusted,
@@ -47,8 +47,9 @@ pub const MAX_ROLE_KEYS: usize = 16;
 /// One role's keys, and how many of them must sign.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signers {
-    /// The keys, in the order the metadata lists them.
-    pub keys: Vec<PublicKey>,
+    /// The keys, in the order the metadata lists them: Ed25519, or ECDSA
+    /// P-256 if a hardware token holds them.
+    pub keys: Vec<RolePublicKey>,
     /// How many of them must sign.
     pub threshold: NonZeroU64,
 }
@@ -79,11 +80,11 @@ impl RootKeys {
             threshold: NonZeroU64::MIN,
         };
         let snapshot = Signers {
-            keys: vec![self.snapshot],
+            keys: vec![self.snapshot.into()],
             ..one.clone()
         };
         let timestamp = Signers {
-            keys: vec![self.timestamp],
+            keys: vec![self.timestamp.into()],
             ..one
         };
         let mut keys = HashMap::new();
@@ -96,7 +97,7 @@ impl RootKeys {
         ] {
             let mut keyids = Vec::with_capacity(signers.keys.len());
             for public in &signers.keys {
-                let key = tuf_public(public);
+                let key = tuf_role_public(public);
                 let id = key.key_id().map_err(|e| tuf(&e))?;
                 keys.insert(id.clone(), key);
                 keyids.push(id);
@@ -141,10 +142,9 @@ pub enum Contents {
     Targets(TargetsLayout),
 }
 
-/// `key` as an Ordin public key: it must be Ed25519, the only kind Ordin
-/// signs with.
-fn public_of(key: &Key) -> Result<PublicKey, Error> {
-    let not = || Error::Keys("a key isn't an Ed25519 key, the only kind Ordin signs with".into());
+/// `key` as an Ed25519 public key, as an online role's must be; `not`
+/// says why if it isn't one.
+fn ed25519_of(key: &Key, not: impl Fn() -> Error) -> Result<PublicKey, Error> {
     match key {
         Key::Ed25519 {
             keyval,
@@ -155,6 +155,44 @@ fn public_of(key: &Key) -> Result<PublicKey, Error> {
             PublicKey::from_bytes(&bytes).map_err(|e| Error::Keys(e.to_string()))
         }
         _ => Err(not()),
+    }
+}
+
+/// The `index` role's key, which is online, so Ed25519.
+fn public_of(key: &Key) -> Result<PublicKey, Error> {
+    ed25519_of(key, || {
+        Error::Keys(format!(
+            "the {INDEX_ROLE} key isn't an Ed25519 key; an online role's key is Ed25519"
+        ))
+    })
+}
+
+/// `key` as a role's public key: Ed25519, or ECDSA P-256 recorded exactly
+/// as Ordin records it (key type `ecdsa`, scheme `ecdsa-sha2-nistp256`,
+/// the key as PEM), so each key has one form and one key ID.
+fn role_public_of(key: &Key) -> Result<RolePublicKey, Error> {
+    let not = || {
+        Error::Keys("a key isn't an Ed25519 or ECDSA P-256 key, the kinds Ordin signs with".into())
+    };
+    let (Key::Ecdsa { keyval, .. } | Key::EcdsaOld { keyval, .. }) = key else {
+        return ed25519_of(key, not).map(RolePublicKey::Ed25519);
+    };
+    let not = || Error::Keys("an ECDSA key isn't a P-256 key recorded as Ordin records one".into());
+    let public = P256PublicKey::from_sec1(keyval.public.as_ref()).map_err(|_| not())?;
+    let as_written = serde_json::to_value(tuf_p256(&public)).map_err(|_| not())?;
+    if serde_json::to_value(key).map_err(|_| not())? != as_written {
+        return Err(not());
+    }
+    Ok(RolePublicKey::P256(public))
+}
+
+/// The key of the online role `role`, which must be Ed25519.
+fn online_of(key: &RolePublicKey, role: &str) -> Result<PublicKey, Error> {
+    match key {
+        RolePublicKey::Ed25519(key) => Ok(*key),
+        RolePublicKey::P256(key) => Err(Error::Keys(format!(
+            "the {role} key {key} is ECDSA P-256; an online role's key is Ed25519"
+        ))),
     }
 }
 
@@ -208,7 +246,7 @@ fn signers_of(
                 "the root's {name} role lists a key it doesn't hold"
             ))
         })?;
-        keys.push(public_of(key)?);
+        keys.push(role_public_of(key)?);
     }
     Ok(Signers {
         keys,
@@ -251,8 +289,8 @@ pub(crate) fn root_keys(root: &Root) -> Result<RootKeys, Error> {
     Ok(RootKeys {
         root: root_signers,
         targets,
-        snapshot: snapshot.keys[0],
-        timestamp: timestamp.keys[0],
+        snapshot: online_of(&snapshot.keys[0], "snapshot")?,
+        timestamp: online_of(&timestamp.keys[0], "timestamp")?,
     })
 }
 
@@ -350,8 +388,12 @@ pub(crate) fn check_apart(root: &RootKeys, index: &PublicKey) -> Result<(), Erro
         .keys
         .iter()
         .chain(&root.targets.keys)
-        .chain([&root.snapshot, &root.timestamp]);
-    if others.into_iter().any(|k| k == index) {
+        .copied()
+        .chain([root.snapshot.into(), root.timestamp.into()]);
+    if others
+        .into_iter()
+        .any(|k| k == RolePublicKey::Ed25519(*index))
+    {
         return Err(Error::Keys(
             "the index key is already another role's key; each role needs its own".into(),
         ));
@@ -506,8 +548,8 @@ impl Draft {
     /// # Errors
     ///
     /// The key's ID couldn't be computed.
-    pub fn signed_by(&self, key: &PublicKey) -> Result<bool, Error> {
-        let id = tuf_public(key).key_id().map_err(|e| tuf(&e))?;
+    pub fn signed_by(&self, key: &RolePublicKey) -> Result<bool, Error> {
+        let id = tuf_role_public(key).key_id().map_err(|e| tuf(&e))?;
         Ok(self.signatures().iter().any(|s| s.keyid == id))
     }
 
@@ -568,11 +610,11 @@ impl Draft {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RootChange {
     /// `root`'s keys.
-    pub root: Option<Vec<PublicKey>>,
+    pub root: Option<Vec<RolePublicKey>>,
     /// How many of `root`'s keys must sign.
     pub root_threshold: Option<NonZeroU64>,
     /// `targets`' keys.
-    pub targets: Option<Vec<PublicKey>>,
+    pub targets: Option<Vec<RolePublicKey>>,
     /// How many of `targets`' keys must sign.
     pub targets_threshold: Option<NonZeroU64>,
     /// `snapshot`'s key.
@@ -600,11 +642,12 @@ pub async fn draft_root(
     let repo = load_repo(at, ExpirationEnforcement::Unsafe).await?;
     let current = root_keys(&repo.root().signed)?;
     let layout = targets_layout(&repo.targets().signed)?;
-    let with =
-        |signers: &Signers, keys: &Option<Vec<PublicKey>>, threshold: Option<NonZeroU64>| Signers {
-            keys: keys.clone().unwrap_or_else(|| signers.keys.clone()),
-            threshold: threshold.unwrap_or(signers.threshold),
-        };
+    let with = |signers: &Signers,
+                keys: &Option<Vec<RolePublicKey>>,
+                threshold: Option<NonZeroU64>| Signers {
+        keys: keys.clone().unwrap_or_else(|| signers.keys.clone()),
+        threshold: threshold.unwrap_or(signers.threshold),
+    };
     let next = RootKeys {
         root: with(&current.root, &change.root, change.root_threshold),
         targets: with(&current.targets, &change.targets, change.targets_threshold),

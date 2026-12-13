@@ -518,7 +518,7 @@ fn every_version_of_the_root_is_pushed_and_a_host_follows() {
         seconds += 2;
     };
     root(&RootChange {
-        timestamp: Some(online.timestamp.public_key()),
+        timestamp: Some(ed(&online.timestamp)),
         ..RootChange::default()
     });
     root(&RootChange::default());

@@ -98,6 +98,17 @@ jobs:
             ~/.cargo/git/db
             target
           key: cargo-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # Hardware keys are tested against SoftHSM (ORD-313). Its tests fail,
+      # never skip, without it.
+      - name: Install SoftHSM
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends softhsm2
+          module=/usr/lib/softhsm/libsofthsm2.so
+          test -f "$module"
+          command -v softhsm2-util
+          echo "ORDIN_TEST_SOFTHSM=$module" >> "$GITHUB_ENV"
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build

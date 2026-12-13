@@ -13,6 +13,15 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-313: a repository's offline keys can be held in a hardware token or HSM, through PKCS#11, and are never exported. The rules are in `ordin-repo`'s `FORMAT.md`, under TUF metadata and Offline changes, and P-256 keys' text and file forms in `ordin-sign`'s.
+  - `ordin repo init`, `ordin repo grants` and `ordin repo sign` take a `pkcs11:` URI wherever they take a `root` or `targets` key, with `--pkcs11-module PATH` and, optionally, `--pin-file FILE`. Online keys stay files.
+  - **ECDSA P-256** as well as Ed25519, for `root` and `targets` keys in a token only. TUF records one as keytype `ecdsa`, scheme `ecdsa-sha2-nistp256`, with its public key as PEM; any other form of an ECDSA key is refused. Its text form is `ecdsa-p256:` and 66 hex digits, and its public key file line starts `ordin-ecdsa-p256`.
+  - `ordin key generate FILE --pkcs11 URI --pkcs11-module PATH [--type ed25519|p256]` makes a key in a token and writes its public key file. `ordin key public URI --pkcs11-module PATH --out FILE` writes the public key file of a key already in one. Both take `--json`.
+  - **Refused:** a key that can be extracted or isn't sensitive, with no override; a URI with a query (so no PIN or module path in it), a fragment or an unknown attribute; a module whose file or any directory above it someone other than root or the user could write; a PIN file anyone but its owner can read. Every signature a token returns is checked in software before it is used.
+  - New crate `ordin-pkcs11` (layer 1, GPL-3.0-or-later), wrapping `cryptoki` 0.12.1. `ordind` may link neither. `ordin-sign`: `P256PublicKey`, `RolePublicKey`, `RolePublicKeyFile`, `p256_der_signature`, `sha256`. `ordin-tuf`: `MetadataSigner`, `RoleKey::elsewhere`, `tuf_p256` and `tuf_role_public`; `RoleKey::public_key` and a draft's signers give `RolePublicKey`s.
+  - Fuzz target `pkcs11_parse`; `public_key_parse` also reads P-256 keys and key files.
+  - CI installs SoftHSM for the tests, the coverage and the mutation runs; the token tests fail, never skip, without it.
+
 - ORD-324: packages that supplement what is installed are found in a repository, as in a directory of packages. The rules are in `ordin-repo`'s `FORMAT.md`, under Index shards and Grants.
   - **Shards** gain `supplements`, beside `keys`: each package with `supplements` is listed under each atom whose being installed can make one of them hold, in that atom's shard, and under `*` if one holds with nothing installed. It is left out of a shard that lists none. The shard format stays version 1.
   - **Installing** looks up what each package found is named and provides in `supplements`, and `*` once, unless `--no-recommends` is given. A request now gives the same lock from a repository as from a directory of the same packages, and the warning that supplements weren't looked for is gone.

@@ -37,6 +37,9 @@ pub enum Error {
     /// verifies against.
     #[error("{0} isn't a usable Ed25519 public key")]
     BadKey(String),
+    /// Bytes that aren't a point on P-256 (ORD-313).
+    #[error("{0} isn't a usable ECDSA P-256 public key")]
+    BadP256Key(String),
     /// The signature doesn't verify.
     #[error("the signature by {key} doesn't verify")]
     BadSignature {
