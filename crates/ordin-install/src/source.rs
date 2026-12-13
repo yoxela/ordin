@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! A directory of `.ordin` files as a source of packages, with no
+//! Where packages come from ([`Source`]): a remote repository's snapshot
+//! (the `repository` module), or a directory of `.ordin` files, with no
 //! repository metadata (ORD-212).
 //!
 //! [`LocalDir::open`] reads every `*.ordin` file directly in the directory,
@@ -27,12 +28,14 @@ use std::path::{Path, PathBuf};
 use ordin_archive::Reader;
 use ordin_core::{Digest, Facet};
 use ordin_manifest::Manifest;
-use ordin_solve::Candidate;
+use ordin_plan::Lock;
+use ordin_repo::{Package, Snapshot};
+use ordin_solve::{Candidate, Request, solve};
 use ordin_store::{Exclusive, Store};
 use rustix::fs::{self as sys, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::{Error, Imported, Target, Trust, import_as, trusted};
+use crate::{Error, Imported, Target, Trust, import_as, repository, trusted};
 
 /// The most `.ordin` files a directory may hold.
 pub const MAX_FILES: usize = 100_000;
@@ -74,6 +77,70 @@ pub struct Skipped {
     pub name: String,
     /// Why it was left out.
     pub why: String,
+}
+
+/// Where an install takes its packages from.
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// A directory of `.ordin` files: the packages found in it that the
+    /// trust given trusts, which it should have been opened with.
+    Dir(&'a LocalDir, Trust<'a>),
+    /// A repository's snapshot: the packages its index lists, each signed
+    /// by someone its grants allow to publish it.
+    Repository(&'a Snapshot<'a>),
+}
+
+/// What a request resolves to, with what importing it needs.
+#[derive(Debug)]
+pub struct Resolved<'a> {
+    /// The lock.
+    pub lock: Lock,
+    source: Source<'a>,
+    /// Each package chosen from a repository, read and checked.
+    packages: BTreeMap<Digest, Package>,
+}
+
+impl<'a> Source<'a> {
+    /// Resolves `request` against the packages offered. Nothing is
+    /// installed or written. Each package chosen from a repository is read
+    /// as far as its manifest and signatures, and checked.
+    ///
+    /// # Errors
+    ///
+    /// The request can't be met ([`Error::Solve`]), or a file of the
+    /// repository can't be read or fails its checks.
+    pub fn resolve(&self, request: &Request) -> Result<Resolved<'a>, Error> {
+        let (lock, packages) = match self {
+            Self::Dir(dir, _) => (solve(&dir.candidates(0), request)?, BTreeMap::new()),
+            Self::Repository(snapshot) => repository::resolve(snapshot, request)?,
+        };
+        Ok(Resolved {
+            lock,
+            source: *self,
+            packages,
+        })
+    }
+}
+
+impl Resolved<'_> {
+    /// Imports the lock's package `package` into the store whose lock is
+    /// `held`, with the files of its facets.
+    pub(crate) fn import(
+        &self,
+        held: &Exclusive<'_>,
+        package: &ordin_plan::Package,
+    ) -> Result<Imported, Error> {
+        let digest = &package.manifest;
+        match self.source {
+            Source::Dir(dir, trust) => dir.import_held(held, digest, &package.facets, &trust),
+            Source::Repository(snapshot) => {
+                let read = self.packages.get(digest).ok_or_else(|| {
+                    Error::Source(format!("package {digest} wasn't read from the repository"))
+                })?;
+                repository::import(held.store(), snapshot, read, &package.facets)
+            }
+        }
+    }
 }
 
 /// A directory of packages, read.

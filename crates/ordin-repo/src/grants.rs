@@ -124,7 +124,8 @@ impl Grants {
     /// `signatures`, each of which must already have verified, and the
     /// identity of each bundle in `bundles` that these grants pin and that
     /// verifies against `root` with that pin. A bundle is verified only if
-    /// its identity would be granted every key.
+    /// its identity would be granted every key. Returns the first signer
+    /// that is granted them all.
     ///
     /// # Errors
     ///
@@ -135,12 +136,12 @@ impl Grants {
         bundles: &[Bundle],
         keys: &[String],
         root: &TrustedRoot,
-    ) -> Result<(), String> {
+    ) -> Result<Signer, String> {
         let mut why = Vec::new();
         for signature in signatures {
             let signer = Signer::Key(signature.key());
             match self.first_ungranted(&signer, keys) {
-                None => return Ok(()),
+                None => return Ok(signer),
                 Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
             }
         }
@@ -157,7 +158,7 @@ impl Grants {
             match self.first_ungranted(&signer, keys) {
                 Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
                 None => match bundle.verify(root, Some(pin)) {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(signer),
                     Err(e) => why.push(format!("{signer}: its bundle doesn't verify: {e}")),
                 },
             }

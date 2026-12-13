@@ -7,7 +7,7 @@
 //! puts them together, and checked against its tree.
 
 use std::collections::BTreeSet;
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Write};
 
 use ordin_archive::MAX_LICENSE_TEXT;
 use ordin_core::{Digest, Facet};
@@ -89,20 +89,27 @@ impl Read for Content<'_> {
 }
 
 /// One file of a tree, and where it is.
-struct At<'a> {
-    index: &'a ChunkIndex,
-    index_path: &'a RepoPath,
-    tree: &'a Digest,
-    facet: &'a Facet,
-    path: &'a TreePath,
+pub(crate) struct At<'a> {
+    pub(crate) index: &'a ChunkIndex,
+    pub(crate) index_path: &'a RepoPath,
+    pub(crate) tree: &'a Digest,
+    pub(crate) facet: &'a Facet,
+    pub(crate) path: &'a TreePath,
 }
 
-/// Puts the file `file` together from the chunks its chunk index lists,
-/// checks it against its tree's record, and cuts it again with the
+/// Writes the file `file` to `out`, put together from the chunks its chunk
+/// index lists, checks it against its tree's record, and cuts it again with the
 /// index's chunking, which must give the same chunks. Each chunk is
 /// checked against its digest as it is read, so a file that isn't what
-/// its tree records is the chunk index's fault.
-fn check_file(files: Files<'_>, at: &At<'_>, file: &File, seen: &mut Seen) -> Result<(), Error> {
+/// its tree records is the chunk index's fault. Each chunk read is added to
+/// `seen`.
+pub(crate) fn read_file(
+    files: Files<'_>,
+    at: &At<'_>,
+    file: &File,
+    seen: &mut BTreeSet<Digest>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
     let wrong = |why: String| {
         Error::corrupt(
             at.index_path,
@@ -120,12 +127,24 @@ fn check_file(files: Files<'_>, at: &At<'_>, file: &File, seen: &mut Seen) -> Re
         files,
         chunks: chunks.iter(),
         current: Cursor::new(Vec::new()),
-        seen: &mut seen.chunks,
+        seen,
         failed: None,
     };
-    let cut = chunk_file(&mut content, at.index.chunking(), |_, _| Ok(()));
+    let mut unwritten = None;
+    let cut = chunk_file(&mut content, at.index.chunking(), |_, bytes| {
+        out.write_all(bytes).map_err(|e| {
+            unwritten = Some(e.to_string());
+            io::Error::other("the file couldn't be written")
+        })
+    });
     if let Some(e) = content.failed {
         return Err(e);
+    }
+    if let Some(why) = unwritten {
+        return Err(Error::Io {
+            path: format!("writing {} in facet {}", at.path, at.facet),
+            why,
+        });
     }
     let cut = cut.map_err(|e| wrong(e.to_string()))?;
     let read = cut.digests();
@@ -146,8 +165,6 @@ fn check_file(files: Files<'_>, at: &At<'_>, file: &File, seen: &mut Seen) -> Re
                 .to_owned(),
         ));
     }
-    seen.contents.files += 1;
-    seen.contents.bytes = seen.contents.bytes.saturating_add(file.size);
     Ok(())
 }
 
@@ -243,7 +260,9 @@ pub(crate) fn check(
                 facet,
                 path: &file.path,
             };
-            check_file(files, &at, f, seen)?;
+            read_file(files, &at, f, &mut seen.chunks, &mut io::sink())?;
+            seen.contents.files += 1;
+            seen.contents.bytes = seen.contents.bytes.saturating_add(f.size);
         }
     }
     seen.contents.chunks = seen.chunks.len() as u64;

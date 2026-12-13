@@ -131,6 +131,7 @@ pub(crate) fn lock(packages: &[(&str, Digest, &[&str])]) -> Lock {
     Lock {
         arch: Arch::X86_64,
         request: Vec::new(),
+        snapshot: None,
         policy: Policy::default(),
         packages: packages
             .iter()

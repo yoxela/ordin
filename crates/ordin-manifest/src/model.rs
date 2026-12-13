@@ -398,6 +398,37 @@ pub struct FacetEntry {
     pub default: bool,
 }
 
+/// What resolving needs to know of a package: the members of its manifest
+/// that a repository's index lists, read without the rest of it.
+///
+/// It is only what the index says. The manifest itself, with its
+/// signatures, is checked before anything of the package is used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    /// Its name.
+    pub name: PackageName,
+    /// Its version.
+    pub version: Version,
+    /// What it runs on.
+    pub arch: Arch,
+    /// Its facets.
+    pub facets: BTreeMap<Facet, FacetEntry>,
+    /// What it provides besides its own name.
+    pub provides: Vec<Provide>,
+    /// What must be installed with it.
+    pub requires: Vec<Expr>,
+    /// What can't be installed with it.
+    pub conflicts: Vec<Expr>,
+    /// What to install with it, if it can be.
+    pub recommends: Vec<Expr>,
+    /// What it is installed with, if it can be.
+    pub supplements: Vec<Expr>,
+    /// What must hold when it is applied.
+    pub requires_apply: Vec<Expr>,
+    /// What must hold when it is booted.
+    pub requires_boot: Vec<Expr>,
+}
+
 /// Something provided, optionally with a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Provide {

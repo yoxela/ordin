@@ -3,7 +3,8 @@
 
 //! Making a repository and publishing to it (ORD-300), its grants
 //! (ORD-301), retention and garbage collection (ORD-302), and checking one
-//! from its mirrors over HTTPS (ORD-320) and in OCI registries (ORD-321). What is published is checked as a
+//! from its mirrors over HTTPS (ORD-320) and in OCI registries (ORD-321),
+//! and opening its snapshot to install from (ORD-323). What is published is checked as a
 //! client would read the result: through the TUF chain, to the grants, the
 //! index file, its shards, and each object and chunk they name.
 
@@ -3007,6 +3008,8 @@ mod publish {
             use ordin_repo::PassedOver;
             use std::os::unix::fs::PermissionsExt;
             use std::time::Duration;
+
+            mod snapshot;
 
             /// A host, which keeps its trusted state and downloads.
             struct Host {

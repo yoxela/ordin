@@ -460,6 +460,7 @@ fn check_granted(
 ) -> Result<(), Error> {
     grants
         .check_signers(reader.signatures(), reader.bundles(), keys, root)
+        .map(drop)
         .map_err(|why| refused(file, why))
 }
 

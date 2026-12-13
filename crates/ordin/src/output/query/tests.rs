@@ -126,6 +126,7 @@ fn listing() -> Listing {
         lock: Lock {
             arch: Arch::X86_64,
             request: Vec::new(),
+            snapshot: None,
             policy: Policy::default(),
             packages: vec![
                 ordin_plan::Package {

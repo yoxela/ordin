@@ -1,0 +1,685 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+//! Installing from a remote repository (ORD-323), served over HTTPS by
+//! the test server: a root gets what the same packages in a directory
+//! would give it, only what is needed is fetched, and a package that isn't
+//! what the index says, or that its signer may not publish, leaves the
+//! root as it was.
+
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/server/mod.rs"]
+mod server;
+
+#[cfg(test)]
+mod repository {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::io::{self, Cursor};
+    use std::path::{Path, PathBuf};
+
+    use jiff::{SignedDuration, Timestamp};
+    use ordin_archive::{Options as Write, Package, Source as Open, write};
+    use ordin_core::{Account, Arch, Digest, Facet, Mode};
+    use ordin_fetch::Remote;
+    use ordin_install::{
+        Error, Installed, LocalDir, Options, Owners, Source, Trust, Verity, install,
+    };
+    use ordin_manifest::Manifest;
+    use ordin_repo::grants::{Grants, Namespace};
+    use ordin_repo::{
+        Freshness, GrantKeys, InitKeys, Lifetimes, OfflineKeys, OnlineKeys, RoleKey, RootPin,
+        Snapshot, init, publish, set_grants,
+    };
+    use ordin_sign::{SecretKey, TrustedRoot};
+    use ordin_solve::{Error as SolveError, Request};
+    use ordin_tree::chunk::ChunkParams;
+    use ordin_tree::{Dir, Entry, File, Kind, Tree, TreePath, Xattrs, file_digests};
+
+    use crate::server::{Ca, Server};
+
+    const PLAIN: Options = Options {
+        verity: Verity::WhereSupported,
+        owners: Owners::Leave,
+    };
+
+    /// File content by path.
+    struct Files(BTreeMap<String, Vec<u8>>);
+
+    impl Open for Files {
+        type Reader = Cursor<Vec<u8>>;
+        fn open(&mut self, path: &TreePath, _: &File) -> io::Result<Self::Reader> {
+            Ok(Cursor::new(
+                self.0.get(path.as_str()).cloned().unwrap_or_default(),
+            ))
+        }
+    }
+
+    /// Bytes that cut into several chunks with the test chunking.
+    fn noise(seed: u8, len: usize) -> Vec<u8> {
+        let mut x = u32::from(seed).wrapping_mul(2_654_435_761) | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
+    /// A tree of `files`, each in `/usr/lib`.
+    fn tree(files: &[(&str, Vec<u8>)]) -> Tree {
+        let dir = |path: &str| Entry {
+            path: path.parse().unwrap(),
+            kind: Kind::Dir(Dir {
+                mode: Mode::new(0o755).unwrap(),
+                owner: Account::root(),
+                group: Account::root(),
+                xattrs: Xattrs::new(),
+            }),
+        };
+        let mut entries = vec![dir("/usr"), dir("/usr/lib")];
+        for (name, bytes) in files {
+            let d = file_digests(bytes.as_slice()).unwrap();
+            entries.push(Entry {
+                path: format!("/usr/lib/{name}").parse().unwrap(),
+                kind: Kind::File(File {
+                    mode: Mode::new(0o644).unwrap(),
+                    owner: Account::root(),
+                    group: Account::root(),
+                    size: d.size,
+                    content: d.content,
+                    fsverity: d.fsverity,
+                    xattrs: Xattrs::new(),
+                    capabilities: None,
+                }),
+            });
+        }
+        Tree::new(entries).unwrap()
+    }
+
+    /// The `.ordin` file of the package `name`, with `files` in `/usr/lib`
+    /// in its runtime facet, a debug facet that isn't installed, a license
+    /// text, and `extra` manifest members (each ending in a comma), signed
+    /// by `key`.
+    fn package(
+        name: &str,
+        arch: &str,
+        files: &[(&str, Vec<u8>)],
+        extra: &str,
+        key: &SecretKey,
+    ) -> Vec<u8> {
+        let debug = [("debug", noise(name.len() as u8, 900))];
+        let text = format!("The license of {name}.\n").into_bytes();
+        let trees: BTreeMap<Facet, Tree> = [("debug", tree(&debug)), ("runtime", tree(files))]
+            .into_iter()
+            .map(|(f, t)| (f.parse().unwrap(), t))
+            .collect();
+        let content = files
+            .iter()
+            .chain(&debug)
+            .map(|(n, b)| (format!("/usr/lib/{n}"), b.clone()))
+            .collect();
+        let size = |files: &[(&str, Vec<u8>)]| files.iter().map(|(_, b)| b.len()).sum::<usize>();
+        let digest = |f: &str| trees[&f.parse::<Facet>().unwrap()].digest().unwrap();
+        let manifest = Manifest::from_json(&format!(
+            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"1","release":"1"}},"kind":"base","arch":"{arch}","summary":"A test package","license":{{"spdx":"MIT","texts":{{"MIT":"{}"}}}},{extra}"facets":{{"debug":{{"default":false,"tree":"{}","size":{}}},"runtime":{{"tree":"{}","size":{}}}}}}}"#,
+            Digest::blake3(&text),
+            digest("debug"),
+            size(&debug),
+            digest("runtime"),
+            size(files),
+        ))
+        .unwrap();
+        let signature = key.sign(&manifest.digest().unwrap()).unwrap();
+        let spool = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        write(
+            &Package {
+                manifest: &manifest,
+                trees: &trees,
+                licenses: &BTreeMap::from([("MIT".to_owned(), text)]),
+                chunking: ChunkParams::new(64, 256, 1024, 256, 1).unwrap(),
+                signatures: &[signature],
+                bundles: &[],
+            },
+            &mut Files(content),
+            &Write::default(),
+            spool.path(),
+            &mut out,
+        )
+        .unwrap();
+        out
+    }
+
+    /// A repository with its packages, also in a directory, and a root to
+    /// install into.
+    struct Fixture {
+        dir: tempfile::TempDir,
+        ca: Ca,
+        signer: SecretKey,
+        keys: InitKeys,
+        sigstore: TrustedRoot,
+    }
+
+    impl Fixture {
+        /// A repository whose one signer may publish anything, with no
+        /// packages yet.
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for name in ["repo", "packages"] {
+                fs::create_dir(dir.path().join(name)).unwrap();
+            }
+            let role = || RoleKey::new(SecretKey::generate().unwrap());
+            let keys = InitKeys {
+                root: OfflineKeys::one(role()),
+                targets: OfflineKeys::one(role()),
+                index: role(),
+                snapshot: role(),
+                timestamp: role(),
+            };
+            let signer = SecretKey::generate().unwrap();
+            let grants = grants(&signer, "*");
+            let mut out = ordin_repo::LocalDir::create(&dir.path().join("repo")).unwrap();
+            let start = Timestamp::now();
+            init(&mut out, &keys, &grants, start, &Lifetimes::default()).unwrap();
+            Self {
+                dir,
+                ca: Ca::new(),
+                signer,
+                keys,
+                sigstore: TrustedRoot::public_good().unwrap(),
+            }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        /// Adds the packages to the directory and publishes them.
+        fn publish(&self, packages: &[(&str, Vec<u8>)]) {
+            let files: Vec<PathBuf> = packages
+                .iter()
+                .map(|(name, bytes)| {
+                    let path = self.path("packages").join(format!("{name}.ordin"));
+                    fs::write(&path, bytes).unwrap();
+                    path
+                })
+                .collect();
+            let mut out = ordin_repo::LocalDir::open(&self.path("repo")).unwrap();
+            let online = OnlineKeys {
+                index: self.keys.index.clone(),
+                snapshot: self.keys.snapshot.clone(),
+                timestamp: self.keys.timestamp.clone(),
+            };
+            publish(
+                &mut out,
+                &files,
+                &online,
+                &self.sigstore,
+                soon(2),
+                &Lifetimes::default(),
+            )
+            .unwrap();
+        }
+
+        /// Changes the grants: the signer may publish only `provides`.
+        fn grant(&self, provides: &str) {
+            let keys = GrantKeys {
+                targets: self.keys.targets.keys.clone(),
+                index: self.keys.index.clone(),
+                snapshot: self.keys.snapshot.clone(),
+                timestamp: self.keys.timestamp.clone(),
+            };
+            let mut out = ordin_repo::LocalDir::open(&self.path("repo")).unwrap();
+            let grants = grants(&self.signer, provides);
+            set_grants(&mut out, &grants, &keys, soon(3), &Lifetimes::default()).unwrap();
+        }
+
+        fn package(&self, name: &str, files: &[(&str, Vec<u8>)], extra: &str) -> Vec<u8> {
+            package(name, "x86_64", files, extra, &self.signer)
+        }
+
+        /// Runs `run` with the snapshot that `server` serves, opened from
+        /// a new trusted state.
+        fn opened<T>(&self, server: &Server, run: impl FnOnce(&Source<'_>) -> T) -> T {
+            let options = ordin_fetch::Options {
+                roots: Some(vec![self.ca.der()]),
+                pause: std::time::Duration::from_millis(1),
+                ..ordin_fetch::Options::default()
+            };
+            let remote = Remote::new(&[server.url().parse().unwrap()], options).unwrap();
+            let pin = RootPin::of(&fs::read(self.path("repo/metadata/1.root.json")).unwrap());
+            let state = tempfile::tempdir().unwrap();
+            let snapshot = Snapshot::open(
+                &remote,
+                None,
+                &state.path().join("state"),
+                &pin,
+                Freshness::Enforce,
+                &self.sigstore,
+            )
+            .unwrap();
+            run(&Source::Repository(&snapshot))
+        }
+
+        /// Installs `requires` into `root` from the repository `server`
+        /// serves.
+        fn install(
+            &self,
+            server: &Server,
+            root: &Path,
+            requires: &[&str],
+        ) -> Result<Installed, Error> {
+            self.opened(server, |source| {
+                install(root, source, &request(requires), PLAIN)
+            })
+        }
+
+        /// Runs `run` with the directory of the same packages.
+        fn local<T>(&self, run: impl FnOnce(&Source<'_>) -> T) -> T {
+            let keys = BTreeSet::from([self.signer.public_key()]);
+            let trust = Trust::Signers {
+                keys: &keys,
+                pins: &[],
+                root: &self.sigstore,
+            };
+            let dir = LocalDir::open(&self.path("packages"), &trust).unwrap();
+            run(&Source::Dir(&dir, trust))
+        }
+
+        fn root(&self, name: &str) -> PathBuf {
+            let root = self.path(name);
+            fs::create_dir(&root).unwrap();
+            root
+        }
+    }
+
+    /// A time `seconds` from now.
+    fn soon(seconds: i64) -> Timestamp {
+        Timestamp::now()
+            .checked_add(SignedDuration::from_secs(seconds))
+            .unwrap()
+    }
+
+    /// Grants that let `signer` publish `provides`.
+    fn grants(signer: &SecretKey, provides: &str) -> Grants {
+        Grants::new(vec![Namespace {
+            name: "all".to_owned(),
+            provides: vec![provides.to_owned()],
+            keys: vec![signer.public_key()],
+            identities: Vec::new(),
+        }])
+        .unwrap()
+    }
+
+    fn request(requires: &[&str]) -> Request {
+        Request::new(
+            Arch::X86_64,
+            requires.iter().map(|r| r.parse().unwrap()).collect(),
+        )
+    }
+
+    /// Every file below `dir`, with its content.
+    fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    let name = path.strip_prefix(base).unwrap().to_str().unwrap();
+                    out.insert(name.to_owned(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+
+    /// `web`, which requires `lib`; they share a file. `other` has nothing
+    /// to do with them.
+    fn web_and_lib() -> Fixture {
+        let f = Fixture::new();
+        let shared = noise(9, 3000);
+        let web = [("shared", shared.clone()), ("web", noise(1, 5000))];
+        let lib = [("lib", noise(2, 200)), ("shared", shared)];
+        f.publish(&[
+            ("web", f.package("web", &web, r#""requires":["lib"],"#)),
+            ("lib", f.package("lib", &lib, "")),
+            (
+                "other",
+                f.package("other", &[("other", noise(3, 2000))], ""),
+            ),
+        ]);
+        f
+    }
+
+    /// Where an object or a chunk of the repository is.
+    fn at(top: &str, digest: &Digest) -> String {
+        let text = digest.to_string();
+        let hex = text.strip_prefix("blake3:").unwrap();
+        match top {
+            "objects" => format!("objects/blake3/{}/{hex}", &hex[..2]),
+            _ => format!("chunks/blake3/{}/{}/{hex}", &hex[..2], &hex[2..4]),
+        }
+    }
+
+    #[test]
+    fn a_root_gets_what_a_directory_of_the_same_packages_gives() {
+        let f = web_and_lib();
+        let server = Server::directory(&f.ca, f.path("repo"));
+        let (far, near) = (f.root("remote"), f.root("local"));
+        let remote = f.install(&server, &far, &["web"]).unwrap();
+        let local = f
+            .local(|source| install(&near, source, &request(&["web"]), PLAIN))
+            .unwrap();
+        assert_eq!(remote.lock.packages.len(), 2);
+        assert_eq!(remote.imported, local.imported);
+        let signer = format!("key {}", f.signer.public_key());
+        assert!(
+            remote
+                .imported
+                .iter()
+                .all(|p| p.trusted_by.as_deref() == Some(signer.as_str()))
+        );
+
+        // The lock is the same but for the snapshot, which is the
+        // repository's: its index file's name starts with the digest.
+        let snapshot = remote.lock.snapshot.clone().unwrap();
+        let hex = snapshot.index.to_string()["sha256:".len()..].to_owned();
+        let index = format!("repo/snapshots/{hex}.{}.index.json", snapshot.name);
+        assert!(f.path(&index).is_file(), "{index}");
+        let mut lock = remote.lock.clone();
+        lock.snapshot = None;
+        assert_eq!(lock, local.lock);
+
+        // So the two stores differ only in the lock and what names it.
+        let (far, near) = (files(&far), files(&near));
+        let only = |a: &BTreeMap<String, Vec<u8>>, b: &BTreeMap<String, Vec<u8>>| {
+            let mut paths: Vec<String> = a
+                .iter()
+                .filter(|(path, bytes)| b.get(*path) != Some(*bytes))
+                .map(|(path, _)| path.clone())
+                .collect();
+            paths.sort();
+            paths
+        };
+        let meta = |digest: &Digest| {
+            let text = digest.to_string();
+            let hex = text.strip_prefix("blake3:").unwrap();
+            format!("var/lib/ordin/objects/meta/{}/{}", &hex[..2], &hex[2..])
+        };
+        let differ = |installed: &Installed, paths: Vec<String>| {
+            let lock = meta(&installed.lock.digest().unwrap());
+            assert!(paths.contains(&lock), "{paths:?}");
+            let others: Vec<&String> = paths.iter().filter(|p| **p != lock).collect();
+            assert!(
+                others
+                    .iter()
+                    .all(|p| p.contains("/generations/") || p.contains("/refs/")),
+                "{others:?}"
+            );
+        };
+        differ(&remote, only(&far, &near));
+        differ(&local, only(&near, &far));
+        assert!(far.keys().any(|p| p.contains("/objects/files/")));
+    }
+
+    #[test]
+    fn only_what_is_installed_is_fetched_and_once() {
+        let f = web_and_lib();
+        let server = Server::directory(&f.ca, f.path("repo"));
+        let root = f.root("root");
+        let installed = f.install(&server, &root, &["web"]).unwrap();
+        let requests = server.requests();
+        let below = |top: &str| -> Vec<&str> {
+            requests
+                .iter()
+                .map(|r| r.path.as_str())
+                .filter(|p| p.starts_with(top))
+                .collect()
+        };
+        // Two shards at most, then for each of the two packages its
+        // manifest, signature, chunk index, license text and two trees.
+        let objects = below("objects/");
+        assert!((13..=14).contains(&objects.len()), "{objects:?}");
+        for package in &installed.lock.packages {
+            let manifest = at("objects", &package.manifest);
+            assert!(objects.contains(&manifest.as_str()));
+        }
+        // Chunks of the runtime facets only, and the file both packages
+        // have only once.
+        let chunks = below("chunks/");
+        let distinct: BTreeSet<&str> = chunks.iter().copied().collect();
+        assert_eq!(distinct.len(), chunks.len());
+        assert!(chunks.len() > 8, "{}", chunks.len());
+        for (seed, len) in [(3, 900), (3, 2000)] {
+            // The debug facets' file, and the other package's. Each is
+            // longer than one chunk, so its first 900 bytes hold one.
+            let bytes = noise(seed, len);
+            let cut = ordin_tree::chunk::chunk_file(
+                bytes.as_slice(),
+                &ChunkParams::new(64, 256, 1024, 256, 1).unwrap(),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            for chunk in cut.chunks() {
+                let path = at("chunks", &chunk.digest);
+                assert!(f.path("repo").join(&path).is_file(), "{path}");
+                assert!(!chunks.contains(&path.as_str()), "{path}");
+            }
+        }
+        let (web, lib) = (&installed.imported[1], &installed.imported[0]);
+        assert_eq!((lib.written, lib.present), (2, 0));
+        assert_eq!((web.written, web.present), (1, 1));
+
+        // The server is told nothing of who asks.
+        let host = server.url();
+        let host = host
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_owned();
+        for r in &requests {
+            assert_eq!(r.host, host);
+            assert_eq!(r.authorization, None, "{r:?}");
+            assert!(!r.certificate, "{r:?}");
+        }
+    }
+
+    /// Packages whose requirements use the whole dependency language.
+    fn related() -> Fixture {
+        let f = Fixture::new();
+        let plain = |name: &'static str, extra: &str| (name, f.package(name, &[], extra));
+        let mut all = vec![
+            plain(
+                "app",
+                r#""requires":["cap:log","lib if tool","one or two"],"recommends":["extra","gone"],"requires-at":{"boot":["boot"]},"#,
+            ),
+            plain("alog", r#""provides":["cap:log"],"#),
+            plain("blog", r#""provides":["cap:log = 2"],"#),
+            plain("boot", ""),
+            plain("extra", r#""requires":["deep"],"#),
+            plain("deep", ""),
+            plain("lib", ""),
+            plain("one", r#""conflicts":["not tool"],"#),
+            plain("two", ""),
+            plain("tool", ""),
+            plain("addon", r#""supplements":["app"],"#),
+            plain("broken", r#""requires":["nowhere"],"#),
+        ];
+        all.push((
+            "arm",
+            package(
+                "arm",
+                "aarch64",
+                &[],
+                r#""provides":["cap:arm"],"requires":["deep"],"#,
+                &f.signer,
+            ),
+        ));
+        f.publish(&all);
+        f
+    }
+
+    #[test]
+    fn a_request_resolves_as_it_does_from_a_directory() {
+        let f = related();
+        let server = Server::directory(&f.ca, f.path("repo"));
+        for (requires, soft, installs) in [
+            // `one` needs `tool`, which brings `lib`.
+            (
+                &["app"][..],
+                true,
+                &["alog", "app", "boot", "deep", "extra", "lib", "one", "tool"][..],
+            ),
+            (
+                &["app"],
+                false,
+                &["alog", "app", "boot", "lib", "one", "tool"],
+            ),
+            (&["app", "not tool"], false, &["alog", "app", "boot", "two"]),
+            (&["cap:log >= 1"], true, &["blog"]),
+            (&["deep", "addon"], false, &["addon", "deep"]),
+        ] {
+            let mut request = request(requires);
+            request.soft = soft;
+            let names = |lock: &ordin_plan::Lock| -> Vec<String> {
+                lock.packages.iter().map(|p| p.name.to_string()).collect()
+            };
+            let remote = f.opened(&server, |s| s.resolve(&request).unwrap().lock);
+            assert_eq!(names(&remote), installs, "{requires:?}");
+            let mut local = f.local(|s| s.resolve(&request).unwrap().lock);
+            // The directory also offers what supplements them, which a
+            // repository's index can't be searched for.
+            if soft && requires == ["app"] {
+                assert!(names(&local).contains(&"addon".to_owned()));
+                local.packages.retain(|p| p.name.as_str() != "addon");
+                local.soft.retain(|s| s.by.as_str() != "addon");
+            }
+            assert!(remote.snapshot.is_some());
+            local.snapshot = remote.snapshot.clone();
+            assert_eq!(remote, local, "{requires:?}");
+        }
+        // Found on the way, as an alternative that isn't taken, `addon`
+        // still isn't installed for supplementing `app`.
+        let found = request(&["app", "deep or addon"]);
+        let lock = f.opened(&server, |s| s.resolve(&found).unwrap().lock);
+        assert!(lock.packages.iter().any(|p| p.name.as_str() == "deep"));
+        assert!(!lock.packages.iter().any(|p| p.name.as_str() == "addon"));
+        assert!(!lock.soft.iter().any(|s| s.by.as_str() == "addon"));
+    }
+
+    #[test]
+    fn a_request_that_cant_be_met_writes_nothing() {
+        let f = related();
+        let server = Server::directory(&f.ca, f.path("repo"));
+        let root = f.root("root");
+        for requires in ["broken", "nowhere", "arm", "cap:arm", "boot and not boot"] {
+            let e = f.install(&server, &root, &[requires]).unwrap_err();
+            assert!(
+                matches!(e, Error::Solve(SolveError::Unsolvable(_))),
+                "{requires}: {e}"
+            );
+            assert_eq!(files(&root).len(), 0);
+            assert!(!root.join("var").exists());
+        }
+        // What an `arm` package needs isn't looked for on x86_64.
+        assert!(
+            !server
+                .requests()
+                .iter()
+                .any(|r| r.path.starts_with("chunks/"))
+        );
+    }
+
+    #[test]
+    fn a_tampered_file_leaves_the_root_as_it_was() {
+        let f = web_and_lib();
+        let repo = f.path("repo");
+        let manifest = f
+            .local(|s| s.resolve(&request(&["web"])).unwrap().lock)
+            .packages
+            .iter()
+            .find(|p| p.name.as_str() == "web")
+            .unwrap()
+            .manifest;
+        let bytes = fs::read(repo.join(at("objects", &manifest))).unwrap();
+        let (read, _) = Manifest::from_signed_bytes(&bytes).unwrap();
+        let cut = ordin_tree::chunk::chunk_file(
+            noise(1, 5000).as_slice(),
+            &ChunkParams::new(64, 256, 1024, 256, 1).unwrap(),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        let tree = |facet: &str| read.facets[&facet.parse::<Facet>().unwrap()].tree;
+        for (what, path) in [
+            ("a manifest", at("objects", &manifest)),
+            ("a tree", at("objects", &tree("runtime"))),
+            (
+                "the tree of a facet not installed",
+                at("objects", &tree("debug")),
+            ),
+            ("a license text", at("objects", &read.license.texts["MIT"])),
+            ("a chunk", at("chunks", &cut.chunks()[1].digest)),
+        ] {
+            let path = repo.join(path);
+            let good = fs::read(&path).unwrap();
+            let mut bad = good.clone();
+            *bad.last_mut().unwrap() ^= 1;
+            for damaged in [Some(&bad), None] {
+                match damaged {
+                    Some(bytes) => fs::write(&path, bytes).unwrap(),
+                    None => fs::remove_file(&path).unwrap(),
+                }
+                let server = Server::directory(&f.ca, &repo);
+                let root = tempfile::tempdir().unwrap();
+                let e = f
+                    .install(&server, root.path(), &["web"])
+                    .expect_err(&format!("{what}: {}", damaged.is_some()));
+                // Not left for a person to clean up.
+                assert!(!matches!(e, Error::Unfinished { .. }), "{what}: {e}");
+                assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0, "{what}");
+            }
+            fs::write(&path, &good).unwrap();
+        }
+        // Whole again, it installs.
+        let server = Server::directory(&f.ca, &repo);
+        f.install(&server, &f.root("root"), &["web"]).unwrap();
+    }
+
+    #[test]
+    fn a_package_its_signer_may_not_publish_is_refused_before_anything_is_written() {
+        let f = web_and_lib();
+        // The signer keeps `web`, and loses `lib`, which it requires.
+        f.grant("web");
+        let server = Server::directory(&f.ca, f.path("repo"));
+        let root = f.root("root");
+        let refused = |e: Error| {
+            assert!(
+                matches!(e, Error::Repository(ordin_repo::Error::Refused { .. })),
+                "{e}"
+            );
+            let why = format!(
+                "none of its signers is granted every name it is listed under: key {} isn't granted \"lib\"",
+                f.signer.public_key()
+            );
+            assert!(e.to_string().ends_with(&why), "{e}");
+        };
+        refused(f.install(&server, &root, &["web"]).unwrap_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        // Resolving refuses it too, and neither read what it holds.
+        refused(
+            f.opened(&server, |s| s.resolve(&request(&["web"])).map(|_| ()))
+                .unwrap_err(),
+        );
+        assert!(
+            !server
+                .requests()
+                .iter()
+                .any(|r| r.path.starts_with("chunks/"))
+        );
+    }
+}

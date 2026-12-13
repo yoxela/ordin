@@ -3,8 +3,9 @@
 
 //! Repositories: their layout, index shards, publishing (ORD-300),
 //! retention and garbage collection (ORD-302), checking one as a host
-//! would (ORD-310), pushing one to an OCI registry (ORD-321), and drafts of the offline roles' metadata, signed one
-//! key at a time (ORD-311).
+//! would (ORD-310), pushing one to an OCI registry (ORD-321), drafts of
+//! the offline roles' metadata, signed one key at a time (ORD-311), and
+//! reading a remote one's current snapshot to install from (ORD-323).
 //!
 //! The format is `FORMAT.md` in this crate. [`init`] makes a repository,
 //! [`publish`] adds a snapshot to one, and [`collect`] removes what no
@@ -29,6 +30,7 @@ mod output;
 mod publish;
 mod push;
 mod remote;
+mod snapshot;
 mod verify;
 
 pub use deep::ContentCount;
@@ -49,4 +51,5 @@ pub use output::{Created, Kind, Listed, Output};
 pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};
 pub use push::{Pushed, Target, check_target, push};
 pub use remote::PassedOver;
+pub use snapshot::{Contents as PackageContents, Package, Snapshot};
 pub use verify::{Checked, Depth, verify, verify_remote};

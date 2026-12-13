@@ -8,7 +8,7 @@
 
 use ordin_core::json::{self, Value};
 use ordin_repo::grants::Grants;
-use ordin_repo::{Contents, Count, Draft, Signers, Swept};
+use ordin_repo::{Contents, Count, Draft, PassedOver, Signers, Stale, Swept};
 
 use super::{count, int, object, show, text};
 use crate::repo::{
@@ -383,20 +383,22 @@ pub fn verify_text(v: &Verified) -> String {
     lines.join("\n")
 }
 
+/// The roles whose metadata had expired, as JSON.
+pub(crate) fn stale_json(stale: &[Stale]) -> Value {
+    let role = |s: &Stale| object([("expired", text(s.expired)), ("role", text(&s.role))]);
+    Value::Array(stale.iter().map(role).collect())
+}
+
+/// The mirrors passed over, as JSON.
+pub(crate) fn passed_over_json(passed_over: &[PassedOver]) -> Value {
+    let mirror = |m: &PassedOver| object([("mirror", text(&m.mirror)), ("why", text(&m.why))]);
+    Value::Array(passed_over.iter().map(mirror).collect())
+}
+
 /// `ordin repo verify`'s result as JSON.
 #[must_use]
 pub fn verify_json(v: &Verified) -> String {
     let c = &v.checked;
-    let stale = c
-        .stale
-        .iter()
-        .map(|s| object([("expired", text(s.expired)), ("role", text(&s.role))]))
-        .collect();
-    let passed_over = c
-        .passed_over
-        .iter()
-        .map(|m| object([("mirror", text(&m.mirror)), ("why", text(&m.why))]))
-        .collect();
     let contents = c.contents.map_or(Value::Null, |d| {
         object([
             ("bytes", int(d.bytes)),
@@ -409,11 +411,11 @@ pub fn verify_json(v: &Verified) -> String {
         ("contents", contents),
         ("namespaces", int(c.namespaces as u64)),
         ("packages", int(c.packages)),
-        ("passed_over", Value::Array(passed_over)),
+        ("passed_over", passed_over_json(&c.passed_over)),
         ("repository", text(v.repository.display())),
         ("root", text(v.root)),
         ("snapshot", text(&c.snapshot)),
-        ("stale", Value::Array(stale)),
+        ("stale", stale_json(&c.stale)),
         (
             "state",
             v.state.as_ref().map_or(Value::Null, |s| text(s.display())),
@@ -627,7 +629,7 @@ mod tests {
     use std::path::PathBuf;
 
     use jiff::Timestamp;
-    use ordin_repo::{Checked, ContentCount, PassedOver, RootPin, Stale, Versions};
+    use ordin_repo::{Checked, ContentCount, RootPin, Versions};
 
     use super::*;
 

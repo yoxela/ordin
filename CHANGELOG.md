@@ -13,6 +13,19 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-323: installing from a remote repository. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients, Installing.
+  - `ordin resolve`, `ordin install` and `ordin image` take `--repo URL --repo-pin PIN` instead of `--from DIR`: an `https://` or `oci://` URL, and the repository's root to trust, as `ordin repo verify --root` takes it. With them, `--mirror`, `--download-dir`, `--state`, `--allow-stale` and the credentials of ORD-322 work as they do for `ordin repo verify`.
+  - **Trust** is the snapshot's grants: a package is taken only if a signer granted its name and everything it provides signed it. `--trust`, `--identity`, `--issuer` and `--unchecked` are for `--from` only, and refused with `--repo`. Each repository-only option is refused with `--from`.
+  - **Only what is needed is fetched:** the index shards a request reaches through what packages require, recommend and conflict with, then the manifests, signatures, chunk indexes and trees of the packages chosen, and only the chunks the root's store lacks.
+  - **Nothing is written** to the root until every package chosen has been checked against its manifest, signatures and the grants, and every file it installs against its tree. A package that fails leaves the root as it was.
+  - **The trusted state** is kept only with `--state DIR`, never in the root installed.
+  - **Supplements** aren't looked for in a repository yet (ORD-324), and the commands warn of it unless `--no-recommends` is given.
+  - The output says which snapshot of which repository the packages came from: `from URL: snapshot NAME of N packages`, and in `--json` a `repository` object with `url`, `snapshot`, `index`, `packages`, `passed_over` and `stale`. Each mirror passed over, and metadata accepted although it had expired, is warned about.
+  - **The lock** gains `snapshot`: the snapshot's `name` and the SHA-256 digest of its index file, `index` (`ordin-plan`'s `LOCK.md`). It is left out for a directory of packages. Locks without it read as before.
+  - `ordin-repo`: `Snapshot`, `Package` and `PackageContents`, for reading a verified snapshot's packages. `ordin-install`: `Source`, taken by `install` and `install_at` in place of a directory and trust. `ordin-image`: `image` takes a `Source`. `ordin-manifest`: `Listing`, `Manifest::listing` and `Listing::from_fields`, which reads an index entry's fields. `ordin-plan`: `Snapshot` and `Lock`'s `snapshot`. `ordin-store`: `Store::has_file`.
+  - The `repo_index_parse` fuzz target also reads each entry's fields as a listing.
+  - CI's `registry` job also installs from the real registry, with a password and without.
+
 - ORD-322: repositories that aren't public. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients, Credentials.
   - `ordin repo verify` takes credentials for the repository's own URL:
     - `--token-file FILE`, a bearer token for a web server

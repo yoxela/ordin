@@ -19,8 +19,8 @@ use ordin_tuf::{Current, Freshness, RootPin, Source, Stale, Verified, Versions};
 use crate::Error;
 use crate::deep::{self, ContentCount, Seen};
 use crate::files::{Files, Holder, Needed};
-use crate::grants::Grants;
-use crate::index::{Entry, FIELDS, IndexFile, Shard};
+use crate::grants::{Grants, Signer};
+use crate::index::{Entry, FIELDS, IndexFile, Shard, ShardRef};
 use crate::layout::{METADATA, RepoPath, SNAPSHOTS};
 use crate::publish::{format_error, run};
 use crate::remote::{Fetcher, PassedOver};
@@ -138,15 +138,8 @@ pub fn verify_remote(
     })
 }
 
-/// Checks the snapshot `current` of `verified`, whose objects and chunks
-/// are in `files`, as [`verify`] says.
-fn check_snapshot(
-    files: Files<'_>,
-    verified: &Verified,
-    current: &Current,
-    sigstore: &TrustedRoot,
-    depth: Depth,
-) -> Result<Checked, Error> {
+/// The index file and the grants of the snapshot `current`.
+pub(crate) fn read_current(current: &Current) -> Result<(IndexFile, Grants), Error> {
     let index_path = RepoPath::snapshot(&current.index.file_name())?;
     let index = IndexFile::from_bytes(&current.bytes).map_err(format_error(&index_path))?;
     if index.snapshot != current.index.snapshot {
@@ -157,21 +150,54 @@ fn check_snapshot(
     }
     let grants_path = RepoPath::snapshot(&current.grants.file_name())?;
     let grants = Grants::from_bytes(&current.grants_bytes).map_err(format_error(&grants_path))?;
+    Ok((index, grants))
+}
+
+/// Reads the shard `number`, which the index file records as `record`.
+pub(crate) fn load_shard(files: Files<'_>, record: &ShardRef, number: u8) -> Result<Shard, Error> {
+    let needed = Needed::shard(record);
+    let bytes = files.read(&needed)?;
+    Shard::from_compressed(&bytes, record, number).map_err(format_error(&needed.path()))
+}
+
+/// The files [`check_package`] reads of the package `entry`: its manifest,
+/// signatures and bundles.
+pub(crate) fn signed_objects(entry: &Entry) -> impl Iterator<Item = (Holder, Needed)> + '_ {
+    let signatures = entry.signatures.iter().map(|s| (s.digest, s.size));
+    let bundles = entry.keyless.iter().map(|b| (b.digest, b.size));
+    std::iter::once((entry.manifest, entry.manifest_size))
+        .chain(signatures)
+        .chain(bundles)
+        .map(|(digest, size)| {
+            let needed = Needed::Object { digest, size };
+            (Holder::Package(entry.manifest), needed)
+        })
+}
+
+/// Checks the snapshot `current` of `verified`, whose objects and chunks
+/// are in `files`, as [`verify`] says.
+fn check_snapshot(
+    files: Files<'_>,
+    verified: &Verified,
+    current: &Current,
+    sigstore: &TrustedRoot,
+    depth: Depth,
+) -> Result<Checked, Error> {
+    let index_path = RepoPath::snapshot(&current.index.file_name())?;
+    let (index, grants) = read_current(current)?;
 
     // Every package, with each key it is listed under.
     let mut packages: BTreeMap<Digest, (Entry, BTreeSet<String>)> = BTreeMap::new();
-    let object = |digest: Digest, size: u64| Needed::Object { digest, size };
     let snapshot = Holder::Snapshot(current.index.file_name());
     files.expect(
         index
             .shards
             .iter()
-            .map(|r| (snapshot.clone(), object(r.digest, r.length))),
+            .map(|r| (snapshot.clone(), Needed::shard(r))),
     )?;
     for (number, record) in (0..=u8::MAX).zip(&index.shards) {
-        let bytes = files.read(&object(record.digest, record.length))?;
         let at = RepoPath::object(&record.digest);
-        let shard = Shard::from_compressed(&bytes, record, number).map_err(format_error(&at))?;
+        let shard = load_shard(files, record, number)?;
         for (key, entries) in shard.keys {
             for entry in entries {
                 let (listed, keys) = packages
@@ -200,19 +226,23 @@ fn check_snapshot(
             ),
         ));
     }
-    files.expect(packages.values().flat_map(|(entry, _)| {
-        let signatures = entry.signatures.iter().map(|s| (s.digest, s.size));
-        let bundles = entry.keyless.iter().map(|b| (b.digest, b.size));
-        std::iter::once((entry.manifest, entry.manifest_size))
-            .chain(signatures)
-            .chain(bundles)
-            .map(|(digest, size)| (Holder::Package(entry.manifest), object(digest, size)))
-    }))?;
+    files.expect(
+        packages
+            .values()
+            .flat_map(|(entry, _)| signed_objects(entry)),
+    )?;
     let mut seen = Seen::default();
     for (entry, listed) in packages.values() {
-        let manifest = check_package(files, entry, listed, &grants, sigstore)?;
+        let keys = entry.keys();
+        if *listed != keys {
+            return Err(refused(
+                entry,
+                format!("it is listed under {listed:?}, but its name and provides are {keys:?}"),
+            ));
+        }
+        let signed = check_package(files, entry, &grants, sigstore)?;
         if depth == Depth::Contents {
-            deep::check(files, entry, &manifest, &mut seen)?;
+            deep::check(files, entry, &signed.manifest, &mut seen)?;
             files.package_done()?;
         }
     }
@@ -228,27 +258,38 @@ fn check_snapshot(
     })
 }
 
-/// Checks one package listed under `listed`, as [`verify`] says, and
-/// returns its manifest.
-fn check_package(
+/// Refuses the package `entry`.
+pub(crate) fn refused(entry: &Entry, why: String) -> Error {
+    Error::Refused {
+        file: format!("package {} ({})", entry.manifest, entry.identity()),
+        why,
+    }
+}
+
+/// What [`check_package`] read of a package, and who signed it.
+#[derive(Clone, Debug)]
+pub(crate) struct Signed {
+    /// Its manifest's bytes.
+    pub(crate) manifest: Vec<u8>,
+    /// Its signatures, each of which verified.
+    pub(crate) signatures: Vec<Signature>,
+    /// Its sigstore bundles.
+    pub(crate) bundles: Vec<Bundle>,
+    /// The signer the grants allow it from.
+    pub(crate) signer: Signer,
+}
+
+/// Checks the package `entry`: its manifest's fields must be its entry's,
+/// each signature and bundle must be for it, and `grants` must grant one
+/// of its signers its name and everything it provides.
+pub(crate) fn check_package(
     files: Files<'_>,
     entry: &Entry,
-    listed: &BTreeSet<String>,
     grants: &Grants,
     sigstore: &TrustedRoot,
-) -> Result<Vec<u8>, Error> {
-    let package = format!("package {} ({})", entry.manifest, entry.identity());
-    let refused = |why: String| Error::Refused {
-        file: package.clone(),
-        why,
-    };
+) -> Result<Signed, Error> {
+    let refused = |why: String| refused(entry, why);
     let object = |digest: Digest, size: u64| files.read(&Needed::Object { digest, size });
-    let keys = entry.keys();
-    if *listed != keys {
-        return Err(refused(format!(
-            "it is listed under {listed:?}, but its name and provides are {keys:?}"
-        )));
-    }
     let manifest = object(entry.manifest, entry.manifest_size)?;
     let fields: BTreeMap<String, Value> = match std::str::from_utf8(&manifest).map(json::parse) {
         Ok(Ok(Value::Object(m))) => m
@@ -300,9 +341,14 @@ fn check_package(
     if signatures.is_empty() && bundles.is_empty() {
         return Err(refused("it isn't signed".to_owned()));
     }
-    let keys: Vec<String> = keys.into_iter().collect();
-    grants
+    let keys: Vec<String> = entry.keys().into_iter().collect();
+    let signer = grants
         .check_signers(&signatures, &bundles, &keys, sigstore)
         .map_err(refused)?;
-    Ok(manifest)
+    Ok(Signed {
+        manifest,
+        signatures,
+        bundles,
+        signer,
+    })
 }

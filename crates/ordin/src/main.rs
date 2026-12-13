@@ -155,10 +155,11 @@ fn main() -> ExitCode {
         },
         Command::Resolve(args) => match resolve::run(&args) {
             Ok(resolution) => {
+                let warnings = resolution.origin.warnings();
                 if args.json {
-                    output::print(&output::resolve_json(&resolution), &[]);
+                    output::print(&output::resolve_json(&resolution), &warnings);
                 } else {
-                    output::print(&output::resolve_text(&resolution), &[]);
+                    output::print(&output::resolve_text(&resolution), &warnings);
                 }
                 match &resolution.outcome {
                     resolve::Outcome::Resolved { .. } => ExitCode::SUCCESS,
@@ -174,10 +175,11 @@ fn main() -> ExitCode {
         },
         Command::Install(args) => match install::run(&args) {
             Ok(done) => {
+                let warnings = done.origin.warnings();
                 if args.json {
-                    output::print(&output::install_json(&done), &[]);
+                    output::print(&output::install_json(&done), &warnings);
                 } else {
-                    output::print(&output::install_text(&done), &[]);
+                    output::print(&output::install_text(&done), &warnings);
                 }
                 installed(&done.outcome, args.json)
             }

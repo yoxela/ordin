@@ -104,6 +104,7 @@ fn a_generations_image_gets_fs_verity_and_is_checked_by_it() {
     let lock = ordin_plan::Lock {
         arch: ordin_core::Arch::X86_64,
         request: Vec::new(),
+        snapshot: None,
         policy: ordin_plan::Policy::default(),
         packages: Vec::new(),
         choices: Vec::new(),

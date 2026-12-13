@@ -19,11 +19,12 @@ mod install {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
 
-    use ordin_archive::{Options as Write, Package, Source, write};
+    use ordin_archive::{Options as Write, Package, Source as Open, write};
     use ordin_core::{Account, Arch, Digest, Facet, Mode};
     use ordin_depexpr::Expr;
     use ordin_install::{
-        Error, Installed, LocalDir, Options, Owners, STORE, Trust, Verity, install, install_at,
+        Error, Installed, LocalDir, Options, Owners, STORE, Source, Trust, Verity, install,
+        install_at,
     };
     use ordin_manifest::Manifest;
     use ordin_sign::{PublicKey, SecretKey, TrustedRoot};
@@ -69,7 +70,7 @@ mod install {
     /// File content by path.
     struct Files(BTreeMap<String, Vec<u8>>);
 
-    impl Source for Files {
+    impl Open for Files {
         type Reader = Cursor<Vec<u8>>;
         fn open(&mut self, path: &TreePath, _: &File) -> io::Result<Self::Reader> {
             Ok(Cursor::new(
@@ -196,9 +197,8 @@ mod install {
             let requires: Vec<Expr> = requires.iter().map(|r| r.parse().unwrap()).collect();
             install(
                 root,
-                &source,
+                &Source::Dir(&source, trust),
                 &Request::new(Arch::X86_64, requires),
-                &trust,
                 options,
             )
         }
@@ -386,9 +386,8 @@ mod install {
         let before = listing(&root);
         let e = install(
             &root,
-            &source,
+            &Source::Dir(&source, trust),
             &Request::new(Arch::X86_64, vec!["rogue".parse().unwrap()]),
-            &trust,
             PLAIN,
         )
         .unwrap_err();
@@ -478,6 +477,7 @@ mod install {
             root: &f.trusted_root,
         };
         let source = LocalDir::open(&f.packages, &trust).unwrap();
+        let source = Source::Dir(&source, trust);
         let request = Request::new(Arch::X86_64, vec!["web".parse().unwrap()]);
         let open = |path: &Path| {
             rustix::fs::open(
@@ -490,18 +490,17 @@ mod install {
         // Not a directory: refused, and named as the caller named it.
         let file = base.path().join("file");
         fs::write(&file, "").unwrap();
-        let e = install_at(open(&file), "the image", &source, &request, &trust, PLAIN).unwrap_err();
+        let e = install_at(open(&file), "the image", &source, &request, PLAIN).unwrap_err();
         assert!(matches!(e, Error::Root(_)), "{e}");
         assert_eq!(e.to_string(), "the image isn't a directory");
         // Its checks are install's, and its errors use the name given.
         fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
-        let e = install_at(open(&root), "the image", &source, &request, &trust, PLAIN).unwrap_err();
+        let e = install_at(open(&root), "the image", &source, &request, PLAIN).unwrap_err();
         assert!(e.to_string().starts_with("the image can be written"), "{e}");
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        let installed =
-            install_at(open(&root), "the image", &source, &request, &trust, PLAIN).unwrap();
+        let installed = install_at(open(&root), "the image", &source, &request, PLAIN).unwrap();
         check_installed(&root, &installed);
-        let e = install_at(open(&root), "the image", &source, &request, &trust, PLAIN).unwrap_err();
+        let e = install_at(open(&root), "the image", &source, &request, PLAIN).unwrap_err();
         assert_eq!(
             e.to_string(),
             "the image/etc isn't empty: a first generation's /etc never replaces one"

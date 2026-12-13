@@ -131,6 +131,24 @@ impl Manifest {
         }
     }
 
+    /// What resolving needs of it, as an index that lists it gives.
+    #[must_use]
+    pub fn listing(&self) -> Listing {
+        Listing {
+            name: self.name.clone(),
+            version: self.version.clone(),
+            arch: self.arch,
+            facets: self.facets.clone(),
+            provides: self.provides.clone(),
+            requires: self.requires.clone(),
+            conflicts: self.conflicts.clone(),
+            recommends: self.recommends.clone(),
+            supplements: self.supplements.clone(),
+            requires_apply: self.requires_apply.clone(),
+            requires_boot: self.requires_boot.clone(),
+        }
+    }
+
     /// Reads a signed manifest: the bytes must be canonical JSON already.
     /// Returns the manifest and its identity.
     ///
@@ -183,6 +201,22 @@ impl Manifest {
     /// Returns the first rule the manifest breaks, and where.
     pub fn digest(&self) -> Result<Digest, Error> {
         Ok(Digest::blake3(&self.to_canonical_bytes()?))
+    }
+}
+
+impl Listing {
+    /// Reads the members of a manifest that a repository's index lists.
+    /// Each must be as a manifest has it. A member not known is passed
+    /// over: the index doesn't say whether the manifest lets it be
+    /// ignored, and reading the manifest decides that.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first rule a member breaks, and where.
+    pub fn from_fields(
+        fields: &std::collections::BTreeMap<String, json::Value>,
+    ) -> Result<Self, Error> {
+        decode::Decoder::listing(fields)
     }
 }
 

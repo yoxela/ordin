@@ -16,7 +16,7 @@ use ordin_fetch::{Item, Place};
 use ordin_tree::chunk::ChunkRef;
 
 use crate::Error;
-use crate::index::decompress;
+use crate::index::{ShardRef, decompress};
 use crate::layout::{RepoPath, package_tag};
 use crate::remote::Fetcher;
 
@@ -52,6 +52,14 @@ impl Holder {
 }
 
 impl Needed {
+    /// The shard the index file records as `record`.
+    pub(crate) fn shard(record: &ShardRef) -> Self {
+        Self::Object {
+            digest: record.digest,
+            size: record.length,
+        }
+    }
+
     /// Where it is.
     pub(crate) fn path(&self) -> RepoPath {
         match self {

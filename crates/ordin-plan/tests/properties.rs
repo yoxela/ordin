@@ -6,9 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ordin_core::{Arch, Digest, Facet};
+use ordin_core::{Algorithm, Arch, Digest, Facet};
 use ordin_depexpr::Expr;
-use ordin_plan::{Choice, Chosen, Lock, Package, Policy, Reason, Soft, SoftKind, SoftResult};
+use ordin_plan::{
+    Choice, Chosen, Lock, Package, Policy, Reason, Snapshot, Soft, SoftKind, SoftResult,
+};
 use proptest::prelude::*;
 
 /// Package names, each starting with `p`, so none is a keyword of the
@@ -102,6 +104,10 @@ fn lock() -> impl Strategy<Value = Lock> {
                     .iter()
                     .map(|r| r.parse().unwrap_or_else(|_| unreachable!()))
                     .collect(),
+                snapshot: (packages.len() % 2 == 1).then(|| Snapshot {
+                    name: "20261206T164012Z".to_owned(),
+                    index: Digest::new(Algorithm::Sha256, [packages.len() as u8; 32]),
+                }),
                 policy: Policy { prefer },
                 soft: soft_entries(&packages, &soft),
                 packages,

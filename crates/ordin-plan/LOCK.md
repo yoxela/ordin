@@ -3,7 +3,7 @@
 
 # The Ordin lock, format 1
 
-A lock records what a resolution chose: every package, by the identity of its manifest, with the facets installed; every requirement that more than one package could have satisfied, with the one taken and the policy rule that took it; every recommend and supplement that installed something or was skipped; and what was asked for, under which policy. The same packages, request and policy always give the same lock, so a generation can be rebuilt exactly from it. A lock's identity is the BLAKE3 digest of its canonical bytes.
+A lock records what a resolution chose: every package, by the identity of its manifest, with the facets installed; every requirement that more than one package could have satisfied, with the one taken and the policy rule that took it; every recommend and supplement that installed something or was skipped; what was asked for, under which policy; and the repository snapshot the packages were chosen from, if they came from one. The same packages, request and policy always give the same lock, so a generation can be rebuilt exactly from it. A lock's identity is the BLAKE3 digest of its canonical bytes.
 
 This document is the reference for every field. `ordin-plan` implements it, and a lock that doesn't follow it is refused. `ordin-solve` writes locks.
 
@@ -22,7 +22,7 @@ The manifest's rules (`ordin-manifest`'s `SCHEMA.md`) hold here too:
 
 ## Versions and evolution
 
-`"lock": 1` is the format's major version. A reader refuses any other value, and any field it doesn't know. Later milestones add fields (the repository snapshot and metadata versions in milestone 3, the digest of the effective settings in milestone 5); a reader that predates a field refuses a lock that has it rather than misreading it. There is no `ignorable` list: a lock is written and read by Ordin itself, and every field changes what the generation is.
+`"lock": 1` is the format's major version. A reader refuses any other value, and any field it doesn't know. Later milestones add fields (the digest of the effective settings in milestone 5; `snapshot` came with milestone 3); a reader that predates a field refuses a lock that has it rather than misreading it. There is no `ignorable` list: a lock is written and read by Ordin itself, and every field changes what the generation is.
 
 ## Fields
 
@@ -31,6 +31,7 @@ The manifest's rules (`ordin-manifest`'s `SCHEMA.md`) hold here too:
 | `lock` | integer | yes | The format: `1` |
 | `arch` | string | yes | The machine resolved for: `x86_64` or `aarch64` |
 | `request` | set of *expr* | no | What was asked for |
+| `snapshot` | object | no | The repository snapshot the packages were chosen from; left out for a directory of packages. See Snapshot |
 | `policy` | object | no | The preference policy beyond the default; see Policy |
 | `packages` | array of objects | no | Every package, sorted by name, one per name; see Packages |
 | `choices` | array of objects | no | Every requirement with alternatives; see Choices |
@@ -84,6 +85,15 @@ Recommends and supplements are resolved after the hard requirements, and never c
 | `requires` | *expr* | yes | The expression as written: what is recommended, or what the package supplements |
 | `result` | string | yes | `installed`: it was installed, with what it needs, or what was installed for another one meets it. `missing`: nothing that meets it can be installed at all, even on its own. `conflicts`: it can't be installed without breaking or changing what the hard requirements chose |
 
+### Snapshot
+
+The snapshot a resolution read from a repository (ORD-323): `ordin-repo`'s `FORMAT.md` says what a snapshot and its index file are. The index file lists every package of the snapshot, so its digest fixes what the packages were chosen from. The repository's metadata versions aren't recorded: they say how the snapshot was found to be current, not what it holds, and a later timestamp or a mirror's copy names the same snapshot.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | The snapshot's name: the UTC time it was published, eight digits, `T`, six digits and `Z` (`20261206T164012Z`) |
+| `index` | *digest* | yes | `sha256:` and the SHA-256 digest of the snapshot's index file, as TUF lists it |
+
 ### Policy
 
 | Field | Type | Required | Meaning |
@@ -109,6 +119,7 @@ Shown spaced for reading; the lock itself has no whitespace.
   ],
   "policy": {"prefer": {"cap:mta": "postfix"}},
   "request": ["cap:ssh-server", "nginx[doc] >= 1.26"],
+  "snapshot": {"index": "sha256:…", "name": "20261206T164012Z"},
   "soft": [
     {"by": "nginx", "kind": "recommends", "requires": "geoip-database", "result": "missing"},
     {"by": "nginx-lang-fr", "kind": "supplements", "requires": "nginx", "result": "conflicts"}

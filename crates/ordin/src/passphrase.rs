@@ -297,9 +297,14 @@ mod tests {
         control.write_all(b"n\n").unwrap();
         assert!(!confirm_on(&path, "the draft\n", "Sign? ").unwrap());
         drop(keep);
-        let mut shown = vec![0; 256];
-        let n = std::io::Read::read(&mut control, &mut shown).unwrap();
-        let shown = String::from_utf8_lossy(&shown[..n]);
+        // One read may return only the echo of the answer; read until the
+        // terminal's last file is closed (EIO) or nothing is left.
+        let mut shown = Vec::new();
+        let mut buffer = [0; 256];
+        while let Ok(n @ 1..) = std::io::Read::read(&mut control, &mut buffer) {
+            shown.extend_from_slice(&buffer[..n]);
+        }
+        let shown = String::from_utf8_lossy(&shown);
         assert!(shown.contains("the draft"), "{shown}");
         assert!(shown.contains("Sign? "), "{shown}");
         assert!(shown.find("the draft") < shown.find("Sign? "), "{shown}");

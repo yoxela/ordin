@@ -40,6 +40,20 @@ pub(crate) struct Decoder {
     ignored: Vec<(Vec<Segment>, Value)>,
     /// Every field path the decoder looked for, present or not.
     pub(crate) known: BTreeSet<String>,
+    /// Whether any unknown field is passed over: only for a [`Listing`],
+    /// which doesn't have the `ignorable` list that would name it.
+    lenient: bool,
+}
+
+/// What a package provides, and its relationships with others.
+struct Relations {
+    provides: Vec<Provide>,
+    requires: Vec<Expr>,
+    conflicts: Vec<Expr>,
+    recommends: Vec<Expr>,
+    supplements: Vec<Expr>,
+    requires_apply: Vec<Expr>,
+    requires_boot: Vec<Expr>,
 }
 
 /// An object being read: which of its keys were used.
@@ -85,6 +99,9 @@ impl<'v> Obj<'v> {
 
     /// Refuses unused keys, unless `ignorable` lists them; those are kept.
     fn finish(self, d: &mut Decoder) -> R<()> {
+        if d.lenient {
+            return Ok(());
+        }
         for (key, value) in self.map {
             if self.used.contains(key.as_str()) {
                 continue;
@@ -375,7 +392,80 @@ impl Decoder {
             ignorable: BTreeSet::new(),
             ignored: Vec::new(),
             known: BTreeSet::new(),
+            lenient: false,
         }
+    }
+
+    /// Decodes the members of a manifest that a repository's index lists.
+    pub(crate) fn listing(fields: &BTreeMap<String, Value>) -> R<Listing> {
+        let mut d = Self {
+            lenient: true,
+            ..Self::new()
+        };
+        let mut o = Obj {
+            path: Path::default(),
+            map: fields,
+            used: BTreeSet::new(),
+        };
+        let (name, p) = o.req(&mut d, "name")?;
+        let name = parse(name, &p)?;
+        let (version, p) = o.req(&mut d, "version")?;
+        let version = d.version(version, &p)?;
+        let (arch, p) = o.req(&mut d, "arch")?;
+        let arch = parse(arch, &p)?;
+        let (facets, p) = o.req(&mut d, "facets")?;
+        let facets = d.facets(facets, &p)?;
+        let r = d.relations(&mut o)?;
+        Ok(Listing {
+            name,
+            version,
+            arch,
+            facets,
+            provides: r.provides,
+            requires: r.requires,
+            conflicts: r.conflicts,
+            recommends: r.recommends,
+            supplements: r.supplements,
+            requires_apply: r.requires_apply,
+            requires_boot: r.requires_boot,
+        })
+    }
+
+    /// Reads what the package `o` provides, and its relationships.
+    fn relations(&mut self, o: &mut Obj<'_>) -> R<Relations> {
+        let provides = match o.opt(self, "provides") {
+            Some((v, p)) => set(v, &p, provide)?,
+            None => Vec::new(),
+        };
+        let relation = |o: &mut Obj<'_>, d: &mut Decoder, key: &'static str| -> R<Vec<Expr>> {
+            o.opt(d, key)
+                .map(|(v, p)| exprs(v, &p))
+                .transpose()
+                .map(Option::unwrap_or_default)
+        };
+        let requires = relation(o, self, "requires")?;
+        let conflicts = relation(o, self, "conflicts")?;
+        let recommends = relation(o, self, "recommends")?;
+        let supplements = relation(o, self, "supplements")?;
+        let (requires_apply, requires_boot) = match o.opt(self, "requires-at") {
+            Some((v, p)) => {
+                let mut r = Obj::new(v, &p)?;
+                let apply = relation(&mut r, self, "apply")?;
+                let boot = relation(&mut r, self, "boot")?;
+                r.finish(self)?;
+                (apply, boot)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        Ok(Relations {
+            provides,
+            requires,
+            conflicts,
+            recommends,
+            supplements,
+            requires_apply,
+            requires_boot,
+        })
     }
 
     /// Decodes a manifest, after the JSON layer has read it.
@@ -431,30 +521,15 @@ impl Decoder {
         let (facets, p) = o.req(self, "facets")?;
         let facets_path = p.clone();
         let facets = self.facets(facets, &p)?;
-        let provides = match o.opt(self, "provides") {
-            Some((v, p)) => set(v, &p, provide)?,
-            None => Vec::new(),
-        };
-        let relation = |o: &mut Obj<'_>, d: &mut Decoder, key: &'static str| -> R<Vec<Expr>> {
-            o.opt(d, key)
-                .map(|(v, p)| exprs(v, &p))
-                .transpose()
-                .map(Option::unwrap_or_default)
-        };
-        let requires = relation(&mut o, self, "requires")?;
-        let conflicts = relation(&mut o, self, "conflicts")?;
-        let recommends = relation(&mut o, self, "recommends")?;
-        let supplements = relation(&mut o, self, "supplements")?;
-        let (requires_apply, requires_boot) = match o.opt(self, "requires-at") {
-            Some((v, p)) => {
-                let mut r = Obj::new(v, &p)?;
-                let apply = relation(&mut r, self, "apply")?;
-                let boot = relation(&mut r, self, "boot")?;
-                r.finish(self)?;
-                (apply, boot)
-            }
-            None => (Vec::new(), Vec::new()),
-        };
+        let Relations {
+            provides,
+            requires,
+            conflicts,
+            recommends,
+            supplements,
+            requires_apply,
+            requires_boot,
+        } = self.relations(&mut o)?;
         let obsoletes = match o.opt(self, "obsoletes") {
             Some((v, p)) => {
                 let list = exprs(v, &p)?;

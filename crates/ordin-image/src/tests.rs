@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use ordin_core::Arch;
+use ordin_install::{LocalDir, Trust};
 
 use super::*;
 
@@ -158,9 +159,8 @@ fn an_image_needs_root() {
         &out,
         Size::new(4 << 30),
         Size::new(1 << 30),
-        &source,
+        &Source::Dir(&source, Trust::Unchecked),
         &request,
-        &Trust::Unchecked,
     )
     .unwrap_err();
     assert!(matches!(e, Error::NotRoot), "{e}");

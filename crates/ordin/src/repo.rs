@@ -24,7 +24,7 @@ use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
     Applied, Checked, Collected, Contents, Depth, Draft, Freshness, GrantKeys, GrantsSet,
     GrantsTarget, InitKeys, Initialized, Lifetimes, LocalDir, MAX_DRAFT, OfflineKeys, OnlineKeys,
-    Published, Pushed, Retention, RoleKey, RootChange, RootPin, Target,
+    PassedOver, Published, Pushed, Retention, RoleKey, RootChange, RootPin, Stale, Target,
 };
 use ordin_sign::PublicKey;
 
@@ -146,19 +146,85 @@ impl Verified {
     /// given.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
-        let passed_over = self
-            .checked
-            .passed_over
-            .iter()
-            .map(|m| format!("the mirror {} was passed over: {}", m.mirror, m.why));
-        let stale = self.checked.stale.iter().map(|s| {
-            format!(
-                "the {} metadata expired at {}; it was accepted only because --allow-stale was given",
-                s.role, s.expired
-            )
-        });
-        passed_over.chain(stale).collect()
+        warnings(&self.checked.passed_over, &self.checked.stale)
     }
+}
+
+/// A warning for each mirror `passed_over`, then for each role whose
+/// metadata is `stale`.
+pub(crate) fn warnings(passed_over: &[PassedOver], stale: &[Stale]) -> Vec<String> {
+    let passed_over = passed_over
+        .iter()
+        .map(|m| format!("the mirror {} was passed over: {}", m.mirror, m.why));
+    let stale = stale.iter().map(|s| {
+        format!(
+            "the {} metadata expired at {}; it was accepted only because --allow-stale was given",
+            s.role, s.expired
+        )
+    });
+    passed_over.chain(stale).collect()
+}
+
+/// Whether metadata that has expired is accepted.
+pub(crate) fn freshness(allow_stale: bool) -> Freshness {
+    if allow_stale {
+        Freshness::AllowStale
+    } else {
+        Freshness::Enforce
+    }
+}
+
+/// Where the trusted state is.
+pub(crate) struct State {
+    path: PathBuf,
+    /// The directory it is in, if it lasts only as long as this.
+    _temporary: Option<tempfile::TempDir>,
+}
+
+impl State {
+    /// The state kept in `dir`, or one that is kept nowhere.
+    ///
+    /// # Errors
+    ///
+    /// No temporary directory could be made.
+    pub(crate) fn at(dir: Option<&Path>) -> Result<Self> {
+        if let Some(dir) = dir {
+            return Ok(Self {
+                path: dir.to_owned(),
+                _temporary: None,
+            });
+        }
+        let temporary = tempfile::tempdir().context("no temporary directory")?;
+        Ok(Self {
+            path: temporary.path().join("state"),
+            _temporary: Some(temporary),
+        })
+    }
+
+    /// Its directory.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// The repository at `url` and at each of `mirrors`, read as `args` say.
+///
+/// # Errors
+///
+/// A URL isn't one a repository can be at, or a credential isn't for such
+/// a URL or its file couldn't be read.
+pub(crate) fn remote(url: &Url, mirrors: &[Url], args: &LoginArgs) -> Result<Remote> {
+    let login = login(url, args)?;
+    let urls: Vec<Url> = std::iter::once(url).chain(mirrors).cloned().collect();
+    Ok(match login {
+        Some(login) => Remote::entitled(&urls, login, Options::default())?,
+        None => Remote::new(&urls, Options::default())?,
+    })
+}
+
+/// Whether `args` name any credential.
+pub(crate) fn has_login(args: &LoginArgs) -> bool {
+    args.token_file.is_some() || args.client_cert.is_some() || args.registry.registry_user.is_some()
 }
 
 /// Reads the grants file `path`, written by people as TOML.
@@ -454,37 +520,18 @@ fn url(repository: &Path) -> Result<Option<Url>> {
 /// could be made, or the repository doesn't verify.
 pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
     let sigstore = verify::trusted_root(args.trusted_root.as_deref())?;
-    let freshness = if args.allow_stale {
-        Freshness::AllowStale
-    } else {
-        Freshness::Enforce
-    };
-    // Without --state, the state lives only as long as the check.
-    let temporary;
-    let state = match &args.state {
-        Some(dir) => dir.clone(),
-        None => {
-            temporary = tempfile::tempdir().context("no temporary directory")?;
-            temporary.path().join("state")
-        }
-    };
+    let freshness = freshness(args.allow_stale);
+    let state = State::at(args.state.as_deref())?;
     let depth = if args.deep {
         Depth::Contents
     } else {
         Depth::Packages
     };
     let checked = if let Some(url) = url(&args.repository)? {
-        let login = login(&url, &args.login)?;
-        let mirrors: Vec<Url> = std::iter::once(url)
-            .chain(args.mirrors.iter().cloned())
-            .collect();
         ordin_repo::verify_remote(
-            &match login {
-                Some(login) => Remote::entitled(&mirrors, login, Options::default())?,
-                None => Remote::new(&mirrors, Options::default())?,
-            },
+            &remote(&url, &args.mirrors, &args.login)?,
             args.download_dir.as_deref(),
-            &state,
+            state.path(),
             &args.root,
             freshness,
             &sigstore,
@@ -497,13 +544,7 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
                 args.repository.display()
             );
         }
-        let LoginArgs {
-            token_file,
-            client_cert,
-            registry,
-            ..
-        } = &args.login;
-        if token_file.is_some() || client_cert.is_some() || registry.registry_user.is_some() {
+        if has_login(&args.login) {
             bail!(
                 "{}: is a directory's path; credentials are for a repository at a URL",
                 args.repository.display()
@@ -511,7 +552,7 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
         }
         ordin_repo::verify(
             &args.repository,
-            &state,
+            state.path(),
             &args.root,
             freshness,
             &sigstore,

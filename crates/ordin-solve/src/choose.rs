@@ -109,6 +109,7 @@ pub(crate) fn lock(u: &Universe<'_>, request: &Request, chosen: &BTreeSet<Solvab
     Lock {
         arch: request.arch,
         request: requires,
+        snapshot: None,
         policy: request.policy.clone(),
         packages,
         choices: choices.into_values().collect(),

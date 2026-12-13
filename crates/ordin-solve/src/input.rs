@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ordin_core::{Arch, Atom, Digest, Facet, PackageName};
 use ordin_depexpr::Expr;
-use ordin_manifest::Manifest;
+use ordin_manifest::{Listing, Manifest};
 use ordin_plan::{Lock, Policy};
 use ordin_version::Version;
 
@@ -47,28 +47,35 @@ impl Candidate {
     /// The candidate a manifest describes, from a source of `priority`.
     #[must_use]
     pub fn from_manifest(manifest: &Manifest, digest: Digest, priority: i64) -> Self {
-        let mut requires = manifest.requires.clone();
-        requires.extend(manifest.requires_apply.iter().cloned());
-        requires.extend(manifest.requires_boot.iter().cloned());
+        Self::from_listing(manifest.listing(), digest, priority)
+    }
+
+    /// The candidate a repository's index lists as `listing`, whose
+    /// manifest's digest is `digest`, from a source of `priority`.
+    #[must_use]
+    pub fn from_listing(listing: Listing, digest: Digest, priority: i64) -> Self {
+        let mut requires = listing.requires;
+        requires.extend(listing.requires_apply);
+        requires.extend(listing.requires_boot);
         Self {
-            name: manifest.name.clone(),
-            version: manifest.version.clone(),
-            arch: manifest.arch,
+            name: listing.name,
+            version: listing.version,
+            arch: listing.arch,
             manifest: digest,
-            facets: manifest
+            facets: listing
                 .facets
-                .iter()
-                .map(|(f, e)| (f.clone(), e.default))
+                .into_iter()
+                .map(|(f, e)| (f, e.default))
                 .collect(),
-            provides: manifest
+            provides: listing
                 .provides
-                .iter()
-                .map(|p| (p.atom.clone(), p.version.clone()))
+                .into_iter()
+                .map(|p| (p.atom, p.version))
                 .collect(),
             requires,
-            conflicts: manifest.conflicts.clone(),
-            recommends: manifest.recommends.clone(),
-            supplements: manifest.supplements.clone(),
+            conflicts: listing.conflicts,
+            recommends: listing.recommends,
+            supplements: listing.supplements,
             priority,
         }
     }

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 The Ordin Authors
 #
-# Pushes a repository to a real OCI registry and checks it from there
-# (ORD-321), with a password and without (ORD-322).
+# Pushes a repository to a real OCI registry, and checks it (ORD-321) and
+# installs from it (ORD-323) there, with a password and without (ORD-322).
 #
 # Usage: scripts/registry/test.sh <registry program> <ordin program>
 #
@@ -59,6 +59,22 @@ refuses() {
     fi
     grep -qF -- "$text" refused.err || fail "$what: $(cat refused.err)"
     echo "ok: $what is refused"
+}
+
+# installs WHAT [FLAG...]: installs app from the registry into an empty
+# root, and checks the root.
+installs() {
+    local what=$1 out
+    shift
+    rm -rf host
+    mkdir host
+    out=$("$ordin" install app --root host --verity where-supported \
+        --repo "$url" --repo-pin "$pin" --arch x86_64 --no-recommends --json "$@")
+    is "$what" "$url" "$(jq -r .repository.url <<<"$out")"
+    is "packages installed" '["app 1.1-1"]' \
+        "$(jq -c '[.lock.packages[] | "\(.name) \(.version)"]' <<<"$out")"
+    "$ordin" verify --root host >/dev/null
+    echo "ok: the installed root verifies"
 }
 
 # --- The registry
@@ -190,6 +206,12 @@ refuses "reading with a wrong password" "wants credentials" \
     --registry-password-file wrong
 checked=$("$ordin" repo verify "$url" --root "$pin" --deep --json "${as_pusher[@]}")
 is "packages read back with the password" 3 "$(jq .packages <<<"$checked")"
+mkdir host
+refuses "installing without a password" "wants credentials" \
+    "$ordin" install app --root host --verity where-supported --arch x86_64 \
+    --repo "$url" --repo-pin "$pin"
+is "files in the root it left" 0 "$(find host -mindepth 1 | wc -l)"
+installs "an install with the password" "${as_pusher[@]}"
 
 # --- Reading it back, as anyone
 
@@ -212,6 +234,7 @@ checked=$("$ordin" repo verify "$url" --root "$pin" --deep --json)
 is "packages read back" 3 "$(jq .packages <<<"$checked")"
 local_check=$("$ordin" repo verify repo --root "$pin" --deep --json)
 is "contents read back" "$(jq -c .contents <<<"$local_check")" "$(jq -c .contents <<<"$checked")"
+installs "an install by anyone"
 refuses "another root" "root" "$ordin" repo verify "$url" --root "sha256:$(printf '0%.0s' $(seq 64))"
 refuses "a repository that isn't there" "root" \
     "$ordin" repo verify "oci://localhost:$port/acme/other" --root "$pin"

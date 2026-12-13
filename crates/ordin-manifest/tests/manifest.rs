@@ -4,7 +4,7 @@
 //! Manifests end to end: reading, canonical bytes, identity, and every
 //! rule of SCHEMA.md refusing what it should, at the right field.
 
-use ordin_manifest::{ErrorKind, MAX_SIZE, Manifest};
+use ordin_manifest::{ErrorKind, Listing, MAX_SIZE, Manifest, json};
 use serde_json::Value;
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
@@ -1405,4 +1405,62 @@ fn a_manifest_built_in_code_equals_the_one_read() -> R<()> {
     assert_eq!(built, read);
     assert_eq!(built.to_canonical_bytes()?, read.to_canonical_bytes()?);
     Ok(())
+}
+
+/// The members of the manifest `text`, as an index copies them; none if
+/// it isn't a JSON object, which no listing is read from.
+fn fields(text: &str) -> std::collections::BTreeMap<String, json::Value> {
+    match json::parse(text) {
+        Ok(json::Value::Object(fields)) => fields,
+        _ => std::collections::BTreeMap::new(),
+    }
+}
+
+#[test]
+fn a_listing_is_what_the_manifest_says() {
+    for text in [EVERYTHING, MINIMAL, UPDATE] {
+        let listing = Listing::from_fields(&fields(text)).unwrap();
+        assert_eq!(listing, Manifest::from_json(text).unwrap().listing());
+    }
+    assert!(fields("[]").is_empty());
+    let listing = Listing::from_fields(&fields(EVERYTHING)).unwrap();
+    for relations in [
+        &listing.requires,
+        &listing.conflicts,
+        &listing.recommends,
+        &listing.supplements,
+        &listing.requires_apply,
+        &listing.requires_boot,
+    ] {
+        assert!(!relations.is_empty());
+    }
+    assert!(!listing.provides.is_empty());
+}
+
+#[test]
+fn a_listing_keeps_the_manifests_rules_but_passes_over_what_it_doesnt_know() {
+    let refused = |at: &str, new: Option<&str>| {
+        let text = edit(MINIMAL, at, new).unwrap();
+        Listing::from_fields(&fields(&text))
+            .unwrap_err()
+            .to_string()
+    };
+    for (at, new, why) in [
+        ("/name", None, "the field \"name\" is required"),
+        ("/version", None, "the field \"version\" is required"),
+        ("/arch", None, "the field \"arch\" is required"),
+        ("/facets", None, "the field \"facets\" is required"),
+        ("/name", Some("\"Not A Name\""), "name: "),
+        ("/requires", Some("[\"bb\",\"aa\"]"), "requires[1]: "),
+        ("/provides", Some("\"aa\""), "provides: "),
+        ("/requires-at", Some("{}"), "requires-at: "),
+    ] {
+        let e = refused(at, new);
+        assert!(e.contains(why), "{at}: {e}");
+    }
+    // Whether the manifest may have such a field is for it to say.
+    let text = edit(MINIMAL, "/facets/runtime/later", Some("1")).unwrap();
+    assert!(Manifest::from_json(&text).is_err());
+    let listing = Listing::from_fields(&fields(&text)).unwrap();
+    assert_eq!(listing, Manifest::from_json(MINIMAL).unwrap().listing());
 }
