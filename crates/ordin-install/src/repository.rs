@@ -9,11 +9,12 @@
 //! the answer, so the solver gives what it would give for the whole
 //! index.
 //!
-//! One thing is left out: packages that supplement what is installed. The
-//! index lists a package under its name and what it provides, not under
-//! what it supplements, so they can't be found without reading all of it.
-//! So `supplements` is taken as empty, always, rather than only for the
-//! packages that happen to be found.
+//! Packages that may supplement what is installed are found the same way
+//! (ORD-324), unless only what is required is wanted: each shard lists,
+//! beside the packages that provide an atom, those whose `supplements` it
+//! can make hold, so looking up what a candidate is named and provides
+//! finds them. Those whose `supplements` hold with nothing installed are
+//! listed under one key of their own, which is always looked up.
 //!
 //! **What the index says isn't trusted further than this.** Each package
 //! the solver chose is read and checked, its signer against the snapshot's
@@ -27,64 +28,51 @@ use ordin_core::{Arch, Digest, Facet};
 use ordin_depexpr::Expr;
 use ordin_manifest::Listing;
 use ordin_plan::{Lock, Snapshot as LockSnapshot};
-use ordin_repo::index::Entry;
-use ordin_repo::{Package, PackageContents, Snapshot};
+use ordin_repo::index::{ALWAYS, Entry};
+use ordin_repo::{Key, Package, PackageContents, Snapshot};
 use ordin_solve::{Candidate, Request, solve};
 use ordin_store::Store;
 use ordin_tree::{File, Tree, TreePath};
 
 use crate::{Checked, Error, Imported, Parts, write_parts};
 
-/// Adds to `keys` each atom of `expr` that something installed may have to
-/// provide for `expr` to be `wanted`: to hold, or not to.
-///
-/// An atom that must be absent needs nothing found, as only what is found
-/// can be installed. Nor does the condition of an `if`.
-fn reach(expr: &Expr, wanted: bool, keys: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Req(requirement) => {
-            if wanted {
-                keys.insert(requirement.atom.to_string());
-            }
-        }
-        Expr::Not(inner) => reach(inner, !wanted, keys),
-        Expr::And(all) | Expr::Or(all) => {
-            for inner in all {
-                reach(inner, wanted, keys);
-            }
-        }
-        Expr::If { then, cond } => {
-            reach(then, wanted, keys);
-            reach(cond, !wanted, keys);
-        }
-    }
+/// The keys of what may have to be installed for each of `exprs` to come
+/// out as `holds`.
+fn reach<'a>(exprs: impl IntoIterator<Item = &'a Expr>, holds: bool) -> impl Iterator<Item = Key> {
+    exprs
+        .into_iter()
+        .flat_map(move |e| e.reach(holds))
+        .map(|atom| Key::Provides(atom.to_string()))
 }
 
 /// The keys under which to look for what installing `candidate` on `arch`
-/// may need, with what it recommends if `soft`.
-fn needs(candidate: &Candidate, arch: Arch, soft: bool) -> BTreeSet<String> {
+/// may need; and if `soft`, for what it recommends, and for what may
+/// supplement it.
+fn needs(candidate: &Candidate, arch: Arch, soft: bool) -> BTreeSet<Key> {
     let mut keys = BTreeSet::new();
     if candidate.arch != arch && candidate.arch != Arch::Noarch {
         // It can't be installed there.
         return keys;
     }
-    for expr in &candidate.requires {
-        reach(expr, true, &mut keys);
-    }
-    for expr in &candidate.conflicts {
-        reach(expr, false, &mut keys);
-    }
+    keys.extend(reach(&candidate.requires, true));
+    // Only what a conflict wants installed has to be found.
+    keys.extend(reach(&candidate.conflicts, false));
     if soft {
-        for expr in &candidate.recommends {
-            reach(expr, true, &mut keys);
-        }
+        keys.extend(reach(&candidate.recommends, true));
+        keys.insert(Key::Supplements(candidate.name.to_string()));
+        keys.extend(
+            candidate
+                .provides
+                .iter()
+                .map(|(atom, _)| Key::Supplements(atom.to_string())),
+        );
     }
     keys
 }
 
-/// The candidate the index's `entry` lists, without what it supplements,
-/// and the keys under which to look for what it may need for `request`.
-fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<String>), Error> {
+/// The candidate the index's `entry` lists, and the keys under which to
+/// look for what it may need for `request`.
+fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<Key>), Error> {
     let listing = Listing::from_fields(&entry.fields).map_err(|e| {
         Error::Source(format!(
             "the repository's index lists package {} ({}) wrongly: {e}",
@@ -92,8 +80,7 @@ fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<St
             entry.identity()
         ))
     })?;
-    let mut candidate = Candidate::from_listing(listing, entry.manifest, 0);
-    candidate.supplements.clear();
+    let candidate = Candidate::from_listing(listing, entry.manifest, 0);
     let keys = needs(&candidate, request.arch, request.soft);
     Ok((candidate, keys))
 }
@@ -104,9 +91,9 @@ pub(crate) fn resolve(
     snapshot: &Snapshot<'_>,
     request: &Request,
 ) -> Result<(Lock, BTreeMap<Digest, Package>), Error> {
-    let mut start = BTreeSet::new();
-    for expr in &request.requires {
-        reach(expr, true, &mut start);
+    let mut start: BTreeSet<Key> = reach(&request.requires, true).collect();
+    if request.soft {
+        start.insert(Key::Supplements(ALWAYS.to_owned()));
     }
     let mut candidates = Vec::new();
     let mut entries = snapshot.closure(start, |entry| {

@@ -397,7 +397,7 @@ fn a_shard_breaking_a_rule_is_refused() {
         (
             "\"zlib\":[",
             "\"zz\":[",
-            "has the key \"zz\", which isn't its",
+            "'s keys have the key \"zz\", which isn't the shard's",
         ),
         (
             "\"chunk-index-size\":50",
@@ -507,7 +507,7 @@ fn a_shard_breaking_a_rule_is_refused() {
     let null = BTreeMap::from([("zlib".to_owned(), Value::Null)]);
     assert_eq!(
         read(&with_keys(Value::Object(null))),
-        format!("shard {n:02x}'s \"zlib\" is null, not an array")
+        format!("what shard {n:02x}'s keys list under \"zlib\" is null, not an array")
     );
     // Entries in order, each once: a copy next to its twin breaks only
     // "once", and two entries swapped only "in order".
@@ -526,7 +526,7 @@ fn a_shard_breaking_a_rule_is_refused() {
     none.keys.get_mut("zlib").unwrap().clear();
     assert_eq!(
         read(&String::from_utf8(none.to_json()).unwrap()),
-        format!("shard {n:02x} has 0 entries under \"zlib\"; a key has 1 to 65536")
+        format!("shard {n:02x}'s keys have 0 entries under \"zlib\"; a key has 1 to 65536")
     );
     // Keyless signatures in order too.
     let mut keyless = shard.clone();
@@ -547,7 +547,7 @@ fn a_shard_breaking_a_rule_is_refused() {
     assert_eq!(
         e,
         format!(
-            "shard {n:02x} has a key of {} bytes; a key is 1 to 4101",
+            "shard {n:02x}'s keys have a key of {} bytes; a key is 1 to 4101",
             long.len()
         )
     );
@@ -644,4 +644,137 @@ fn an_entry_is_checked_as_it_is_made() {
         e.0.ends_with("'s version is a string, not an object"),
         "{e}"
     );
+}
+
+/// An entry for `name` whose manifest supplements `supplements`.
+fn supplementing(name: &str, n: u8, supplements: &[&str]) -> Entry {
+    let mut fields = fields(name);
+    fields.insert(
+        "supplements".to_owned(),
+        Value::Array(supplements.iter().map(|s| text(s)).collect()),
+    );
+    Entry::new(
+        (digest(n), 100),
+        fields,
+        (digest(n.wrapping_add(100)), 50),
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_entry_is_listed_as_supplementing_what_can_make_its_supplements_hold() {
+    let keys = |supplements: &[&str]| -> Vec<String> {
+        supplementing("lang", 1, supplements)
+            .supplementing()
+            .iter()
+            .cloned()
+            .collect()
+    };
+    assert!(entry("zlib", 1).supplementing().is_empty());
+    assert!(keys(&[]).is_empty());
+    assert_eq!(keys(&["nginx[doc] >= 1"]), ["nginx"]);
+    assert_eq!(
+        keys(&["nginx and cap:locale-fr", "so:libx.so.1"]),
+        ["cap:locale-fr", "nginx", "so:libx.so.1"]
+    );
+    // What holds with nothing installed is listed under ALWAYS too.
+    assert_eq!(keys(&["not apache"]), [ALWAYS]);
+    assert_eq!(keys(&["nginx or not apache"]), [ALWAYS, "nginx"]);
+    assert_eq!(keys(&["nginx if apache"]), [ALWAYS, "nginx"]);
+    // A signer is granted those as well as its name and provides.
+    let lang = supplementing("lang", 1, &["nginx"]);
+    let granted: Vec<String> = lang.granted_keys().into_iter().collect();
+    assert_eq!(granted, ["cap:x", "lang", "nginx"]);
+    assert_eq!(lang.keys().len(), 2);
+    // Supplements that aren't expressions are refused.
+    for (bad, why) in [
+        (
+            Value::Str("nginx".to_owned()),
+            "'s supplements is a string, not an array",
+        ),
+        (
+            Value::Array(vec![Value::Int(1)]),
+            "'s supplements is an integer, not a string",
+        ),
+        (
+            Value::Array(vec![text("nginx and")]),
+            "'s supplements: \"nginx and\": ",
+        ),
+    ] {
+        let mut fields = fields("lang");
+        fields.insert("supplements".to_owned(), bad);
+        let e = Entry::new(
+            (digest(1), 1),
+            fields,
+            (digest(2), 1),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap_err();
+        assert!(e.0.contains(why), "{e}");
+    }
+}
+
+#[test]
+fn a_shard_lists_what_may_supplement_beside_what_provides() {
+    let number = shard_of("nginx");
+    let mut shard = Shard::new(number);
+    shard
+        .keys
+        .insert("nginx".to_owned(), vec![entry("nginx", 1)]);
+    // Without any, it has no member for them.
+    let json = String::from_utf8(shard.to_json()).unwrap();
+    assert!(!json.contains("supplements"), "{json}");
+    shard.supplements.insert(
+        "nginx".to_owned(),
+        vec![supplementing("lang", 2, &["nginx"])],
+    );
+    let json = shard.to_json();
+    let text = String::from_utf8(json.clone()).unwrap();
+    assert!(text.contains(r#","shard":""#), "{text}");
+    assert!(text.ends_with(r#"]}}"#), "{text}");
+    assert!(text.contains(r#""supplements":{"nginx":[{"#), "{text}");
+    assert_eq!(Shard::from_json(&json, number).unwrap(), shard);
+    let (bytes, record) = shard.compress().unwrap();
+    assert_eq!(
+        Shard::from_compressed(&bytes, &record, number).unwrap(),
+        shard
+    );
+
+    let read = |text: &str| Shard::from_json(text.as_bytes(), number).unwrap_err().0;
+    let other = (0..)
+        .map(|n| format!("k{n}"))
+        .find(|k| shard_of(k) != number)
+        .unwrap();
+    let start = r#""supplements":{"nginx":"#;
+    for (to, why) in [
+        (
+            r#""supplements":{},"x":{"nginx":"#.to_owned(),
+            "has an unknown member \"x\"".to_owned(),
+        ),
+        (
+            format!(r#""supplements":{{"{other}":"#),
+            format!("'s supplements have the key \"{other}\", which isn't the shard's"),
+        ),
+        (
+            r#""supplements":{"nginx":[],"z":"#.to_owned(),
+            "0 entries under \"nginx\"".to_owned(),
+        ),
+    ] {
+        let e = read(&shard_text(&shard, start, &to));
+        assert!(e.contains(&why), "{to}: {e}");
+    }
+    // Present but empty, or not an object, they are refused.
+    let mut none = shard.clone();
+    none.supplements.clear();
+    let text = String::from_utf8(none.to_json()).unwrap();
+    let with = |value: &str| format!("{},\"supplements\":{value}}}", &text[..text.len() - 1]);
+    assert!(
+        read(&with("{}")).ends_with("'s supplements are empty; leave them out"),
+        "{}",
+        read(&with("{}"))
+    );
+    assert!(read(&with("[]")).ends_with("'s supplements aren't an object"));
 }

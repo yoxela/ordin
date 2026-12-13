@@ -5,23 +5,15 @@ use ordin_core::json::{self, Value};
 
 use super::*;
 
-fn keys(expr: &str, wanted: bool) -> Vec<String> {
-    let mut keys = BTreeSet::new();
-    reach(&expr.parse().unwrap(), wanted, &mut keys);
-    keys.into_iter().collect()
-}
-
-#[test]
-fn only_what_may_have_to_be_installed_is_looked_for() {
-    assert_eq!(keys("aa[doc] >= 2", true), ["aa"]);
-    assert_eq!(keys("aa", false), [""; 0]);
-    assert_eq!(keys("aa and (cap:bb or not cc)", true), ["aa", "cap:bb"]);
-    assert_eq!(keys("aa and (cap:bb or not cc)", false), ["cc"]);
-    assert_eq!(keys("not (not aa)", true), ["aa"]);
-    // With bb, aa is needed; without it, nothing is.
-    assert_eq!(keys("aa if bb", true), ["aa"]);
-    // It doesn't hold only with bb and without aa.
-    assert_eq!(keys("aa if bb", false), ["bb"]);
+/// The keys as text: `+` before a key looked up for what provides it,
+/// `~` before one looked up for what supplements it.
+fn shown(keys: BTreeSet<Key>) -> Vec<String> {
+    keys.into_iter()
+        .map(|k| match k {
+            Key::Provides(k) => format!("+{k}"),
+            Key::Supplements(k) => format!("~{k}"),
+        })
+        .collect()
 }
 
 /// An index entry with the fields of a manifest of `name` for `arch` that
@@ -39,21 +31,21 @@ fn entry(name: &str, arch: &str, more: &str) -> Entry {
 }
 
 #[test]
-fn an_entry_offers_what_its_fields_say_but_never_supplements() {
+fn an_entry_offers_what_its_fields_say_and_what_may_supplement_it() {
     // Only an atom a conflict wants installed has to be found: here gg.
-    let more = r#","conflicts":["dd","not gg"],"recommends":["ee"],"requires":["bb"],"requires-at":{"apply":["cc"]},"supplements":["ff"]"#;
+    let more = r#","conflicts":["dd","not gg"],"provides":["cap:hh = 1"],"recommends":["ee"],"requires":["bb"],"requires-at":{"apply":["cc"]},"supplements":["ff"]"#;
     let mut request = Request::new(Arch::X86_64, Vec::new());
     let (offered, keys) = candidate(&entry("aa", "x86_64", more), &request).unwrap();
     assert_eq!(offered.name.as_str(), "aa");
-    assert!(offered.supplements.is_empty());
-    assert_eq!(
-        keys.into_iter().collect::<Vec<_>>(),
-        ["bb", "cc", "ee", "gg"]
-    );
+    assert_eq!(offered.supplements.len(), 1);
+    assert_eq!(shown(keys), ["+bb", "+cc", "+ee", "+gg", "~aa", "~cap:hh"]);
+    // Without soft dependencies, neither what it recommends nor what may
+    // supplement it is sought.
     request.soft = false;
     let (_, keys) = candidate(&entry("aa", "noarch", more), &request).unwrap();
-    assert_eq!(keys.into_iter().collect::<Vec<_>>(), ["bb", "cc", "gg"]);
+    assert_eq!(shown(keys), ["+bb", "+cc", "+gg"]);
     // One for another machine is offered, but what it needs isn't sought.
+    request.soft = true;
     let (offered, keys) = candidate(&entry("aa", "aarch64", more), &request).unwrap();
     assert_eq!(offered.arch, Arch::Aarch64);
     assert!(keys.is_empty());

@@ -29,7 +29,7 @@ mod publish {
     use ordin_core::{Account, Digest, Facet, Mode, json};
     use ordin_manifest::Manifest;
     use ordin_repo::grants::{Grants, Namespace};
-    use ordin_repo::index::{IndexFile, Shard, decompress, shard_of};
+    use ordin_repo::index::{ALWAYS, IndexFile, Shard, decompress, shard_of};
     use ordin_repo::{
         Collected, Created, Depth, Error, GrantKeys, GrantsSet, GrantsTarget, InitKeys, Lifetimes,
         Listed, LocalDir, OnlineKeys, Output, Published, RepoPath, Retention, RoleKey, Swept,
@@ -1273,6 +1273,79 @@ mod publish {
         );
     }
 
+    /// Adds the package `name`, signed by `key`, that supplements
+    /// `supplements` (expressions in JSON, joined by commas).
+    fn supplementer(repo: &Repo, name: &str, supplements: &str, key: &SecretKey) -> PathBuf {
+        let extra = format!(r#""supplements":[{supplements}],"#);
+        let files = vec![file(&format!("/{name}"), name.as_bytes())];
+        repo.add(
+            &format!("{name}.ordin"),
+            &package(name, "1", files, &extra, &[key]),
+        )
+    }
+
+    #[test]
+    fn a_package_supplements_only_what_its_signer_may_publish() {
+        let repo = Repo::new();
+        let acme = SecretKey::generate().unwrap();
+        repo.set(
+            &grants(vec![
+                namespace("all", &["*"], &[repo.signer.public_key()], &[]),
+                namespace("acme", &["acme-*"], &[acme.public_key()], &[]),
+            ]),
+            1,
+        )
+        .unwrap();
+        let before = repo.files();
+        // Not beside what its signer may not publish, nor with nothing
+        // installed.
+        for (name, supplements, key) in [
+            ("acme-agent", r#""openssh-server""#, "openssh-server"),
+            ("acme-always", r#""not acme-x""#, ALWAYS),
+        ] {
+            let file = supplementer(&repo, name, supplements, &acme);
+            assert_eq!(
+                repo.publish(std::slice::from_ref(&file), 2)
+                    .unwrap_err()
+                    .to_string(),
+                format!(
+                    "{}: none of its signers is granted every name it is listed under: key {} isn't granted {key:?}",
+                    file.display(),
+                    acme.public_key()
+                )
+            );
+        }
+        assert_eq!(repo.files(), before);
+        // Beside its own, and anything for a signer granted everything.
+        let own = supplementer(&repo, "acme-lang", r#""acme-agent""#, &acme);
+        let lang = supplementer(
+            &repo,
+            "lang",
+            r#""nginx and cap:locale-fr","not apache""#,
+            &repo.signer,
+        );
+        repo.publish(&[own, lang], 3).unwrap();
+        let listed = |key: &str| -> Vec<String> {
+            let shard = repo.shard(key);
+            let names = |map: &BTreeMap<String, Vec<ordin_repo::index::Entry>>| -> String {
+                map.get(key)
+                    .into_iter()
+                    .flatten()
+                    .map(|e| e.identity().name.clone())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            vec![names(&shard.keys), names(&shard.supplements)]
+        };
+        assert_eq!(listed("acme-lang"), ["acme-lang", ""]);
+        assert_eq!(listed("acme-agent"), ["", "acme-lang"]);
+        assert_eq!(listed("lang"), ["lang", ""]);
+        for key in ["nginx", "cap:locale-fr", ALWAYS] {
+            assert_eq!(listed(key), ["", "lang"], "{key}");
+        }
+        assert_eq!(listed("apache"), ["", ""]);
+    }
+
     #[test]
     fn a_package_already_in_the_snapshot_isnt_checked_again() {
         let repo = Repo::new();
@@ -1963,8 +2036,9 @@ mod publish {
         }
 
         /// Publishes, with the online keys alone, a snapshot whose shards
-        /// list `listing` and whose index file says it holds `packages`:
-        /// what a thief of the online keys could publish.
+        /// list `listing` (`~` before a key for the `supplements` map) and
+        /// whose index file says it holds `packages`: what a thief of the
+        /// online keys could publish.
         fn recraft(repo: &Repo, listing: &[(&str, &IndexEntry)], packages: u64) {
             // Later than each snapshot before, and not in the future: a
             // host refuses a snapshot named later than its clock.
@@ -1978,12 +2052,18 @@ mod publish {
             let mut shards: BTreeMap<u8, Shard> =
                 (0..=u8::MAX).map(|n| (n, Shard::new(n))).collect();
             for (key, entry) in listing {
-                let list = shards
-                    .get_mut(&shard_of(key))
-                    .unwrap()
-                    .keys
-                    .entry((*key).to_owned())
-                    .or_default();
+                // `~` before a key lists the package as supplementing.
+                let (key, supplementing) = match key.strip_prefix('~') {
+                    Some(key) => (key, true),
+                    None => (*key, false),
+                };
+                let shard = shards.get_mut(&shard_of(key)).unwrap();
+                let map = if supplementing {
+                    &mut shard.supplements
+                } else {
+                    &mut shard.keys
+                };
+                let list = map.entry(key.to_owned()).or_default();
                 list.push((*entry).clone());
                 list.sort_by_key(|a| a.manifest);
             }
@@ -2123,6 +2203,34 @@ mod publish {
                     repo.signer.public_key()
                 )
             );
+        }
+
+        #[test]
+        fn a_thief_of_the_online_keys_cant_list_a_package_as_supplementing_elsewhere() {
+            let repo = Repo::new();
+            let lang = supplementer(&repo, "lang", r#""nginx""#, &repo.signer);
+            repo.publish(&[lang], 1).unwrap();
+            let lang = entry(&repo, "lang");
+            check(&repo).unwrap();
+            for (listing, why) in [
+                (
+                    &[("lang", &lang), ("~nginx", &lang), ("~sshd", &lang)][..],
+                    "it is listed as supplementing under {\"nginx\", \"sshd\"}, but its supplements reach {\"nginx\"}",
+                ),
+                (
+                    &[("lang", &lang)],
+                    "it is listed as supplementing under {}, but its supplements reach {\"nginx\"}",
+                ),
+                (
+                    &[("~nginx", &lang)],
+                    "it is listed under {}, but its name and provides are {\"lang\"}",
+                ),
+            ] {
+                recraft(&repo, listing, 1);
+                assert_eq!(refusal(check(&repo).unwrap_err(), &lang), why);
+            }
+            recraft(&repo, &[("lang", &lang), ("~nginx", &lang)], 1);
+            check(&repo).unwrap();
         }
 
         #[test]

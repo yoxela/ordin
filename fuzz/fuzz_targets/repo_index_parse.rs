@@ -6,7 +6,7 @@
 //! file, a shard's JSON (the second byte its number), or a compressed
 //! shard. Bytes either are refused, or are read and write back exactly.
 //! What each entry of a shard says of its package is then read as
-//! resolving reads it (ORD-323).
+//! resolving reads it (ORD-323), from either of its maps (ORD-324).
 
 #![no_main]
 
@@ -19,9 +19,10 @@ use ordin_repo::index::{IndexFile, Shard, ShardRef};
 /// enough to keep each run fast.
 const MAX_SIZE: u64 = 1 << 20;
 
-/// Reads the listing of each of `shard`'s packages.
+/// Reads the listing of each of `shard`'s packages, as providing and as
+/// supplementing.
 fn listings(shard: &Shard) {
-    for entry in shard.keys.values().flatten() {
+    for entry in shard.keys.values().chain(shard.supplements.values()).flatten() {
         if let Ok(listing) = Listing::from_fields(&entry.fields) {
             assert_eq!(listing.name.as_str(), entry.identity().name);
             assert_eq!(listing.version, entry.identity().version);

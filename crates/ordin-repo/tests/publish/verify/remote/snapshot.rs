@@ -4,7 +4,8 @@
 //! Opening a remote repository's snapshot to install from (ORD-323): what
 //! of the index is read, and what is refused.
 
-use ordin_repo::Snapshot;
+use ordin_repo::index::ALWAYS;
+use ordin_repo::{Key, Snapshot};
 use ordin_tree::File;
 
 use super::*;
@@ -26,8 +27,14 @@ fn opened<T>(repo: &Repo, ca: &Ca, server: &Server, run: impl FnOnce(&Snapshot<'
     run(&snapshot)
 }
 
-fn keys(of: &[&str]) -> BTreeSet<String> {
-    of.iter().map(|k| (*k).to_owned()).collect()
+/// The keys `of`: `~` before one looks for what supplements it.
+fn keys(of: &[&str]) -> BTreeSet<Key> {
+    of.iter()
+        .map(|k| match k.strip_prefix('~') {
+            Some(k) => Key::Supplements(k.to_owned()),
+            None => Key::Provides((*k).to_owned()),
+        })
+        .collect()
 }
 
 /// The names of the packages in the closure of `start`, where a package
@@ -35,7 +42,7 @@ fn keys(of: &[&str]) -> BTreeSet<String> {
 fn names(
     snapshot: &Snapshot<'_>,
     start: &[&str],
-    follow: impl Fn(&str) -> BTreeSet<String>,
+    follow: impl Fn(&str) -> BTreeSet<Key>,
 ) -> Result<Vec<String>, Error> {
     let entries = snapshot.closure(keys(start), |e| Ok::<_, Error>(follow(&e.identity().name)))?;
     let mut names: Vec<String> = entries
@@ -117,7 +124,7 @@ fn keys_are_followed_from_shard_to_shard_and_no_further() {
     let index = repo.index();
     let mut shards: Vec<String> = keys(&["aa", "bb", "cap:none"])
         .iter()
-        .map(|k| shard_of(k))
+        .map(|k| shard_of(k.text()))
         .collect::<BTreeSet<u8>>()
         .into_iter()
         .map(|n| RepoPath::object(&index.shards[usize::from(n)].digest).to_string())
@@ -179,6 +186,50 @@ fn an_index_that_contradicts_itself_is_refused() {
         let found = names(snapshot, &["web", "cap:http"], |_| BTreeSet::new());
         assert_eq!(found.unwrap(), ["web"]);
     });
+}
+
+#[test]
+fn what_may_supplement_is_found_beside_what_provides() {
+    let repo = Repo::new();
+    let lang = supplementer(&repo, "lang", r#""nginx and not apache""#, &repo.signer);
+    let lonely = supplementer(&repo, "lonely", r#""not apache""#, &repo.signer);
+    let one = web(&repo, "1.0", 1, &[&repo.signer]);
+    repo.publish(&[lang, lonely, one], 1).unwrap();
+    let ca = Ca::new();
+    let server = Server::directory(&ca, &repo.path);
+    let none = |_: &str| BTreeSet::new();
+    opened(&repo, &ca, &server, |snapshot| {
+        assert_eq!(names(snapshot, &["~nginx"], none).unwrap(), ["lang"]);
+        assert_eq!(
+            names(snapshot, &[&format!("~{ALWAYS}")], none).unwrap(),
+            ["lonely"]
+        );
+        // Under the name, only what provides it; nothing provides nginx.
+        assert_eq!(names(snapshot, &["nginx"], none).unwrap(), [""; 0]);
+        assert_eq!(
+            names(snapshot, &["~web", "~apache"], none).unwrap(),
+            [""; 0]
+        );
+        assert_eq!(
+            names(snapshot, &["web", "~nginx"], none).unwrap(),
+            ["lang", "web"]
+        );
+    });
+    // Listed as supplementing what its supplements don't reach, it could
+    // draw itself in anywhere.
+    let lang = entry(&repo, "lang");
+    recraft(
+        &repo,
+        &[("lang", &lang), ("~nginx", &lang), ("~sshd", &lang)],
+        1,
+    );
+    let e = opened(&repo, &ca, &server, |snapshot| {
+        names(snapshot, &["~sshd"], none).unwrap_err()
+    });
+    assert_eq!(
+        refusal(e, &lang),
+        "it is listed as supplementing under \"sshd\", which its supplements don't reach"
+    );
 }
 
 #[test]

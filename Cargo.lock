@@ -1888,6 +1888,7 @@ dependencies = [
  "jiff",
  "ordin-archive",
  "ordin-core",
+ "ordin-depexpr",
  "ordin-fetch",
  "ordin-manifest",
  "ordin-sign",

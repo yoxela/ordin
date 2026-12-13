@@ -65,27 +65,17 @@ pub struct OfRepository {
     pub passed_over: Vec<PassedOver>,
     /// Each role whose metadata had expired.
     pub stale: Vec<Stale>,
-    /// Whether packages that supplement the installed ones were wanted.
-    /// The index can't be searched for them, so there are none.
-    pub supplements: bool,
 }
 
 impl Origin {
-    /// The warnings to give: each mirror passed over, metadata accepted
-    /// although it had expired, and that supplements weren't looked for.
+    /// The warnings to give: each mirror passed over, and metadata
+    /// accepted although it had expired.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
-        let Self::Repository(r) = self else {
-            return Vec::new();
-        };
-        let mut warnings = repo::warnings(&r.passed_over, &r.stale);
-        if r.supplements {
-            warnings.push(
-                "packages that supplement the installed ones weren't looked for, as a repository's index doesn't list them yet; --no-recommends doesn't want them"
-                    .to_owned(),
-            );
+        match self {
+            Self::Repository(r) => repo::warnings(&r.passed_over, &r.stale),
+            Self::Dir { .. } => Vec::new(),
         }
-        warnings
     }
 }
 
@@ -229,7 +219,6 @@ pub fn with_source<T>(
                 packages: snapshot.package_count(),
                 passed_over: snapshot.passed_over().to_vec(),
                 stale: snapshot.stale().to_vec(),
-                supplements: request.soft,
             });
             Ok((origin, done))
         }
@@ -285,7 +274,7 @@ mod tests {
 
     /// A repository read through a mirror that failed, with metadata that
     /// had expired.
-    fn repository(supplements: bool) -> OfRepository {
+    fn repository() -> OfRepository {
         OfRepository {
             url: "https://a.example/".parse().unwrap(),
             snapshot: "20261212T120000Z".to_owned(),
@@ -299,7 +288,6 @@ mod tests {
                 role: "timestamp".to_owned(),
                 expired: "2026-12-01T00:00:00Z".parse().unwrap(),
             }],
-            supplements,
         }
     }
 
@@ -307,14 +295,7 @@ mod tests {
     fn a_repository_is_warned_about_and_a_directory_is_not() {
         let mirror = "the mirror https://b.example/ was passed over: it is down";
         let stale = "the timestamp metadata expired at 2026-12-01T00:00:00Z; it was accepted only because --allow-stale was given";
-        assert_eq!(
-            Origin::Repository(repository(false)).warnings(),
-            [mirror, stale]
-        );
-        let warnings = Origin::Repository(repository(true)).warnings();
-        assert_eq!(warnings.len(), 3);
-        assert_eq!(warnings[..2], [mirror, stale]);
-        assert!(warnings[2].starts_with("packages that supplement"));
+        assert_eq!(Origin::Repository(repository()).warnings(), [mirror, stale]);
         let dir = Origin::Dir {
             from: PathBuf::from("pkgs"),
             offered: 1,
@@ -326,7 +307,7 @@ mod tests {
     #[test]
     fn a_repository_is_shown_with_its_mirrors_and_what_had_expired() {
         let resolution = Resolution {
-            origin: Origin::Repository(repository(false)),
+            origin: Origin::Repository(repository()),
             outcome: Outcome::Unsolvable("no".to_owned()),
         };
         let index = "07".repeat(32);

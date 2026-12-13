@@ -310,3 +310,22 @@ fn requirements_match_atoms_versions_and_facets() {
     );
     assert!(satisfied("not nginx", &[]).unwrap());
 }
+
+#[test]
+fn reach_is_what_can_make_an_expression_hold_or_fail() -> R<()> {
+    let reach = |text: &str, holds: bool| -> R<Vec<String>> {
+        let e: Expr = text.parse()?;
+        Ok(e.reach(holds).iter().map(ToString::to_string).collect())
+    };
+    assert_eq!(reach("aa[doc] >= 2", true)?, ["aa"]);
+    assert!(reach("aa", false)?.is_empty());
+    assert_eq!(reach("aa and (cap:bb or not cc)", true)?, ["aa", "cap:bb"]);
+    assert_eq!(reach("aa and (cap:bb or not cc)", false)?, ["cc"]);
+    assert_eq!(reach("not (not aa)", true)?, ["aa"]);
+    // With bb, aa is needed; without it, nothing is.
+    assert_eq!(reach("aa if bb", true)?, ["aa"]);
+    // It fails only with bb and without aa.
+    assert_eq!(reach("aa if bb", false)?, ["bb"]);
+    assert_eq!(reach("aa or aa", true)?, ["aa"]);
+    Ok(())
+}

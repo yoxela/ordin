@@ -7,9 +7,6 @@
 
 use super::*;
 
-/// The warning that supplements weren't looked for.
-const SUPPLEMENTS: &str = "ordin: warning: packages that supplement the installed ones weren't looked for, as a repository's index doesn't list them yet; --no-recommends doesn't want them\n";
-
 /// [`fixture`] with `repo` made, and `app` and `other` published to it.
 fn published() -> tempfile::TempDir {
     let dir = fixture();
@@ -41,7 +38,7 @@ fn a_package_is_resolved_and_installed_over_https() {
 
     let out = from_repo(d, &ca, &["resolve"], &url, &[]);
     ok(&out);
-    assert_eq!(stderr(&out), SUPPLEMENTS);
+    assert_eq!(stderr(&out), "");
     let text = stdout(&out);
     let from = format!("from {url}: snapshot ");
     assert!(text.starts_with(&from), "{text}");
@@ -51,7 +48,7 @@ fn a_package_is_resolved_and_installed_over_https() {
     );
     assert!(text.contains("app 1.0"), "{text}");
 
-    let out = from_repo(d, &ca, &["resolve"], &url, &["--json", "--no-recommends"]);
+    let out = from_repo(d, &ca, &["resolve"], &url, &["--json"]);
     ok(&out);
     assert_eq!(stderr(&out), "");
     let resolved = json(&out);
@@ -77,7 +74,7 @@ fn a_package_is_resolved_and_installed_over_https() {
     assert!(d.join(&file).is_file(), "{file}");
 
     fs::create_dir(d.join("host")).unwrap();
-    let out = from_repo(d, &ca, &INSTALL, &url, &["--json", "--no-recommends"]);
+    let out = from_repo(d, &ca, &INSTALL, &url, &["--json"]);
     ok(&out);
     assert_eq!(stderr(&out), "");
     let installed = json(&out);
@@ -94,7 +91,7 @@ fn a_package_is_resolved_and_installed_over_https() {
     fs::create_dir(d.join("host")).unwrap();
     let out = from_repo(d, &ca, &INSTALL, &url, &[]);
     ok(&out);
-    assert_eq!(stderr(&out), SUPPLEMENTS);
+    assert_eq!(stderr(&out), "");
     assert!(stdout(&out).starts_with(&from), "{}", stdout(&out));
 }
 
