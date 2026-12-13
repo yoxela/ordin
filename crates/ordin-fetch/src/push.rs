@@ -246,6 +246,7 @@ impl Inner {
     fn failed(&self, what: &str, failure: Failure) -> Error {
         Error::Failed {
             path: what.to_owned(),
+            missing: matches!(failure, Failure::Missing(_) | Failure::Forbidden(_)),
             tried: vec![(self.url.to_string(), failure.why())],
         }
     }

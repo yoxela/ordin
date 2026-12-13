@@ -1,0 +1,40 @@
+[package]
+name = "ordin-cache"
+description = "The site cache: serves repositories' files to many hosts from one copy, trusting nothing"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.ordin]
+layer = 2
+
+[dependencies]
+bytes.workspace = true
+http-body.workspace = true
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
+ordin-core = { path = "../ordin-core" }
+ordin-fetch = { path = "../ordin-fetch" }
+ordin-repo = { path = "../ordin-repo" }
+ordin-sign = { path = "../ordin-sign" }
+ordin-tuf = { path = "../ordin-tuf" }
+rustix = { workspace = true, features = ["fs", "process"] }
+rustls.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync"] }
+tokio-rustls.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rcgen.workspace = true
+reqwest = { workspace = true, features = ["http2", "rustls"] }
+zstd.workspace = true
+
+[lints]
+workspace = true

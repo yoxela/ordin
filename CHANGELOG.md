@@ -13,6 +13,19 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-330: the site cache, `ordin-repo cache serve`: one host fetches a repository's files once and serves them to many. The rules are in `ordin-repo`'s `FORMAT.md`, under Caches.
+  - `ordin-repo cache serve --dir DIR --listen ADDRESS:PORT --tls-cert FILE --tls-key FILE --upstream NAME=URL [--max-size SIZE] [--json]` serves 1 to 64 public `https://` repositories, each at `https://HOST:PORT/NAME/`. It runs until `SIGTERM` or `SIGINT`. With `--json` it prints the address it serves on as JSON.
+  - **Hosts list it as a mirror**, `--mirror https://HOST:PORT/NAME/`, with no change to them: they check what it gives as they check any mirror, and never send it credentials.
+  - **It checks what it can:** a file named by a digest (an object, a chunk, an index file, a grants file) is checked against its name before it is given or kept. TUF metadata is kept as fetched, and the timestamp in memory for 60 seconds. A file the repository lacks isn't remembered.
+  - **It asks once:** many requests for a file it lacks wait for one fetch, anonymous, from the repository; a download that stops goes on with a range request. With `--max-size`, the files used longest ago go first.
+  - **Refused:** running as root; a key file others can read, except root's readable by its group (0640); a directory, or one above it, that others could write to or that belongs to another user; any path a repository doesn't hold, a query, a body, and methods other than GET and HEAD.
+  - **Served** over TLS 1.3 only, with HTTP/2 or HTTP/1.1, single byte ranges, and limits on connections, on slow clients and on a request's head.
+  - **Logs** each fetch from a repository, each file missing there or failing, and each file it couldn't keep, on standard error.
+  - New crate `ordin-cache` (layer 2, GPL-3.0-or-later), on `hyper` 1.13, `hyper-util` 0.1.21 and `tokio-rustls` 0.26.6, already in the tree through `reqwest`. `ordind` may not link it. `tracing` 0.1.44 and `tracing-subscriber` 0.3.23 (its `fmt` formatter only) are new direct dependencies.
+  - `ordin-repo`: `Served`, the paths a repository holds and how each is checked, with `MAX_SERVED_PATH` and `MAX_OBJECT`. `ordin-fetch`: `Error::Failed` says whether every mirror said it lacks the file (`missing`).
+  - Fuzz target `cache_request_parse`.
+  - The spec's `ordin cache serve` is `ordin-repo cache serve`, listed as a mirror, not a `proxy:` setting.
+
 - ORD-313: a repository's offline keys can be held in a hardware token or HSM, through PKCS#11, and are never exported. The rules are in `ordin-repo`'s `FORMAT.md`, under TUF metadata and Offline changes, and P-256 keys' text and file forms in `ordin-sign`'s.
   - `ordin repo init`, `ordin repo grants` and `ordin repo sign` take a `pkcs11:` URI wherever they take a `root` or `targets` key, with `--pkcs11-module PATH` and, optionally, `--pin-file FILE`. Online keys stay files.
   - **ECDSA P-256** as well as Ed25519, for `root` and `targets` keys in a token only. TUF records one as keytype `ecdsa`, scheme `ecdsa-sha2-nistp256`, with its public key as PEM; any other form of an ECDSA key is refused. Its text form is `ecdsa-p256:` and 66 hex digits, and its public key file line starts `ordin-ecdsa-p256`.

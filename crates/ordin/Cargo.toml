@@ -44,12 +44,14 @@ zeroize.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+ordin-cache = { path = "../ordin-cache" }
 ordin-plan = { path = "../ordin-plan" }
 rcgen.workspace = true
 rustix = { workspace = true, features = ["process", "pty", "thread"] }
 rustls.workspace = true
 serde_json.workspace = true
 sigstore-verify.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync"] }
 
 [lints]
 workspace = true

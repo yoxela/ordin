@@ -392,6 +392,38 @@ Credentials for the other kind of server are refused before anything is sent.
 
 **Conformance.** `ordin-tuf-conformance` is the client CI runs the TUF conformance suite against. Its known deviations, each `tough`'s and each failing closed, are listed with their reasons in that crate's `expected-failures`.
 
+## Caches
+
+A site cache, `ordin-repo cache serve` (ORD-330), serves repositories it fetches from, and hosts list it as a mirror (see Mirrors, under Clients). It holds no key, and no host trusts it: what it gives is checked as anything from a mirror is.
+
+**Where a file is.** A cache serves 1 to 64 repositories, each at a public `https://` URL, which it reads anonymously as a host reads a mirror. Each is served under a name of 1 to 64 lowercase letters, digits and `-`, not starting with `-`: the file at `PATH` in the repository served as `NAME` is at `https://HOST:PORT/NAME/PATH`, so a host lists `https://HOST:PORT/NAME/` as a mirror.
+
+**What it serves.** Only `GET` and `HEAD` of the paths a repository holds, spelled exactly as a publisher writes them:
+- `metadata/timestamp.json`, and `metadata/N.ROLE.json` for `root`, `targets`, `index` and `snapshot`, with `N` from 1 and no leading zero
+- `snapshots/<sha256>.<snapshot>.index.json` and `snapshots/<sha256>.grants.json`, with a snapshot name as Snapshots says
+- `objects/blake3/ab/<digest>` and `chunks/blake3/ab/cd/<digest>`, in lowercase hex
+
+Any other path, or one with a query, is 404; a request with a body is 400, and any other method 405.
+
+**What it checks and keeps.**
+- **A file named by a digest** is checked before it is given or kept: an index file or a grants file against its SHA-256 digest, at most 1 MiB; an object against its BLAKE3 digest, at most 64 MiB; a chunk must be one zstd frame that records its size, at most a chunk's, and decompress to the chunk its name says.
+- **Metadata** other than the timestamp is kept as fetched, at most 64 MiB: only keys can check it, and a host does. A version of a role, once published, never changes.
+- **`timestamp.json`** is kept in memory only, for 60 seconds (at most 300), so a new snapshot reaches the hosts within that.
+- **A file the repository doesn't have** (403, 404 or 410) is a 404, and isn't remembered: it is asked for again next time. A repository that fails otherwise gives a 502, and what the cache keeps is still served.
+- **Many requests** for a file it lacks wait for one fetch, which finishes even if they go away. A download of an object or a chunk that stops is continued with a range request.
+- **With `--max-size`** (at least 64 MiB, the largest file), the files used longest ago are removed when it is over.
+
+**Its directory.** It, and every directory above it, must belong to root or to the cache's user, and be closed to others' writing; the cache makes its own directories with mode 0700. A file named by a digest is kept once for every repository, in `shared/` at its path above. Metadata is kept for each repository, in `repos/<key>/`, where the key is the first 16 bytes of the SHA-256 digest of the repository's URL, in hex. Each file is written in `.tmp/`, synced, and renamed into place; `.tmp/` is emptied when the cache starts. What it finds there when it starts it serves again, the files changed last counted as used last.
+
+**What it answers.** `Content-Type: application/octet-stream` and `Accept-Ranges: bytes`, with `Cache-Control: public, max-age=31536000, immutable` for every file but the timestamp, which gets `no-store`. One range of bytes is honoured, with a 206, or a 416 for bytes the file doesn't have. Several ranges, another unit, or a range with `If-Range` get the whole file.
+
+**Who may ask.** Anyone who can reach it: it gives only what the repositories give anyone.
+- TLS 1.3 only, with HTTP/2 or HTTP/1.1.
+- At most 1,024 connections at once (others wait to be accepted), 10 seconds for the TLS handshake and for a request's head, a head of at most 16 KiB, 32 requests at once on an HTTP/2 connection, and an hour for a connection.
+- It never runs as root. Its certificate's key file must be its user's and readable by nobody else (mode 0600), or root's and readable by root's group at most (mode 0640).
+
+**What it logs.** A line on standard error for each file fetched from a repository, missing there or failing, and for one it couldn't keep; none for a file served.
+
 ## Limits
 
 | Limit | Value |
@@ -412,6 +444,10 @@ Credentials for the other kind of server are refused before anything is sent.
 | A metadata file, an index file or a grants file fetched from a mirror | 64 MiB |
 | A registry's host and repository name together, with the `/` | 255 characters |
 | An image manifest in a registry | 4 MiB |
+| Repositories a cache serves | 1 to 64 |
+| A repository's name at a cache | 1 to 64 characters |
+| How long a cache keeps the timestamp | 300 seconds |
+| A request's head, at a cache | 16 KiB |
 | A pack table in a registry | 96,731,186 bytes |
 
 A reader refuses anything over a limit before reading on.
