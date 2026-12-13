@@ -18,6 +18,7 @@ ordin-archive = { path = "../ordin-archive" }
 ordin-core = { path = "../ordin-core" }
 ordin-tuf = { path = "../ordin-tuf" }
 reqwest = { workspace = true, features = ["http2", "rustls"] }
+rustix = { workspace = true, features = ["process"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }

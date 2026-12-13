@@ -1748,6 +1748,7 @@ dependencies = [
  "ordin-tuf",
  "rcgen",
  "reqwest",
+ "rustix",
  "rustls",
  "serde_json",
  "tempfile",

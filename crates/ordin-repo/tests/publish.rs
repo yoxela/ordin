@@ -3003,7 +3003,7 @@ mod publish {
         mod remote {
             use super::*;
             use crate::server::{Ca, Reply, Request, Server};
-            use ordin_fetch::{Options, Remote};
+            use ordin_fetch::{Login, Options, Remote, Token};
             use ordin_repo::PassedOver;
             use std::os::unix::fs::PermissionsExt;
             use std::time::Duration;
@@ -3098,6 +3098,69 @@ mod publish {
                     .collect();
                 paths.sort_unstable();
                 paths
+            }
+
+            /// ORD-322: the repository's own server gives everything to
+            /// whoever has the token, and a public mirror only what
+            /// resolving needs.
+            #[test]
+            fn a_repository_can_be_public_in_part() {
+                let repo = two_packages();
+                let ca = Ca::new();
+                let own = mirror(&ca, &repo.path, true, |r| {
+                    let known = r.authorization.as_deref() == Some("Bearer a-token");
+                    (!known).then(|| Reply::status(403))
+                });
+                let public = mirror(&ca, &repo.path, false, |r| {
+                    r.path.starts_with("chunks/").then(|| Reply::status(403))
+                });
+                let urls = [&own, &public].map(|s| s.url().parse().unwrap());
+                let options = Options {
+                    pause: Duration::from_millis(1),
+                    roots: Some(vec![ca.der()]),
+                    ..Options::default()
+                };
+                let login = |token: &str| {
+                    let path = tempfile::NamedTempFile::new().unwrap();
+                    fs::write(&path, token).unwrap();
+                    Login::Web {
+                        token: Some(Token::read(&fs::File::open(&path).unwrap()).unwrap()),
+                        certificate: None,
+                    }
+                };
+                let mut host = Host::new(&repo);
+                host.depth = Depth::Contents;
+                let entitled = |token| Remote::entitled(&urls, login(token), options.clone());
+                let checked = host.check_to(&entitled("a-token").unwrap(), None).unwrap();
+                assert_eq!(checked.packages, 2);
+                assert_eq!(checked.passed_over, []);
+                // The public one is the faster, and is asked first.
+                assert!(!paths(&public, "objects/").is_empty());
+                assert!(!paths(&own, "chunks/").is_empty());
+                assert!(paths(&own, "objects/").is_empty());
+                for r in public.requests() {
+                    assert_eq!((r.authorization, r.certificate), (None, false));
+                }
+
+                // With a token it doesn't know, the chunks stay out of reach,
+                let why = host.check_to(&entitled("another").unwrap(), None);
+                let why = why.unwrap_err().to_string();
+                assert!(
+                    why.contains("refuses the credentials it was given"),
+                    "{why}"
+                );
+                // and alone it says that, not that its root is another.
+                let alone = Remote::entitled(&urls[..1], login("another"), options.clone());
+                let why = Host::new(&repo).check_to(&alone.unwrap(), None);
+                let why = why.unwrap_err().to_string();
+                assert!(
+                    why.contains("refuses the credentials it was given"),
+                    "{why}"
+                );
+                let alone = Remote::new(&urls[..1], options).unwrap();
+                let why = Host::new(&repo).check_to(&alone, None);
+                let why = why.unwrap_err().to_string();
+                assert!(why.contains("or wants credentials"), "{why}");
             }
 
             /// Two packages with a license text that share a file, so also

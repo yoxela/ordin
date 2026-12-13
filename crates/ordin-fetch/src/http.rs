@@ -5,12 +5,14 @@
 //! comes back is taken.
 
 use std::error::Error as _;
+use std::fmt;
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, RANGE};
 use reqwest::{Client, ClientBuilder, Response, StatusCode};
 use url::Url;
 
+use crate::login::{ClientCertificate, Token};
 use crate::range::ContentRange;
 use crate::{Error, Options};
 
@@ -29,6 +31,9 @@ pub(crate) struct Part {
 pub(crate) enum Failure {
     /// The server says it doesn't have the file.
     Missing(String),
+    /// The server won't give the file, which may mean that it doesn't have
+    /// it: an object store that hides its listing doesn't say.
+    Forbidden(String),
     /// What the server answers is no use, and asking again won't help.
     Refused(String),
     /// The answer stopped, or never came. What arrived of it is kept.
@@ -38,7 +43,9 @@ pub(crate) enum Failure {
 impl Failure {
     pub(crate) fn why(self) -> String {
         match self {
-            Self::Missing(why) | Self::Refused(why) | Self::Broken(why) => why,
+            Self::Missing(why) | Self::Forbidden(why) | Self::Refused(why) | Self::Broken(why) => {
+                why
+            }
         }
     }
 }
@@ -55,6 +62,72 @@ pub(crate) fn client(options: &Options) -> Result<Client, Error> {
 /// take: it is while it is sent something.
 pub(crate) fn sender(options: &Options) -> Result<Client, Error> {
     build(builder(options)?)
+}
+
+/// Who asks a web server, and the client that asks.
+pub(crate) struct Asker {
+    pub(crate) client: Client,
+    token: Option<Token>,
+    /// Whether the server is told who asks.
+    known: bool,
+}
+
+impl fmt::Debug for Asker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Asker")
+            .field("known", &self.known)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Asker {
+    /// Nobody in particular, asking with `client`.
+    pub(crate) fn anyone(client: Client) -> Self {
+        Self {
+            client,
+            token: None,
+            known: false,
+        }
+    }
+
+    /// The holder of `token` and `certificate`. A certificate belongs to
+    /// the connection, so this asks with a client of its own, and no
+    /// other server is ever shown it.
+    pub(crate) fn holder(
+        token: Option<Token>,
+        certificate: Option<ClientCertificate>,
+        options: &Options,
+    ) -> Result<Self, Error> {
+        let known = token.is_some() || certificate.is_some();
+        let client = match certificate {
+            None => client(options)?,
+            Some(ClientCertificate(identity)) => builder(options)?
+                .read_timeout(options.stall)
+                .identity(identity)
+                .build()
+                // A key that is another certificate's is found here.
+                .map_err(|e| {
+                    Error::Client(format!(
+                        "the client certificate and its key can't be used together: {}",
+                        reason(&e)
+                    ))
+                })?,
+        };
+        Ok(Self {
+            client,
+            token,
+            known,
+        })
+    }
+
+    /// What a server that won't answer wants.
+    fn unwelcome(&self) -> &'static str {
+        if self.known {
+            "refuses the credentials it was given"
+        } else {
+            "wants credentials"
+        }
+    }
 }
 
 fn build(builder: ClientBuilder) -> Result<Client, Error> {
@@ -119,34 +192,44 @@ pub(crate) fn may_pass(status: StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
 }
 
-/// Fetches the file at `url` into `part`, asking only for what `part`
-/// doesn't hold yet, and no more than `max` bytes in all, within `time`.
-/// `part` then holds the whole file as this server ended it, which the
-/// caller must check.
+/// Fetches the file at `url` as `who` into `part`, asking only for what
+/// `part` doesn't hold yet, and no more than `max` bytes in all, within
+/// `time`. `part` then holds the whole file as this server ended it, which
+/// the caller must check.
 pub(crate) async fn transfer(
-    client: &Client,
+    who: &Asker,
     url: &Url,
     part: &mut Part,
     max: u64,
     time: Duration,
 ) -> Result<(), Failure> {
-    let mut request = client
+    let mut request = who
+        .client
         .get(url.clone())
         .header(ACCEPT_ENCODING, "identity")
         .timeout(time);
     if let Some(range) = range(part, None) {
         request = request.header(RANGE, range);
     }
+    if let Some(token) = &who.token {
+        request = request.bearer_auth(token.as_str());
+    }
     let response = request
         .send()
         .await
         .map_err(|e| Failure::Broken(reason(&e)))?;
     match response.status() {
-        // An object store that hides its listing answers 403 for a file
-        // it doesn't have.
-        status @ (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::GONE) => {
+        status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => {
             Err(Failure::Missing(format!("HTTP {status}")))
         }
+        status @ StatusCode::FORBIDDEN => Err(Failure::Forbidden(format!(
+            "HTTP {status}: the server doesn't have it, or {}",
+            who.unwelcome()
+        ))),
+        status @ StatusCode::UNAUTHORIZED => Err(Failure::Refused(format!(
+            "HTTP {status}: the server {}",
+            who.unwelcome()
+        ))),
         status if status.is_redirection() => Err(Failure::Refused(format!(
             "HTTP {status}: redirects aren't followed"
         ))),

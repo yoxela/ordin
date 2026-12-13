@@ -13,12 +13,22 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-322: repositories that aren't public. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients, Credentials.
+  - `ordin repo verify` takes credentials for the repository's own URL:
+    - `--token-file FILE`, a bearer token for a web server
+    - `--client-cert FILE --client-key FILE`, a client certificate for a web server, alone or with a token
+    - `--registry-user NAME --registry-password-file FILE`, for a registry, as `ordin repo push` takes
+  - **Mirrors** are never told any of them, and are always read anonymously. Credentials for the other kind of server, or for a directory, are refused before anything is sent.
+  - **Files with a secret** must belong to root or to the user who runs the command, with no access for anyone else. This also applies to `--registry-password-file` of `ordin repo push` and `publish`, which looked only at the permissions before. Encrypted private keys are refused.
+  - A server that answers 401 or 403 is said to want credentials, or to refuse the ones it was given. Before, a 403 for a repository's first root was reported as a pin that matches no root.
+  - `ordin-fetch`: `Remote::entitled`, `Login`, `Token`, `ClientCertificate`, `ClientKey`, `LoginError`, `MAX_SECRET` and `Credentials::read`, which take files that are already open, as `ordind` will hand them over.
+  - CI's `registry` job also reads the repository back with a password.
 - ORD-321: repositories in OCI registries. A registry holds a copy of a repository's directory, which stays the master. The layout and rules are in `ordin-repo`'s `FORMAT.md`, under OCI registries.
   - `ordin repo push DIR oci://HOST/NAME [--registry-user NAME --registry-password-file FILE] [--json]` makes a registry a copy of a repository as it is now, after `init`, `publish`, `grants` or `apply`. It sends only what the registry lacks and moves `timestamp.json` last, so an interrupted push changes nothing for clients, and running it again finishes it.
   - `ordin repo publish --oci URL`, with the same credentials, pushes after it publishes. It checks the registry first, so one that can't be written to for what it holds leaves the repository as it was. `--json` adds `pushed`, which is null without `--oci`.
   - A push is refused if the registry holds another repository, a newer copy of this one, or another file under a name that never changes.
   - `ordin repo verify` takes an `oci://HOST/NAME` URL, also for `--mirror`, beside `https://` ones. Chunks are fetched by range from the packages' chunk packs. Nothing a registry serves is trusted: every file passes the same checks as from a directory.
-  - **Credentials** are read from a file only its owner may read, are sent only to the registry and the token service it names, over HTTPS, and are in no output. A token is sent only to the registry, never to where it redirects. Registries are read anonymously; credentials for hosts come with ORD-322.
+  - **Credentials** are read from a file only its owner may read, are sent only to the registry and the token service it names, over HTTPS, and are in no output. A token is sent only to the registry, never to where it redirects. Reading with credentials is ORD-322.
   - **Redirects** are followed only for blobs read from a registry: at most 3, and only to `https://` URLs.
   - Nothing is removed from a registry.
   - `ordin-archive`: `Image`, `BlobHasher`, `PackTable::of_frames`. `ordin-fetch`: `Target`, `Content`, `Credentials`, `Place`, `Item`, and `Want`'s new `place`. `ordin-repo`: `push`, `check_target`, `Pushed`, `package_tag`.

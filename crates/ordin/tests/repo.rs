@@ -3,10 +3,14 @@
 
 //! `ordin repo init` and `ordin repo publish` (ORD-300), `ordin repo
 //! grants` (ORD-301), `ordin repo gc` (ORD-302) and `ordin repo verify`
-//! (ORD-310, and over HTTPS ORD-320), and `ordin repo push` (ORD-321),
+//! (ORD-310, over HTTPS ORD-320, and with credentials ORD-322), and `ordin
+//! repo push` (ORD-321),
 //! with keys from `ordin key generate` and packages from `ordin pack` and
 //! `ordin sign`.
 
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/client/mod.rs"]
+mod client;
 #[cfg(test)]
 #[path = "../../ordin-fetch/tests/fake/mod.rs"]
 mod fake;
@@ -22,6 +26,7 @@ mod repo {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
+    use crate::client::{certificate, pem};
     use crate::fake::Fake;
     use crate::server::{Ca, Reply, Server};
     use serde_json::Value;
@@ -877,33 +882,10 @@ mod repo {
         );
     }
 
-    /// `ca`'s certificate as PEM, which is how the system keeps them.
-    fn pem(ca: &Ca) -> String {
-        const DIGITS: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut text = String::new();
-        for (n, three) in ca.der().chunks(3).enumerate() {
-            if n % 16 == 0 {
-                text.push('\n');
-            }
-            let bits = (0..3).fold(0, |bits, i| {
-                bits << 8 | u32::from(three.get(i).copied().unwrap_or(0))
-            });
-            for i in 0..4 {
-                text.push(if i <= three.len() {
-                    char::from(DIGITS[(bits >> (18 - 6 * i) & 63) as usize])
-                } else {
-                    '='
-                });
-            }
-        }
-        format!("-----BEGIN CERTIFICATE-----{text}\n-----END CERTIFICATE-----\n")
-    }
-
     /// Runs `ordin repo` with `args` on a system that trusts `ca`, with a
     /// proxy in its environment that isn't there.
     fn trusting(d: &Path, ca: &Ca, args: &[&str]) -> Output {
-        fs::write(d.join("ca.pem"), pem(ca)).unwrap();
+        fs::write(d.join("ca.pem"), pem("CERTIFICATE", &ca.der())).unwrap();
         Command::new(env!("CARGO_BIN_EXE_ordin"))
             .current_dir(d)
             .env("SSL_CERT_FILE", d.join("ca.pem"))
@@ -1129,7 +1111,17 @@ mod repo {
         );
         assert_eq!(lines.len(), 9, "{text}");
 
-        // A host reads it from there.
+        // A host reads it from there, with the password (ORD-322).
+        let out = verify_at(d, &ca, &[&[&url, "--deep"][..], &SOMEONE].concat());
+        ok(&out);
+        assert_eq!(stderr(&out), "");
+        let out = verify_at(d, &ca, &[&url]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).contains("the registry wants credentials"),
+            "{}",
+            stderr(&out)
+        );
         fake.store.lock().unwrap().authorization = None;
         let out = verify_at(d, &ca, &[&url, "--deep", "--json"]);
         ok(&out);
@@ -1142,6 +1134,160 @@ mod repo {
         let out = self::publish(d, &[], &["--json"]);
         ok(&out);
         assert_eq!(json(&out)["pushed"], Value::Null);
+    }
+
+    /// Writes `bytes` as the file `name`, which only its owner may read.
+    fn secret(d: &Path, name: &str, bytes: &str) {
+        fs::write(d.join(name), bytes).unwrap();
+        fs::set_permissions(d.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn verify_tells_the_repositorys_own_server_who_asks() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        let ca = Ca::new();
+        let repo = d.join("repo");
+        // It wants a token, a certificate, or both, as its path says.
+        let server = Server::start(&ca, move |r| {
+            let (wants, path) = r.path.split_once('/').unwrap();
+            let token = r.authorization.as_deref() == Some("Bearer secret-token");
+            let known = match wants {
+                "token" => token && !r.certificate,
+                "certificate" => r.certificate && r.authorization.is_none(),
+                _ => token && r.certificate,
+            };
+            if !known {
+                return Reply::status(401);
+            }
+            match fs::read(repo.join(path)) {
+                Ok(bytes) => Reply::file(&bytes, r),
+                Err(_) => Reply::status(404),
+            }
+        });
+        let mirror = Server::directory(&ca, d.join("repo"));
+        let mirror_url = mirror.url();
+        secret(d, "token", "secret-token\n");
+        let (certificate, key) = certificate(&ca);
+        fs::write(d.join("client.pem"), &certificate).unwrap();
+        secret(d, "client.key", &key);
+        let token = ["--token-file", "token"];
+        let certificate = ["--client-cert", "client.pem", "--client-key", "client.key"];
+        let both = [&token[..], &certificate].concat();
+        for (wants, flags) in [
+            ("token", &token[..]),
+            ("certificate", &certificate),
+            ("both", &both),
+        ] {
+            let url = format!("{}{wants}/", server.url());
+            let out = verify_at(d, &ca, &[&[&url, "--json"][..], flags].concat());
+            ok(&out);
+            assert_eq!(json(&out)["repository"], url);
+            let all = [&[&url, "--mirror", &mirror_url][..], flags].concat();
+            ok(&verify_at(d, &ca, &all));
+        }
+        assert!(mirror.requests().len() >= 3);
+        for r in mirror.requests() {
+            assert_eq!((r.authorization, r.certificate), (None, false));
+        }
+        // What it doesn't know it refuses, and the error shows no token.
+        secret(d, "token", "wrong-secret");
+        let url = format!("{}token/", server.url());
+        for (flags, why) in [
+            (&token[..], "refuses the credentials it was given"),
+            (&[], "wants credentials"),
+        ] {
+            let out = verify_at(d, &ca, &[&[url.as_str()][..], flags].concat());
+            assert_eq!(out.status.code(), Some(1));
+            assert!(stderr(&out).contains(why), "{}", stderr(&out));
+            assert!(!stderr(&out).contains("wrong-secret"), "{}", stderr(&out));
+        }
+    }
+
+    #[test]
+    fn credentials_that_cant_be_used_are_refused_before_anything_is_asked() {
+        let dir = fixture();
+        let d = dir.path();
+        ok(&init(d, &[]));
+        let ca = Ca::new();
+        let server = Server::directory(&ca, d.join("repo"));
+        let url = server.url();
+        let (certificate, key) = certificate(&ca);
+        for (name, text) in [
+            ("token", "a-token"),
+            ("spaced", "wrong secret"),
+            ("password", "secret"),
+            ("client.pem", &certificate),
+            ("client.key", &key),
+            ("other.key", &crate::client::certificate(&ca).1),
+        ] {
+            secret(d, name, text);
+        }
+        fs::write(d.join("open"), "wrong-secret").unwrap();
+        fs::set_permissions(d.join("open"), fs::Permissions::from_mode(0o640)).unwrap();
+        let web =
+            "--token-file, --client-cert and --client-key are for a web server, at an https:// URL";
+        let registry =
+            "--registry-user and --registry-password-file are for a registry, at an oci:// URL";
+        let nowhere = "repo: is a directory's path; credentials are for a repository at a URL";
+        let token = ["--token-file", "token"];
+        let client = ["--client-cert", "client.pem", "--client-key", "client.key"];
+        for (at, flags, why) in [
+            ("oci://localhost/acme/repo", &token[..], web),
+            ("oci://localhost/acme/repo", &client, web),
+            (&url, &SOMEONE, registry),
+            ("repo", &token, nowhere),
+            ("repo", &client, nowhere),
+            ("repo", &SOMEONE, nowhere),
+            (
+                &url,
+                &["--token-file", "open"],
+                "open: a token file must be readable by its owner only, not mode 0640; run chmod 600 open",
+            ),
+            (
+                &url,
+                &["--token-file", "spaced"],
+                "spaced: a token is one line of ASCII characters without spaces, and not empty",
+            ),
+            (
+                &url,
+                &["--token-file", "repo"],
+                "repo: a token file must be a regular file",
+            ),
+            (
+                &url,
+                &["--client-cert", "client.key", "--client-key", "client.key"],
+                "client.key: doesn't hold a certificate in PEM",
+            ),
+            (
+                &url,
+                &["--client-cert", "client.pem", "--client-key", "client.pem"],
+                "client.pem: doesn't hold one private key in PEM",
+            ),
+        ] {
+            let out = verify_at(d, &ca, &[&[at][..], flags].concat());
+            assert_eq!(out.status.code(), Some(1), "{flags:?}");
+            assert_eq!(stderr(&out), format!("ordin: error: {why}\n"), "{flags:?}");
+        }
+        let other = ["--client-cert", "client.pem", "--client-key", "other.key"];
+        let out = verify_at(d, &ca, &[&[url.as_str()][..], &other].concat());
+        assert_eq!(out.status.code(), Some(1));
+        let why = stderr(&out);
+        assert!(
+            why.contains("the client certificate and its key can't be used together: "),
+            "{why}"
+        );
+        // One flag needs the other.
+        for (half, needs) in [
+            (&client[..2], "--client-key"),
+            (&client[2..], "--client-cert"),
+        ] {
+            let out = verify_at(d, &ca, &[&[url.as_str()][..], half].concat());
+            assert_eq!(out.status.code(), Some(2));
+            assert!(stderr(&out).contains(needs), "{}", stderr(&out));
+        }
+        assert!(server.requests().is_empty());
     }
 
     #[test]
