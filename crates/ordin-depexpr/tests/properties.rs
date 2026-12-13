@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Property tests: printing and parsing give back the same tree, and the
-//! evaluator follows the laws of logic.
+//! Property tests: printing and parsing give back the same tree, the
+//! evaluator follows the laws of logic, and what makes an expression
+//! hold or fail is in its reach.
 
 use std::collections::BTreeSet;
 
@@ -133,6 +134,19 @@ proptest! {
     #[test]
     fn any_input_is_parsed_or_refused_without_panicking(text in "\\PC{0,80}") {
         let _ = text.parse::<Expr>();
+    }
+
+    #[test]
+    fn what_makes_an_expression_hold_or_fail_is_among_its_reach(e in expr(), p in provides()) {
+        for holds in [true, false] {
+            if e.is_satisfied_by(&p) == holds && e.is_satisfied_by(&[]) != holds {
+                let reach = e.reach(holds);
+                prop_assert!(
+                    p.iter().any(|provide| reach.contains(&provide.atom)),
+                    "{} comes out {} for {:?}, but none of them is in {:?}", e, holds, p, reach
+                );
+            }
+        }
     }
 
     #[test]

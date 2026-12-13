@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ordin_archive::{WINDOW_LOG_MAX, zstd_window};
 use ordin_core::json::{self, Value};
 use ordin_core::{Algorithm, Digest};
+use ordin_depexpr::Expr;
 use zstd::bulk::{Compressor, Decompressor};
 use zstd::zstd_safe::{self, CParameter, DParameter};
 
@@ -36,6 +37,10 @@ pub const MAX_PACKAGES: u64 = 1 << 22;
 /// The longest key, in bytes: the longest atom a manifest allows, `file:`
 /// and a path of [`ordin_core::PATH_MAX`] bytes.
 pub const MAX_KEY: usize = "file:".len() + ordin_core::PATH_MAX;
+
+/// The key under which a shard lists the packages whose `supplements`
+/// hold with nothing installed. No atom is written so.
+pub const ALWAYS: &str = "*";
 
 /// The zstd level shards are written at: the one packages use.
 const LEVEL: i32 = 19;
@@ -136,6 +141,9 @@ pub struct Entry {
     pub keyless: Vec<KeylessRef>,
     /// The name, version and architecture `fields` give.
     identity: Identity,
+    /// The keys it is listed under as supplementing, which its
+    /// `supplements` give.
+    supplementing: BTreeSet<String>,
 }
 
 /// A package's name, version and architecture.
@@ -172,6 +180,31 @@ fn version_of(value: &Value, what: &str) -> Result<Version, FormatError> {
     .map_err(|e| bad(format!("{what}: {e}")))
 }
 
+/// The keys a package whose manifest has `fields` is listed under as
+/// supplementing: each atom in the reach of one of its `supplements`
+/// towards holding, and [`ALWAYS`] if one holds with nothing installed.
+fn supplementing(
+    fields: &BTreeMap<String, Value>,
+    what: &str,
+) -> Result<BTreeSet<String>, FormatError> {
+    let mut keys = BTreeSet::new();
+    let Some(listed) = fields.get("supplements") else {
+        return Ok(keys);
+    };
+    let what = format!("{what}'s supplements");
+    for value in as_array(listed, &what)? {
+        let text = as_str(value, &what)?;
+        let expr: Expr = text
+            .parse()
+            .map_err(|e| bad(format!("{what}: {text:?}: {e}")))?;
+        keys.extend(expr.reach(true).into_iter().map(ToString::to_string));
+        if expr.is_satisfied_by(&[]) {
+            keys.insert(ALWAYS.to_owned());
+        }
+    }
+    Ok(keys)
+}
+
 /// One shard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shard {
@@ -179,6 +212,10 @@ pub struct Shard {
     pub number: u8,
     /// Each key, and every package that provides it, by manifest digest.
     pub keys: BTreeMap<String, Vec<Entry>>,
+    /// Each atom, and every package that may supplement what provides it,
+    /// by manifest digest; and under [`ALWAYS`], every package whose
+    /// `supplements` hold with nothing installed.
+    pub supplements: BTreeMap<String, Vec<Entry>>,
 }
 
 /// The shard a key belongs in: the first byte of its BLAKE3 digest.
@@ -455,6 +492,7 @@ impl Entry {
             version: version_of(get(&fields, "version"), &format!("{what}'s version"))?,
             arch: as_str(get(&fields, "arch"), &format!("{what}'s arch"))?.to_owned(),
         };
+        let supplementing = supplementing(&fields, &what)?;
         if !signatures.is_sorted_by(|a, b| a.key < b.key) {
             return Err(bad(format!("{what}'s signatures aren't in order of key")));
         }
@@ -472,6 +510,7 @@ impl Entry {
             signatures,
             keyless,
             identity,
+            supplementing,
         })
     }
 
@@ -479,6 +518,25 @@ impl Entry {
     #[must_use]
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// The keys the package is listed under as supplementing: each atom
+    /// whose being installed can make one of its `supplements` hold, and
+    /// [`ALWAYS`] if one holds with nothing installed. None if it
+    /// supplements nothing.
+    #[must_use]
+    pub fn supplementing(&self) -> &BTreeSet<String> {
+        &self.supplementing
+    }
+
+    /// Every key its signer must be granted: those it is listed under, as
+    /// providing and as supplementing. A package may draw itself into an
+    /// install only beside what its signer may publish.
+    #[must_use]
+    pub fn granted_keys(&self) -> BTreeSet<String> {
+        let mut keys = self.keys();
+        keys.extend(self.supplementing.iter().cloned());
+        keys
     }
 
     /// The keys the package is listed under: its name and each atom it
@@ -583,28 +641,35 @@ impl Shard {
         Self {
             number,
             keys: BTreeMap::new(),
+            supplements: BTreeMap::new(),
         }
     }
 
     /// The shard's uncompressed bytes: canonical JSON.
     #[must_use]
     pub fn to_json(&self) -> Vec<u8> {
-        let keys = self
-            .keys
-            .iter()
-            .map(|(k, entries)| {
-                (
-                    k.clone(),
-                    Value::Array(entries.iter().map(Entry::to_value).collect()),
-                )
-            })
-            .collect();
-        json::canonical(&object([
-            ("keys", Value::Object(keys)),
-            ("ordin-repo-shard", Value::Int(FORMAT)),
-            ("shard", text(&shard_name(self.number))),
-        ]))
-        .into_bytes()
+        let listed = |map: &BTreeMap<String, Vec<Entry>>| {
+            Value::Object(
+                map.iter()
+                    .map(|(k, entries)| {
+                        (
+                            k.clone(),
+                            Value::Array(entries.iter().map(Entry::to_value).collect()),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let mut members = BTreeMap::from([
+            ("keys".to_owned(), listed(&self.keys)),
+            ("ordin-repo-shard".to_owned(), Value::Int(FORMAT)),
+            ("shard".to_owned(), text(&shard_name(self.number))),
+        ]);
+        // Left out when empty, as a default is.
+        if !self.supplements.is_empty() {
+            members.insert("supplements".to_owned(), listed(&self.supplements));
+        }
+        json::canonical(&Value::Object(members)).into_bytes()
     }
 
     /// Reads shard `number` from its uncompressed bytes.
@@ -618,35 +683,35 @@ impl Shard {
         let what = format!("shard {name}");
         check_size(&what, bytes.len() as u64, MAX_SHARD)?;
         let value = read_canonical(bytes, &what, bytes.len())?;
-        let m = members(&value, &what, &["keys", "ordin-repo-shard", "shard"], &[])?;
+        let m = members(
+            &value,
+            &what,
+            &["keys", "ordin-repo-shard", "shard"],
+            &["supplements"],
+        )?;
         as_format(get(m, "ordin-repo-shard"), &what, FORMAT)?;
         let found = as_str(get(m, "shard"), &what)?;
         if found != name {
             return Err(bad(format!("{what} says it is shard {found:?}")));
         }
-        let Value::Object(listed) = get(m, "keys") else {
-            return Err(bad(format!("{what}'s keys aren't an object")));
+        let keys = listed(get(m, "keys"), number, &format!("{what}'s keys"))?;
+        let supplements = match m.get("supplements") {
+            None => BTreeMap::new(),
+            Some(value) => {
+                let supplements = listed(value, number, &format!("{what}'s supplements"))?;
+                if supplements.is_empty() {
+                    return Err(bad(format!(
+                        "{what}'s supplements are empty; leave them out"
+                    )));
+                }
+                supplements
+            }
         };
-        let mut keys = BTreeMap::new();
-        for (key, entries) in listed {
-            if shard_of(key) != number {
-                return Err(bad(format!("{what} has the key {key:?}, which isn't its")));
-            }
-            let list = as_array(entries, &format!("{what}'s {key:?}"))?;
-            check_key(key, list.len(), listed.len())
-                .map_err(|why| bad(format!("{what} has {why}")))?;
-            let entries = list
-                .iter()
-                .map(|e| Entry::from_value(e, &format!("an entry under {key:?}")))
-                .collect::<Result<Vec<_>, _>>()?;
-            if !entries.is_sorted_by(|a, b| a.manifest < b.manifest) {
-                return Err(bad(format!(
-                    "{what}'s entries under {key:?} aren't in order of manifest, each once"
-                )));
-            }
-            keys.insert(key.clone(), entries);
-        }
-        Ok(Self { number, keys })
+        Ok(Self {
+            number,
+            keys,
+            supplements,
+        })
     }
 
     /// The shard compressed, as `objects/` stores it, and its record for
@@ -704,6 +769,40 @@ impl Shard {
         let json = decompress(bytes, record.size).map_err(|e| bad(format!("{what}: {e}")))?;
         Self::from_json(&json, number)
     }
+}
+
+/// The keys and entries of `value`, one of shard `number`'s maps of keys,
+/// called `what`.
+fn listed(
+    value: &Value,
+    number: u8,
+    what: &str,
+) -> Result<BTreeMap<String, Vec<Entry>>, FormatError> {
+    let Value::Object(listed) = value else {
+        return Err(bad(format!("{what} aren't an object")));
+    };
+    let mut keys = BTreeMap::new();
+    for (key, entries) in listed {
+        if shard_of(key) != number {
+            return Err(bad(format!(
+                "{what} have the key {key:?}, which isn't the shard's"
+            )));
+        }
+        let list = as_array(entries, &format!("what {what} list under {key:?}"))?;
+        check_key(key, list.len(), listed.len())
+            .map_err(|why| bad(format!("{what} have {why}")))?;
+        let entries = list
+            .iter()
+            .map(|e| Entry::from_value(e, &format!("an entry under {key:?}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !entries.is_sorted_by(|a, b| a.manifest < b.manifest) {
+            return Err(bad(format!(
+                "the entries {what} list under {key:?} aren't in order of manifest, each once"
+            )));
+        }
+        keys.insert(key.clone(), entries);
+    }
+    Ok(keys)
 }
 
 /// Refuses `len` bytes of `what` if that is over `max`.

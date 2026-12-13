@@ -98,7 +98,7 @@ A repository grants each publisher the names it may publish. The grants are sign
 
 **Patterns.** A pattern without `*` matches the key that is exactly it. A pattern ending in `*` matches every key that starts with the rest of it, the rest itself included: `vendorx-*` matches `vendorx-` and `vendorx-agent`, and `*` alone matches every key. `*` may appear only once, at the end. A pattern is 1 to 4,101 bytes, as a key is (see Index shards).
 
-**Who may publish a package.** Its signers are each plain signature's key, every one of which verifies when the package is read, and each sigstore bundle's identity and issuer, if the bundle verifies against the sigstore trusted root with that identity and issuer pinned. A signer is *granted* a key if some namespace lists the signer and has a pattern that matches the key. A package may be published, and a client may install it, only if **one** of its signers is granted **every** key it is listed under: its name and each atom it provides, `cap:`, `so:` and `file:` atoms alike. A signer may be listed in several namespaces and is granted what all of them grant. Namespaces may overlap.
+**Who may publish a package.** Its signers are each plain signature's key, every one of which verifies when the package is read, and each sigstore bundle's identity and issuer, if the bundle verifies against the sigstore trusted root with that identity and issuer pinned. A signer is *granted* a key if some namespace lists the signer and has a pattern that matches the key. A package may be published, and a client may install it, only if **one** of its signers is granted **every** key it is listed under: its name and each atom it provides, `cap:`, `so:` and `file:` atoms alike, and each key it is listed under as supplementing (see Index shards), `*` included. A package can draw itself into an install beside another, so it may do so only beside what its signer may publish: a signer granted `vendorx-*` can't publish a package that supplements `openssh-server`, and only one granted `*` can publish one that supplements with nothing installed. A signer may be listed in several namespaces and is granted what all of them grant. Namespaces may overlap.
 
 **Changing them.** `ordin repo grants` writes a new grants file, signs a new `targets.json` version listing it with the `targets` key, and then signs a new `index.json` version, listing the same index file, and new `snapshot.json` and `timestamp.json` versions with the online keys, in the order and with the safety a publish has (see Publishing). `index.json` is signed again so that every role `snapshot.json` lists is written fresh: `snapshot.json` records the hash of each role's bytes. The snapshot doesn't change: packages already in it aren't checked again, and a client checks every package it installs against the grants of the snapshot it resolved from.
 
@@ -151,12 +151,14 @@ A client fetches only the shards it needs, not the whole index.
 
 **Keys.** Everything a request or a requirement can name is a key: a package's own name, and each atom it provides (`so:libc.so.6`, `cap:go`). A provided atom with a version (`cap:go = 1.23`) is keyed by its atom alone.
 
+**Supplementing keys** (ORD-324). A package whose manifest has `supplements` is also listed, in a shard's `supplements`, under each atom that can make one of them hold once something providing it is installed: each atom an expression names, except under `not` or in the condition of an `if`, where installing it can only make the expression fail (those positions count the other way round, so `not (not aa)` names `aa`). Versions and facets are left out, as for provides. An expression that holds with nothing installed (`not apache`, `nginx if apache`) is also listed under the key `*`, which no atom can be. Then, if a package's `supplements` hold for what is installed, either something installed provides one of the atoms it is listed under, or it is listed under `*`. A client finds every package that may supplement what it installs by looking each of those packages' names and provides up in `supplements`, and `*` once, in the shards it fetches for them anyway. The key `*` is in shard `shard_of("*")`, as any key is.
+
 **Which shard.** A key's shard number is the first byte of the BLAKE3 digest of the key's UTF-8 bytes, as two lowercase hex digits. Hashing spreads keys evenly: a split by name prefix would put most of a distribution in a few shards (in Debian, a "li" shard would hold about 15,000 packages).
 
 **A shard** is RFC 8785 canonical JSON, compressed as a single zstd frame as a chunk is: with its content size recorded, no checksum or dictionary ID, and a window of at most 16 MiB:
 
 ```json
-{"keys":{"so:libc.so.6":[entry, …], "zlib":[entry]},"ordin-repo-shard":1,"shard":"3f"}
+{"keys":{"so:libc.so.6":[entry, …], "zlib":[entry]},"ordin-repo-shard":1,"shard":"3f","supplements":{"zlib":[entry]}}
 ```
 
 | Field | Type | Meaning |
@@ -164,6 +166,7 @@ A client fetches only the shards it needs, not the whole index.
 | `ordin-repo-shard` | integer | The format version: `1`. |
 | `shard` | string | Its shard number, two lowercase hex digits. Every key in it must hash to this number. |
 | `keys` | object | For each key in the shard, every package in the snapshot that provides it, by manifest digest. An empty shard has no keys. |
+| `supplements` | object | For each supplementing key in the shard, every package in the snapshot listed under it as supplementing, by manifest digest. Left out when there are none; present but empty is refused. |
 
 **An entry** holds what a client needs to resolve without fetching manifests, and to fetch a package once chosen:
 
@@ -176,7 +179,7 @@ A client fetches only the shards it needs, not the whole index.
 | `signatures` | array | Each plain signature the package carries: `{"digest", "key", "size"}`, by key. |
 | `keyless` | array | Each sigstore bundle it carries: `{"digest", "identity", "issuer", "size"}`, by identity, then issuer. |
 
-Entries under a key are sorted by manifest digest. A package with ten provides has eleven entries in its snapshot's shards, all the same.
+Entries under a key are sorted by manifest digest, in either map. A package with ten provides has eleven entries in its snapshot's shards, all the same, and one more for each supplementing key.
 
 **An entry is a copy; the manifest wins.** The index is signed by an online key, the manifest by its publisher. A client resolves from entries, and once it fetches a chosen package's manifest it checks that the manifest's digest is the entry's, and that the manifest's fields are exactly the entry's `fields`. Anything else is refused.
 
@@ -334,7 +337,7 @@ When one of these refuses metadata, nothing fetched in that refresh is kept, not
 **Freshness.** Expired metadata of any role is refused, so nobody can freeze a host on an old snapshot. A person may allow it explicitly (`--allow-stale`): every signature and version is still checked, and each role that had expired is reported.
 
 **Each package**, before a host takes it:
-- it is listed under exactly its keys: its name and each atom it provides
+- it is listed under exactly its keys: its name and each atom it provides, and in `supplements` under exactly its supplementing keys
 - its manifest, from `objects/`, is its entry's `manifest` and `manifest-size`, and has exactly its entry's `fields`
 - each signature and bundle its entry lists, from `objects/`, is the size and digest listed, verifies for this package, and is by the key, or the identity and issuer, listed
 - it has at least one, and one of its signers is granted every key it is listed under (see Grants); bundles verify against the host's sigstore trusted root
@@ -352,7 +355,8 @@ A package's manifest doesn't record its chunk index (see `ordin-archive`'s `FORM
 `ordin repo verify --deep` reads all of this for every package of the current snapshot. A file already put together with the same chunk index isn't put together again. Without `--deep`, it reads only what a host reads to resolve against the snapshot.
 
 **Installing** (ORD-323). A host resolves a request against the current snapshot, fetching only what it needs, and checks every package chosen before it writes anything:
-- The index shards of the request's atoms are fetched together, then those of what each entry found `requires`, `requires-at`, `recommends` (unless only what is required is wanted) and the positive parts of `conflicts` (an atom under `not` is one that must be kept out, and a condition of an `if` is read the other way), until no shard is missing. Entries for another machine are offered to the solver but not followed. `supplements` aren't looked for, as finding them would need every shard (ORD-324).
+- The index shards of the request's atoms are fetched together, then those of what each entry found `requires`, `requires-at`, `recommends` (unless only what is required is wanted) and the positive parts of `conflicts` (an atom under `not` is one that must be kept out, and a condition of an `if` is read the other way), until no shard is missing. Entries for another machine are offered to the solver but not followed.
+- Unless only what is required is wanted, each entry found is also looked up by its name and each atom it provides in `supplements`, and `*` once, so every package that may supplement what is installed is found, and followed in turn (ORD-324). A package listed there under a key its `supplements` don't reach is refused, as one listed under a name it doesn't provide is.
 - An entry's `fields` are what is resolved from: read as the manifest's fields are, but passing over nested fields a later format adds. The index is trusted only for resolving; each package chosen is then checked as Each package says, except that it is listed under all its keys. An online-key thief who leaves a package out from under one of its keys gets no more than leaving it out of the index, which they can always do.
 - What it installs is checked as What a host installs says. Every file is checked against its tree before the package is used, and the root is written only once every package chosen has passed. A chunk or object the host already holds isn't fetched.
 - The lock records the snapshot's name and the SHA-256 digest of its index file (`ordin-plan`'s `LOCK.md`).

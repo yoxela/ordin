@@ -16,6 +16,7 @@ getrandom.workspace = true
 jiff.workspace = true
 ordin-archive = { path = "../ordin-archive" }
 ordin-core = { path = "../ordin-core" }
+ordin-depexpr = { path = "../ordin-depexpr" }
 ordin-fetch = { path = "../ordin-fetch" }
 ordin-manifest = { path = "../ordin-manifest" }
 ordin-sign = { path = "../ordin-sign" }

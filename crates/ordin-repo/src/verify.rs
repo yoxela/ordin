@@ -138,6 +138,15 @@ pub fn verify_remote(
     })
 }
 
+/// The keys a shard lists a package under.
+#[derive(Debug, Default)]
+struct Listed {
+    /// As providing them.
+    keys: BTreeSet<String>,
+    /// As supplementing what provides them.
+    supplementing: BTreeSet<String>,
+}
+
 /// The index file and the grants of the snapshot `current`.
 pub(crate) fn read_current(current: &Current) -> Result<(IndexFile, Grants), Error> {
     let index_path = RepoPath::snapshot(&current.index.file_name())?;
@@ -186,8 +195,9 @@ fn check_snapshot(
     let index_path = RepoPath::snapshot(&current.index.file_name())?;
     let (index, grants) = read_current(current)?;
 
-    // Every package, with each key it is listed under.
-    let mut packages: BTreeMap<Digest, (Entry, BTreeSet<String>)> = BTreeMap::new();
+    // Every package, with each key it is listed under, as providing and
+    // as supplementing.
+    let mut packages: BTreeMap<Digest, (Entry, Listed)> = BTreeMap::new();
     let snapshot = Holder::Snapshot(current.index.file_name());
     files.expect(
         index
@@ -198,11 +208,16 @@ fn check_snapshot(
     for (number, record) in (0..=u8::MAX).zip(&index.shards) {
         let at = RepoPath::object(&record.digest);
         let shard = load_shard(files, record, number)?;
-        for (key, entries) in shard.keys {
+        let listings = shard
+            .keys
+            .into_iter()
+            .map(|listed| (listed, false))
+            .chain(shard.supplements.into_iter().map(|listed| (listed, true)));
+        for ((key, entries), supplementing) in listings {
             for entry in entries {
-                let (listed, keys) = packages
+                let (listed, under) = packages
                     .entry(entry.manifest)
-                    .or_insert_with(|| (entry.clone(), BTreeSet::new()));
+                    .or_insert_with(|| (entry.clone(), Listed::default()));
                 if *listed != entry {
                     return Err(Error::corrupt(
                         &at,
@@ -212,7 +227,11 @@ fn check_snapshot(
                         ),
                     ));
                 }
-                keys.insert(key.clone());
+                if supplementing {
+                    under.supplementing.insert(key.clone());
+                } else {
+                    under.keys.insert(key.clone());
+                }
             }
         }
     }
@@ -234,10 +253,23 @@ fn check_snapshot(
     let mut seen = Seen::default();
     for (entry, listed) in packages.values() {
         let keys = entry.keys();
-        if *listed != keys {
+        if listed.keys != keys {
             return Err(refused(
                 entry,
-                format!("it is listed under {listed:?}, but its name and provides are {keys:?}"),
+                format!(
+                    "it is listed under {:?}, but its name and provides are {keys:?}",
+                    listed.keys
+                ),
+            ));
+        }
+        if listed.supplementing != *entry.supplementing() {
+            return Err(refused(
+                entry,
+                format!(
+                    "it is listed as supplementing under {:?}, but its supplements reach {:?}",
+                    listed.supplementing,
+                    entry.supplementing()
+                ),
             ));
         }
         let signed = check_package(files, entry, &grants, sigstore)?;
@@ -341,7 +373,7 @@ pub(crate) fn check_package(
     if signatures.is_empty() && bundles.is_empty() {
         return Err(refused("it isn't signed".to_owned()));
     }
-    let keys: Vec<String> = entry.keys().into_iter().collect();
+    let keys: Vec<String> = entry.granted_keys().into_iter().collect();
     let signer = grants
         .check_signers(&signatures, &bundles, &keys, sigstore)
         .map_err(refused)?;

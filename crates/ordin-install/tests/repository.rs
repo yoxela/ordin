@@ -27,6 +27,7 @@ mod repository {
     };
     use ordin_manifest::Manifest;
     use ordin_repo::grants::{Grants, Namespace};
+    use ordin_repo::index::{ALWAYS, IndexFile, shard_of};
     use ordin_repo::{
         Freshness, GrantKeys, InitKeys, Lifetimes, OfflineKeys, OnlineKeys, RoleKey, RootPin,
         Snapshot, init, publish, set_grants,
@@ -508,6 +509,12 @@ mod repository {
             plain("two", ""),
             plain("tool", ""),
             plain("addon", r#""supplements":["app"],"#),
+            // Found through what provides cap:log, and through nothing.
+            plain(
+                "logpack",
+                r#""requires":["deep"],"supplements":["cap:log"],"#,
+            ),
+            plain("lonely", r#""supplements":["not tool"],"#),
             plain("broken", r#""requires":["nowhere"],"#),
         ];
         all.push((
@@ -529,11 +536,16 @@ mod repository {
         let f = related();
         let server = Server::directory(&f.ca, f.path("repo"));
         for (requires, soft, installs) in [
-            // `one` needs `tool`, which brings `lib`.
+            // `one` needs `tool`, which brings `lib`; what supplements
+            // `app` and `cap:log` comes too, but not `lonely`, as `tool`
+            // is installed.
             (
                 &["app"][..],
                 true,
-                &["alog", "app", "boot", "deep", "extra", "lib", "one", "tool"][..],
+                &[
+                    "addon", "alog", "app", "boot", "deep", "extra", "lib", "logpack", "one",
+                    "tool",
+                ][..],
             ),
             (
                 &["app"],
@@ -541,8 +553,14 @@ mod repository {
                 &["alog", "app", "boot", "lib", "one", "tool"],
             ),
             (&["app", "not tool"], false, &["alog", "app", "boot", "two"]),
-            (&["cap:log >= 1"], true, &["blog"]),
+            (
+                &["cap:log >= 1"],
+                true,
+                &["blog", "deep", "logpack", "lonely"],
+            ),
+            (&["cap:log >= 1"], false, &["blog"]),
             (&["deep", "addon"], false, &["addon", "deep"]),
+            (&["deep", "not lonely"], true, &["deep"]),
         ] {
             let mut request = request(requires);
             request.soft = soft;
@@ -552,24 +570,59 @@ mod repository {
             let remote = f.opened(&server, |s| s.resolve(&request).unwrap().lock);
             assert_eq!(names(&remote), installs, "{requires:?}");
             let mut local = f.local(|s| s.resolve(&request).unwrap().lock);
-            // The directory also offers what supplements them, which a
-            // repository's index can't be searched for.
-            if soft && requires == ["app"] {
-                assert!(names(&local).contains(&"addon".to_owned()));
-                local.packages.retain(|p| p.name.as_str() != "addon");
-                local.soft.retain(|s| s.by.as_str() != "addon");
-            }
             assert!(remote.snapshot.is_some());
             local.snapshot = remote.snapshot.clone();
             assert_eq!(remote, local, "{requires:?}");
         }
-        // Found on the way, as an alternative that isn't taken, `addon`
-        // still isn't installed for supplementing `app`.
-        let found = request(&["app", "deep or addon"]);
-        let lock = f.opened(&server, |s| s.resolve(&found).unwrap().lock);
-        assert!(lock.packages.iter().any(|p| p.name.as_str() == "deep"));
-        assert!(!lock.packages.iter().any(|p| p.name.as_str() == "addon"));
-        assert!(!lock.soft.iter().any(|s| s.by.as_str() == "addon"));
+    }
+
+    /// The numbers of the shards `server` was asked for, of the current
+    /// snapshot of `f`'s repository.
+    fn shards_asked(f: &Fixture, server: &Server) -> BTreeSet<u8> {
+        let snapshots = f.path("repo/snapshots");
+        let mut names: Vec<PathBuf> = fs::read_dir(&snapshots)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with(".index.json"))
+            .collect();
+        names.sort_by_key(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .split('.')
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        });
+        let index = IndexFile::from_bytes(&fs::read(names.last().unwrap()).unwrap()).unwrap();
+        let asked: BTreeSet<String> = server.requests().into_iter().map(|r| r.path).collect();
+        (0..=u8::MAX)
+            .zip(&index.shards)
+            .filter(|(_, record)| asked.contains(&at("objects", &record.digest)))
+            .map(|(number, _)| number)
+            .collect()
+    }
+
+    #[test]
+    fn what_may_supplement_is_looked_for_only_if_wanted() {
+        let f = related();
+        for (soft, keys) in [
+            (false, &["alog"][..]),
+            // What supplements `alog` or `cap:log`, and what supplements
+            // with nothing installed, then what those need, and what
+            // supplements them.
+            (
+                true,
+                &["alog", "cap:log", ALWAYS, "deep", "logpack", "lonely"],
+            ),
+        ] {
+            let server = Server::directory(&f.ca, f.path("repo"));
+            let mut wanted = request(&["alog"]);
+            wanted.soft = soft;
+            f.opened(&server, |s| s.resolve(&wanted).map(drop)).unwrap();
+            let shards: BTreeSet<u8> = keys.iter().map(|k| shard_of(k)).collect();
+            assert_eq!(shards_asked(&f, &server), shards, "{soft}");
+        }
     }
 
     #[test]

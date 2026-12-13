@@ -354,7 +354,6 @@ struct Package {
     file: PathBuf,
     image: Digest,
     entry: Entry,
-    keys: Vec<String>,
 }
 
 /// The shard `n` of the snapshot `index`, read once.
@@ -393,7 +392,8 @@ fn refused(file: &Path, why: String) -> Error {
 }
 
 /// The package's entry, made from its manifest and its parts'
-/// descriptors, and its keys: its name and each atom it provides.
+/// descriptors, and every key its signer must be granted: its name, each
+/// atom it provides, and each key it is listed under as supplementing.
 fn entry_of(file: &Path, reader: &mut Reader<File>) -> Result<(Entry, BTreeSet<String>), Error> {
     let bytes = reader
         .part_bytes(&Part::Manifest)
@@ -438,7 +438,7 @@ fn entry_of(file: &Path, reader: &mut Reader<File>) -> Result<(Entry, BTreeSet<S
         keyless,
     )
     .map_err(|e| refused(file, e.0))?;
-    let keys = entry.keys();
+    let keys = entry.granted_keys();
     if let Some(key) = keys.iter().find(|k| !index::key_fits(k)) {
         return Err(refused(
             file,
@@ -668,7 +668,6 @@ pub fn publish(
                 file: file.clone(),
                 image: reader.image(),
                 entry,
-                keys,
             });
         }
     }
@@ -682,17 +681,34 @@ pub fn publish(
     // The new shards.
     let mut changed = BTreeSet::new();
     for package in &packages {
-        for key in &package.keys {
-            let n = shard_of(key);
+        let listings = package
+            .entry
+            .keys()
+            .into_iter()
+            .map(|key| (key, false))
+            .chain(
+                package
+                    .entry
+                    .supplementing()
+                    .iter()
+                    .map(|key| (key.clone(), true)),
+            );
+        for (key, supplementing) in listings {
+            let n = shard_of(&key);
             let shard = shard(out, &index, &mut shards, n)?;
-            let entries = shard.keys.entry(key.clone()).or_default();
+            let map = if supplementing {
+                &mut shard.supplements
+            } else {
+                &mut shard.keys
+            };
+            let entries = map.entry(key.clone()).or_default();
             // In order of manifest. Pass 1 refused a package already
             // there, so the search never finds it.
             let (Ok(at) | Err(at)) =
                 entries.binary_search_by(|e| e.manifest.cmp(&package.entry.manifest));
             entries.insert(at, package.entry.clone());
             let entries = entries.len();
-            index::check_key(key, entries, shard.keys.len())
+            index::check_key(&key, entries, map.len())
                 .map_err(|why| refused(&package.file, format!("shard {n:02x} would have {why}")))?;
             changed.insert(n);
         }

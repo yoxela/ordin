@@ -6,7 +6,8 @@
 //!
 //! Only what is needed is fetched. [`Snapshot::closure`] follows keys from
 //! shard to shard, so resolving reads the shards its requirements reach
-//! and no others. [`Snapshot::packages`] reads the chosen packages'
+//! and no others. A [`Key`] finds what provides an atom, or what may
+//! supplement what provides it (ORD-324), which the same shard lists. [`Snapshot::packages`] reads the chosen packages'
 //! manifests and signatures, and [`Snapshot::contents`] a package's trees,
 //! license texts and chunk index; its chunks are fetched only for the
 //! files asked for ([`Contents::expect`]).
@@ -37,6 +38,27 @@ use crate::index::{Entry, IndexFile, Shard, shard_of};
 use crate::layout::RepoPath;
 use crate::remote::{Fetcher, PassedOver};
 use crate::verify::{Signed, check_package, load_shard, read_current, refused, signed_objects};
+
+/// What to look up in a snapshot's index.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Key {
+    /// The packages that provide an atom, or have it as their name.
+    Provides(String),
+    /// The packages that may supplement what provides an atom: whose
+    /// `supplements` it can make hold. Under [`crate::index::ALWAYS`],
+    /// those whose `supplements` hold with nothing installed.
+    Supplements(String),
+}
+
+impl Key {
+    /// The atom, or [`crate::index::ALWAYS`]: what the shard is found by.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Provides(k) | Self::Supplements(k) => k,
+        }
+    }
+}
 
 /// A repository's current snapshot, verified from a pinned root.
 #[derive(Debug)]
@@ -188,10 +210,10 @@ impl<'a> Snapshot<'a> {
             .collect()
     }
 
-    /// The entry of every package listed under one of `keys` (a package's
-    /// name, or an atom one provides), and of every package listed under a
-    /// key that `follow` gives for one of those entries, and so on, by
-    /// manifest digest. Only the shards those keys are in are read.
+    /// The entry of every package listed under one of `keys`, and of
+    /// every package listed under a key that `follow` gives for one of
+    /// those entries, and so on, by manifest digest. Only the shards those
+    /// keys are in are read.
     ///
     /// # Errors
     ///
@@ -200,8 +222,8 @@ impl<'a> Snapshot<'a> {
     /// `follow` failed.
     pub fn closure<E: From<Error>>(
         &self,
-        keys: BTreeSet<String>,
-        mut follow: impl FnMut(&Entry) -> Result<BTreeSet<String>, E>,
+        keys: BTreeSet<Key>,
+        mut follow: impl FnMut(&Entry) -> Result<BTreeSet<Key>, E>,
     ) -> Result<BTreeMap<Digest, Entry>, E> {
         let mut shards: BTreeMap<u8, Shard> = BTreeMap::new();
         let mut entries: BTreeMap<Digest, Entry> = BTreeMap::new();
@@ -211,25 +233,38 @@ impl<'a> Snapshot<'a> {
         while !next.is_empty() {
             let missing = next
                 .iter()
-                .map(|key| shard_of(key))
+                .map(|key| shard_of(key.text()))
                 .filter(|number| !shards.contains_key(number))
                 .collect();
             shards.extend(self.shards(&missing)?);
             for key in std::mem::take(&mut next) {
                 let listed = shards
-                    .get_mut(&shard_of(&key))
-                    .and_then(|shard| shard.keys.remove(&key))
+                    .get_mut(&shard_of(key.text()))
+                    .and_then(|shard| match &key {
+                        Key::Provides(k) => shard.keys.remove(k),
+                        Key::Supplements(k) => shard.supplements.remove(k),
+                    })
                     .unwrap_or_default();
                 for entry in listed {
-                    if !entry.keys().contains(&key) {
-                        let why = format!("it is listed under {key:?}, which it doesn't provide");
+                    let why = match &key {
+                        Key::Provides(k) if !entry.keys().contains(k) => Some(format!(
+                            "it is listed under {k:?}, which it doesn't provide"
+                        )),
+                        Key::Supplements(k) if !entry.supplementing().contains(k) => Some(format!(
+                            "it is listed as supplementing under {k:?}, which its supplements don't reach"
+                        )),
+                        _ => None,
+                    };
+                    if let Some(why) = why {
                         return Err(refused(&entry, why).into());
                     }
                     match entries.entry(entry.manifest) {
                         Slot::Occupied(there) if *there.get() == entry => {}
                         Slot::Occupied(_) => {
-                            let why =
-                                format!("its entry under {key:?} isn't the one under another key");
+                            let why = format!(
+                                "its entry under {:?} isn't the one under another key",
+                                key.text()
+                            );
                             return Err(refused(&entry, why).into());
                         }
                         Slot::Vacant(slot) => {

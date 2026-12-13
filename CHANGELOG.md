@@ -13,13 +13,22 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-324: packages that supplement what is installed are found in a repository, as in a directory of packages. The rules are in `ordin-repo`'s `FORMAT.md`, under Index shards and Grants.
+  - **Shards** gain `supplements`, beside `keys`: each package with `supplements` is listed under each atom whose being installed can make one of them hold, in that atom's shard, and under `*` if one holds with nothing installed. It is left out of a shard that lists none. The shard format stays version 1.
+  - **Installing** looks up what each package found is named and provides in `supplements`, and `*` once, unless `--no-recommends` is given. A request now gives the same lock from a repository as from a directory of the same packages, and the warning that supplements weren't looked for is gone.
+  - **Grants:** a package may supplement only what its signer may publish. One of its signers must be granted each key it is listed under as supplementing, as for its name and provides, so a publisher granted `vendorx-*` can't publish a package that draws itself in beside `openssh-server`, and only one granted `*` can publish one that supplements with nothing installed. Publishing, `ordin repo verify` and installing all check it.
+  - `ordin repo verify` and installing refuse a package listed as supplementing under a key its `supplements` don't reach, or missing from one they do.
+  - `ordin-depexpr`: `Expr::reach`, the atoms whose being provided can make an expression hold, or fail. `ordin-repo`: `Key`, `index::ALWAYS`, `Shard`'s `supplements`, and `Entry::supplementing` and `Entry::granted_keys`. `Snapshot::closure` takes `Key`s.
+  - The wording of some refusals of a shard changed: "shard 3f's keys have the key …, which isn't the shard's".
+  - `ordin-repo` depends on `ordin-depexpr` directly.
+
 - ORD-323: installing from a remote repository. The rules are in `ordin-repo`'s `FORMAT.md`, under Clients, Installing.
   - `ordin resolve`, `ordin install` and `ordin image` take `--repo URL --repo-pin PIN` instead of `--from DIR`: an `https://` or `oci://` URL, and the repository's root to trust, as `ordin repo verify --root` takes it. With them, `--mirror`, `--download-dir`, `--state`, `--allow-stale` and the credentials of ORD-322 work as they do for `ordin repo verify`.
   - **Trust** is the snapshot's grants: a package is taken only if a signer granted its name and everything it provides signed it. `--trust`, `--identity`, `--issuer` and `--unchecked` are for `--from` only, and refused with `--repo`. Each repository-only option is refused with `--from`.
   - **Only what is needed is fetched:** the index shards a request reaches through what packages require, recommend and conflict with, then the manifests, signatures, chunk indexes and trees of the packages chosen, and only the chunks the root's store lacks.
   - **Nothing is written** to the root until every package chosen has been checked against its manifest, signatures and the grants, and every file it installs against its tree. A package that fails leaves the root as it was.
   - **The trusted state** is kept only with `--state DIR`, never in the root installed.
-  - **Supplements** aren't looked for in a repository yet (ORD-324), and the commands warn of it unless `--no-recommends` is given.
+  - **Supplements** are found as ORD-324 says.
   - The output says which snapshot of which repository the packages came from: `from URL: snapshot NAME of N packages`, and in `--json` a `repository` object with `url`, `snapshot`, `index`, `packages`, `passed_over` and `stale`. Each mirror passed over, and metadata accepted although it had expired, is warned about.
   - **The lock** gains `snapshot`: the snapshot's `name` and the SHA-256 digest of its index file, `index` (`ordin-plan`'s `LOCK.md`). It is left out for a directory of packages. Locks without it read as before.
   - `ordin-repo`: `Snapshot`, `Package` and `PackageContents`, for reading a verified snapshot's packages. `ordin-install`: `Source`, taken by `install` and `install_at` in place of a directory and trust. `ordin-image`: `image` takes a `Source`. `ordin-manifest`: `Listing`, `Manifest::listing` and `Listing::from_fields`, which reads an index entry's fields. `ordin-plan`: `Snapshot` and `Lock`'s `snapshot`. `ordin-store`: `Store::has_file`.

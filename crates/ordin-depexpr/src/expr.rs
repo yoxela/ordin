@@ -155,6 +155,38 @@ impl Expr {
         }
     }
 
+    /// The atoms whose being provided can make the expression come out as
+    /// `holds`: those it names where providing them counts towards that.
+    /// A requirement counts towards holding; `not` turns its expression
+    /// round, and so does the condition of an `if`.
+    ///
+    /// If the expression comes out as `holds` for some provides, either
+    /// one of them is for an atom returned here, or it comes out so with
+    /// nothing provided at all. So these are the atoms to look under to
+    /// find whatever can make it so.
+    #[must_use]
+    pub fn reach(&self, holds: bool) -> BTreeSet<&Atom> {
+        let mut atoms = BTreeSet::new();
+        self.reach_into(holds, &mut atoms);
+        atoms
+    }
+
+    fn reach_into<'a>(&'a self, holds: bool, atoms: &mut BTreeSet<&'a Atom>) {
+        match self {
+            Self::Req(r) => {
+                if holds {
+                    atoms.insert(&r.atom);
+                }
+            }
+            Self::Not(e) => e.reach_into(!holds, atoms),
+            Self::And(es) | Self::Or(es) => es.iter().for_each(|e| e.reach_into(holds, atoms)),
+            Self::If { then, cond } => {
+                then.reach_into(holds, atoms);
+                cond.reach_into(!holds, atoms);
+            }
+        }
+    }
+
     /// Every requirement in the expression, in order.
     #[must_use]
     pub fn requirements(&self) -> Vec<&Requirement> {

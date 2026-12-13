@@ -51,5 +51,5 @@ pub use output::{Created, Kind, Listed, Output};
 pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};
 pub use push::{Pushed, Target, check_target, push};
 pub use remote::PassedOver;
-pub use snapshot::{Contents as PackageContents, Package, Snapshot};
+pub use snapshot::{Contents as PackageContents, Key, Package, Snapshot};
 pub use verify::{Checked, Depth, verify, verify_remote};
