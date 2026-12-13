@@ -1242,6 +1242,7 @@ dependencies = [
  "ordin-core",
  "ordin-tuf",
  "reqwest",
+ "rustix",
  "serde_json",
  "thiserror",
  "tokio",

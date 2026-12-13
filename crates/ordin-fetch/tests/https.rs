@@ -2,10 +2,15 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! ORD-320: files fetched over real TLS, from servers that misbehave; and
-//! from OCI registries (ORD-321), in `oci`.
+//! from OCI registries (ORD-321), in `oci`; and from either when it wants
+//! to know who asks (ORD-322), in `login`.
 
 #[cfg(test)]
+mod client;
+#[cfg(test)]
 mod fake;
+#[cfg(test)]
+mod login;
 #[cfg(test)]
 mod oci;
 #[cfg(test)]

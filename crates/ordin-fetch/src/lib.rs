@@ -23,12 +23,15 @@
 //! [`Options::parallel`] requests run at once, and no more than
 //! [`MAX_HELD`] bytes of files are held while they arrive.
 //!
-//! Credentials for reading come with ORD-322.
+//! **Credentials** (ORD-322). [`Remote::entitled`] takes a [`Login`] for the
+//! repository's own URL, the first. Every other mirror is read anonymously
+//! and learns nothing of it: mirrors aren't trusted.
 
 use std::time::Duration;
 
 pub mod challenge;
 mod http;
+mod login;
 mod mirrors;
 mod push;
 pub mod range;
@@ -37,9 +40,10 @@ mod registry;
 /// A URL, as [`Remote::new`] takes its mirrors'.
 pub use url::Url;
 
+pub use login::{ClientCertificate, ClientKey, Credentials, Login, LoginError, MAX_SECRET, Token};
 pub use mirrors::{Check, MAX_HELD, MAX_MIRRORS, Metadata, Remote, Want};
 pub use push::{Content, Pieces, Target};
-pub use registry::{Credentials, Item, Place};
+pub use registry::{Item, Place};
 
 /// The most files fetched at once that [`Options::parallel`] may ask for.
 pub const MAX_PARALLEL: usize = 64;

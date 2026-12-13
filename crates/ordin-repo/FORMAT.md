@@ -297,8 +297,8 @@ A repository can also be served from any registry that implements the [OCI distr
 **Nothing is removed from a registry.** Deleting is optional in the specification, and registries do it differently. A registry's own retention rules must not remove a tag the current snapshot needs: its packages, its own, and the metadata's.
 
 **Who may ask.** Everything goes over `https://`, with the rules under Mirrors below for certificates and proxies.
-- **Reading** is anonymous: if the registry asks for a token, its token service is asked for one without credentials. Credentials for hosts come with ORD-322.
-- **Pushing** takes a user name and a password or access token, `--registry-user NAME --registry-password-file FILE`. The file is one line that only its owner may read or write. They are sent only to the registry, and to the token service it names, which must be at an `https://` URL.
+- **Reading** is anonymous unless the host has credentials (see Credentials, under Clients): if the registry asks for a token, its token service is asked for one without any.
+- **Pushing** takes a user name and a password or access token, `--registry-user NAME --registry-password-file FILE`, in a file kept as Credentials says. They are sent only to the registry, and to the token service it names, which must be at an `https://` URL.
 - **A token** is asked for this repository alone, to pull, or to pull and push, whatever the registry suggests. It is sent only to the registry: never to where a redirect or an upload's location leads, if that is another host.
 - Neither is ever in an error, a log or `--json`.
 
@@ -357,9 +357,19 @@ A package's manifest doesn't record its chunk index (see `ordin-archive`'s `FORM
 - Each refresh takes all of its metadata, the index file and the grants from one mirror. If any of it is refused, the next mirror is asked, so a mirror that is stale, behind what the host trusts, or broken is passed over as a whole, and reported. Expired metadata, if a person allows it, is used only when no mirror has any that hasn't expired.
 - Every other file comes from any mirror that gives the right one, checked as above before it is used or kept.
 - A download that stops is continued with a range request, from the same mirror or the next. If a file put together from several responses isn't the right one, it is fetched again whole from one mirror, so one mirror's wrong bytes can't spoil another's.
-- A server may answer 403, 404 or 410 for a file it doesn't have; a registry answers 404. An answer with a `Content-Encoding` is refused: a file is served as the bytes it is.
+- A server may answer 403, 404 or 410 for a file it doesn't have; a registry answers 404. A 403 for metadata counts as that only for a root after the first, since every repository has the rest: it is reported as the server refusing. An answer with a `Content-Encoding` is refused: a file is served as the bytes it is.
 
 A mirror needs nothing but a web server for static files, or a registry. It should support range requests, and must not keep `timestamp.json` in a cache for long.
+
+**Credentials.** A repository's own server may give some or all of its files only to whom it knows (ORD-322). A host shows it who asks with:
+- a web server, at an `https://` URL: a bearer token, sent with every request (`--token-file FILE`); a client certificate, shown in the TLS handshake (`--client-cert FILE --client-key FILE`); or both
+- a registry, at an `oci://` URL: a user name and a password or access token (`--registry-user NAME --registry-password-file FILE`), as OCI registries says
+
+Credentials for the other kind of server are refused before anything is sent.
+- **Only the repository's own URL** is told, the one given first. A mirror is always asked anonymously, over another connection if there is a certificate, and one that wants to know who asks is passed over. So a repository can be public in part: its metadata on open mirrors, and its chunks only on its own server.
+- **A secret's file** must be a regular file of at most 64 KiB that belongs to root or to the user who reads it, with no access for anyone else. A token or password is its one line; a token is visible ASCII characters, without spaces. The private key is PEM, the only one in its file, and not encrypted, since nothing on a host can ask for a passphrase.
+- **The certificate's file** is PEM, the client's certificate first and then any others that lead from it to a CA. It isn't a secret. The certificate and its key may be in one file, which is then kept as a secret.
+- **No credential** is ever in an error, a log or `--json`, and a redirect never takes one elsewhere. They give access and no trust: what comes back is checked as any other file is.
 
 **Conformance.** `ordin-tuf-conformance` is the client CI runs the TUF conformance suite against. Its known deviations, each `tough`'s and each failing closed, are listed with their reasons in that crate's `expected-failures`.
 

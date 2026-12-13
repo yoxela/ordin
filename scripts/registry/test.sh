@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 The Ordin Authors
 #
 # Pushes a repository to a real OCI registry and checks it from there
-# (ORD-321).
+# (ORD-321), with a password and without (ORD-322).
 #
 # Usage: scripts/registry/test.sh <registry program> <ordin program>
 #
@@ -181,10 +181,18 @@ pushed=$("$ordin" repo publish repo app-1.1.ordin "${online[@]}" \
 is "packages pushed by publish" 1 "$(jq .packages.written <<<"$pushed")"
 is "packages already there" 2 "$(jq .packages.reused <<<"$pushed")"
 
-# --- Reading it back, as anyone
+# --- Reading it back, with the password
 
 refuses "reading without a password" "wants credentials" \
     "$ordin" repo verify "$url" --root "$pin"
+refuses "reading with a wrong password" "wants credentials" \
+    "$ordin" repo verify "$url" --root "$pin" --registry-user pusher \
+    --registry-password-file wrong
+checked=$("$ordin" repo verify "$url" --root "$pin" --deep --json "${as_pusher[@]}")
+is "packages read back with the password" 3 "$(jq .packages <<<"$checked")"
+
+# --- Reading it back, as anyone
+
 stop
 # The same registry, open to everyone who sends any token.
 start "$port" "silly: {realm: https://localhost:$port/none, service: test}" ||

@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ordin_tuf::{Fetch, Fetched, MAX_FETCH};
-use reqwest::Client;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use url::Url;
 
-use crate::http::{Failure, Part, client, transfer};
+use crate::http::{Asker, Failure, Part, client, transfer};
+use crate::login::Login;
 use crate::registry::{Access, Place, Registry, SCHEME};
 use crate::{Error, MAX_PARALLEL, Options};
 
@@ -70,6 +70,8 @@ struct Mirror {
     url: Url,
     /// The registry it is, if it is one, and not a web server.
     registry: Option<Registry>,
+    /// Who asks it, and with which client.
+    asker: Asker,
     /// Whether it failed lately in a way another file would too: it is
     /// tried after the others.
     failing: AtomicBool,
@@ -79,7 +81,6 @@ struct Mirror {
 
 #[derive(Debug)]
 struct Inner {
-    client: Client,
     options: Options,
     mirrors: Vec<Mirror>,
     held: Arc<Semaphore>,
@@ -141,6 +142,23 @@ impl Remote {
     /// part; the options are out of range; or no HTTPS client could be
     /// made, for one because the system has no CA certificates.
     pub fn new(mirrors: &[Url], options: Options) -> Result<Self, Error> {
+        Self::of(mirrors, None, options)
+    }
+
+    /// As [`Remote::new`], for a repository whose own server wants to know
+    /// who asks: the first of `mirrors` is told `login`. Every other one is
+    /// asked as [`Remote::new`] asks it, and learns nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Remote::new`]; or `login` is for a registry and the first URL
+    /// isn't one's, or the other way around; or a client certificate's key
+    /// is another's.
+    pub fn entitled(mirrors: &[Url], login: Login, options: Options) -> Result<Self, Error> {
+        Self::of(mirrors, Some(login), options)
+    }
+
+    fn of(mirrors: &[Url], mut login: Option<Login>, options: Options) -> Result<Self, Error> {
         if mirrors.is_empty() || mirrors.len() > MAX_MIRRORS {
             return Err(Error::Options(format!(
                 "a repository has 1 to {MAX_MIRRORS} mirrors, not {}",
@@ -158,6 +176,7 @@ impl Remote {
                 "each mirror must be asked at least once".to_owned(),
             ));
         }
+        let anyone = client(&options)?;
         let mut known: Vec<Mirror> = Vec::with_capacity(mirrors.len());
         for (rank, url) in mirrors.iter().enumerate() {
             let url = base(url)?;
@@ -167,25 +186,46 @@ impl Remote {
                     why: "is given twice".to_owned(),
                 });
             }
-            let registry = if url.scheme() == SCHEME {
-                let registry = Registry::new(&url, Access::Pull, None, options.request);
-                Some(registry.map_err(|why| Error::Url {
-                    url: url.to_string(),
-                    why,
-                })?)
-            } else {
-                None
+            let refused = |why: String| Error::Url {
+                url: url.to_string(),
+                why,
+            };
+            let mut asker = Asker::anyone(anyone.clone());
+            let registry = |credentials| {
+                Registry::new(&url, Access::Pull, credentials, options.request).map_err(refused)
+            };
+            // Only the first is told.
+            let registry = match (url.scheme() == SCHEME, login.take()) {
+                (true, None) => Some(registry(None)?),
+                (true, Some(Login::Registry(credentials))) => Some(registry(Some(credentials))?),
+                (true, Some(Login::Web { .. })) => {
+                    return Err(refused(
+                        "a registry takes a user name and password, not a token or certificate"
+                            .to_owned(),
+                    ));
+                }
+                (false, None) => None,
+                (false, Some(Login::Web { token, certificate })) => {
+                    asker = Asker::holder(token, certificate, &options)?;
+                    None
+                }
+                (false, Some(Login::Registry(_))) => {
+                    return Err(refused(
+                        "a web server takes a token or certificate, not a user name and password"
+                            .to_owned(),
+                    ));
+                }
             };
             known.push(Mirror {
                 url,
                 registry,
+                asker,
                 failing: AtomicBool::new(false),
                 rank: AtomicUsize::new(rank),
             });
         }
         let units = usize::try_from(MAX_HELD / HELD_UNIT).unwrap_or(Semaphore::MAX_PERMITS);
         Ok(Self(Arc::new(Inner {
-            client: client(&options)?,
             options,
             mirrors: known,
             held: Arc::new(Semaphore::new(units)),
@@ -298,7 +338,7 @@ impl Remote {
                 }
                 Err(failure) => {
                     // A mirror that is only behind has its other files.
-                    if !matches!(failure, Failure::Missing(_)) {
+                    if !matches!(failure, Failure::Missing(_) | Failure::Forbidden(_)) {
                         mirror.failing.store(true, Ordering::Relaxed);
                     }
                     tried.push((mirror.url.to_string(), failure.why()));
@@ -351,15 +391,21 @@ impl Inner {
     /// The file at `url`, in `metadata/` or `snapshots/` of the mirror at
     /// `base`. Always whole: a timestamp may be replaced between requests.
     async fn named(&self, base: &Url, url: &Url, time: Duration) -> Result<Vec<u8>, Failure> {
-        let mirror = self.mirrors.iter().find(|m| m.url == *base);
-        if let Some(registry) = mirror.and_then(|m| m.registry.as_ref()) {
+        let mirror = self
+            .mirrors
+            .iter()
+            .find(|m| m.url == *base)
+            .ok_or_else(|| Failure::Refused(format!("{base} isn't a mirror of it")))?;
+        if let Some(registry) = &mirror.registry {
             // Its name alone is its tag: none in one directory is in the
             // other.
             let tag = url.path().rsplit('/').next().unwrap_or_default();
-            return registry.named(&self.client, tag, MAX_FETCH, time).await;
+            return registry
+                .named(&mirror.asker.client, tag, MAX_FETCH, time)
+                .await;
         }
         let mut part = Part::default();
-        transfer(&self.client, url, &mut part, MAX_FETCH, time).await?;
+        transfer(&mirror.asker, url, &mut part, MAX_FETCH, time).await?;
         Ok(part.bytes)
     }
 
@@ -370,13 +416,13 @@ impl Inner {
         let start = Instant::now();
         match &mirror.registry {
             Some(registry) => {
-                let asked = registry.manifest(&self.client, "timestamp.json", time);
+                let asked = registry.manifest(&mirror.asker.client, "timestamp.json", time);
                 tokio::time::timeout(time, asked).await.ok()?.ok()?;
             }
             None => {
                 let url = mirror.url.join("metadata/timestamp.json").ok()?;
                 let mut part = Part::default();
-                transfer(&self.client, &url, &mut part, ordin_tuf::MAX_ROOT, time)
+                transfer(&mirror.asker, &url, &mut part, ordin_tuf::MAX_ROOT, time)
                     .await
                     .ok()?;
             }
@@ -403,11 +449,11 @@ impl Inner {
                 Some(registry) => {
                     let (place, max) = (&want.place, want.max);
                     registry
-                        .transfer(&self.client, place, part, max, time)
+                        .transfer(&mirror.asker.client, place, part, max, time)
                         .await
                 }
                 None => match mirror.url.join(&want.path) {
-                    Ok(url) => transfer(&self.client, &url, part, want.max, time).await,
+                    Ok(url) => transfer(&mirror.asker, &url, part, want.max, time).await,
                     Err(e) => Err(Failure::Refused(e.to_string())),
                 },
             };
@@ -439,6 +485,14 @@ impl Inner {
     }
 }
 
+/// Whether a repository may lack the metadata file at `url`: only a root
+/// after the first. Any other one a server won't give is there.
+fn may_not_be_there(url: &Url) -> bool {
+    let name = url.path().rsplit('/').next().unwrap_or_default();
+    name.strip_suffix(".root.json")
+        .is_some_and(|version| version != "1")
+}
+
 /// Fetches TUF metadata from one mirror: see [`Remote::metadata`].
 #[derive(Clone, Debug)]
 pub struct Metadata {
@@ -465,6 +519,7 @@ impl Metadata {
             match self.inner.named(&self.base, url, time).await {
                 Ok(bytes) => return Ok(Some(bytes)),
                 Err(Failure::Missing(_)) => return Ok(None),
+                Err(Failure::Forbidden(_)) if may_not_be_there(url) => return Ok(None),
                 Err(Failure::Broken(_)) if left > 0 => {}
                 Err(failure) => return Err(failure.why()),
             }

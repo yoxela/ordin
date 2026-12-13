@@ -155,16 +155,39 @@ pub struct RepoInitArgs {
     pub json: bool,
 }
 
-/// Who writes to a registry.
+/// Who reads or writes a registry.
 #[derive(Debug, Args)]
 pub struct RegistryArgs {
-    /// The user name to write to the registry as.
+    /// The user name to log in to the registry with.
     #[arg(long, value_name = "NAME", requires = "registry_password_file")]
     pub registry_user: Option<String>,
-    /// Read that user's password, or access token, from this file. Only
-    /// its owner may have any access to it.
+    /// Read that user's password, or access token, from this file. It must
+    /// belong to you or root, and nobody else may have any access to it.
     #[arg(long, value_name = "FILE", requires = "registry_user")]
     pub registry_password_file: Option<PathBuf>,
+}
+
+/// Who reads a repository that isn't public. Only the repository's own
+/// URL is told, never a `--mirror`.
+#[derive(Debug, Args)]
+pub struct LoginArgs {
+    /// Send the bearer token in this file to the repository's web server.
+    /// The file must belong to you or root, and nobody else may have any
+    /// access to it. No --mirror is sent it.
+    #[arg(long, value_name = "FILE")]
+    pub token_file: Option<PathBuf>,
+    /// Show the repository's web server the client certificate in this PEM
+    /// file, with any others that lead from it to a CA after it. No
+    /// --mirror is shown it.
+    #[arg(long, value_name = "FILE", requires = "client_key")]
+    pub client_cert: Option<PathBuf>,
+    /// The certificate's private key, a PEM file, not encrypted. It must
+    /// belong to you or root, and nobody else may have any access to it.
+    #[arg(long, value_name = "FILE", requires = "client_cert")]
+    pub client_key: Option<PathBuf>,
+    /// Who reads a registry. No `--mirror` is told.
+    #[command(flatten)]
+    pub registry: RegistryArgs,
 }
 
 /// `ordin repo push`.
@@ -360,6 +383,9 @@ pub struct RepoVerifyArgs {
     /// serves is trusted before it is checked.
     #[arg(long = "mirror", value_name = "URL")]
     pub mirrors: Vec<Url>,
+    /// Who reads it, if its own URL isn't public.
+    #[command(flatten)]
+    pub login: LoginArgs,
     /// Download the repository's files to this directory and leave them
     /// there, so that a check that was interrupted continues when it is
     /// run again. It is made, owner-only, if it isn't there. Without it,

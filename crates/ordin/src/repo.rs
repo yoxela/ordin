@@ -9,7 +9,7 @@
 //! its grants and keys, collects its garbage, copies it to a registry, and
 //! checks it as a host would.
 
-use std::fs::DirBuilder;
+use std::fs::{DirBuilder, File};
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
 use std::os::unix::fs::DirBuilderExt;
@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
-use ordin_fetch::{Credentials, Options, Remote, Url};
+use ordin_fetch::{
+    ClientCertificate, ClientKey, Credentials, Login, LoginError, Options, Remote, Token, Url,
+};
 use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
     Applied, Checked, Collected, Contents, Depth, Draft, Freshness, GrantKeys, GrantsSet,
@@ -25,11 +27,11 @@ use ordin_repo::{
     Published, Pushed, Retention, RoleKey, RootChange, RootPin, Target,
 };
 use ordin_sign::PublicKey;
-use zeroize::Zeroizing;
 
 use crate::cli::{
-    OnlineKeyArgs, RegistryArgs, RepoApplyArgs, RepoGcArgs, RepoGrantsArgs, RepoInitArgs,
-    RepoPublishArgs, RepoPushArgs, RepoRootArgs, RepoSignArgs, RepoTargetsArgs, RepoVerifyArgs,
+    LoginArgs, OnlineKeyArgs, RegistryArgs, RepoApplyArgs, RepoGcArgs, RepoGrantsArgs,
+    RepoInitArgs, RepoPublishArgs, RepoPushArgs, RepoRootArgs, RepoSignArgs, RepoTargetsArgs,
+    RepoVerifyArgs,
 };
 use crate::{files, keys, output, passphrase, sign, verify};
 
@@ -252,30 +254,72 @@ pub fn init(args: &RepoInitArgs) -> Result<Made> {
     })
 }
 
-/// The longest password or access token read, in bytes.
-const MAX_PASSWORD: u64 = 64 << 10;
+/// What `read` makes of the open file `path`, which holds `what`.
+fn credential<T>(
+    path: &Path,
+    what: &str,
+    read: impl FnOnce(&File) -> Result<T, LoginError>,
+) -> Result<T> {
+    let file = files::open_regular(path, &format!("{what} must be a regular file"))?;
+    read(&file).map_err(|e| {
+        let at = path.display();
+        match e {
+            LoginError::Mode { .. } => anyhow::anyhow!("{at}: {e}; run chmod 600 {at}"),
+            e => anyhow::anyhow!("{at}: {e}"),
+        }
+    })
+}
 
-/// The registry at `url`, to be written as `args` say.
-fn target(url: &Url, args: &RegistryArgs) -> Result<Target> {
-    let credentials = match (&args.registry_user, &args.registry_password_file) {
-        (Some(user), Some(path)) => {
-            let bytes = Zeroizing::new(files::read_secret(path, MAX_PASSWORD, "a password file")?);
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| anyhow::anyhow!("{}: isn't UTF-8 text", path.display()))?;
-            // An editor ends the line.
-            let text = text.strip_suffix('\n').unwrap_or(text);
-            let password = text.strip_suffix('\r').unwrap_or(text);
-            if password.is_empty() || password.contains(char::is_control) {
-                bail!("{}: a password is one line, and not empty", path.display());
-            }
-            Some(Credentials {
-                user: user.clone(),
-                password: Zeroizing::new(password.to_owned()),
-            })
+/// Who `args` say logs in to a registry, if anyone.
+fn registry_login(args: &RegistryArgs) -> Result<Option<Credentials>> {
+    let (Some(user), Some(path)) = (&args.registry_user, &args.registry_password_file) else {
+        return Ok(None);
+    };
+    credential(path, "a password file", |file| {
+        Credentials::read(user.clone(), file)
+    })
+    .map(Some)
+}
+
+/// Who `args` say reads the repository at `url`, if anyone. What can't be
+/// for such a URL is refused before any file is read.
+fn login(url: &Url, args: &LoginArgs) -> Result<Option<Login>> {
+    let web = args.token_file.is_some() || args.client_cert.is_some();
+    let registry = args.registry.registry_user.is_some();
+    if url.scheme() == "oci" {
+        if web {
+            bail!(
+                "--token-file, --client-cert and --client-key are for a web server, at an https:// URL"
+            );
+        }
+        return Ok(registry_login(&args.registry)?.map(Login::Registry));
+    }
+    if registry {
+        bail!("--registry-user and --registry-password-file are for a registry, at an oci:// URL");
+    }
+    if !web {
+        return Ok(None);
+    }
+    let token = args
+        .token_file
+        .as_deref()
+        .map(|path| credential(path, "a token file", Token::read))
+        .transpose()?;
+    let certificate = match (&args.client_cert, &args.client_key) {
+        (Some(certificate), Some(key)) => {
+            let key = credential(key, "a private key file", ClientKey::read)?;
+            Some(credential(certificate, "a certificate file", |file| {
+                ClientCertificate::read(file, &key)
+            })?)
         }
         _ => None,
     };
-    Ok(Target::new(url, credentials, Options::default())?)
+    Ok(Some(Login::Web { token, certificate }))
+}
+
+/// The registry at `url`, to be written as `args` say.
+fn target(url: &Url, args: &RegistryArgs) -> Result<Target> {
+    Ok(Target::new(url, registry_login(args)?, Options::default())?)
 }
 
 /// Runs `ordin repo push`.
@@ -405,7 +449,8 @@ fn url(repository: &Path) -> Result<Option<Url>> {
 /// # Errors
 ///
 /// A URL isn't one a repository can be at, `--mirror` or `--download-dir`
-/// is given for a directory, the `--trusted-root` file isn't a trusted root, no temporary directory
+/// or a credential is given for a directory, a credential isn't for such a
+/// URL or its file couldn't be read, the `--trusted-root` file isn't a trusted root, no temporary directory
 /// could be made, or the repository doesn't verify.
 pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
     let sigstore = verify::trusted_root(args.trusted_root.as_deref())?;
@@ -429,11 +474,15 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
         Depth::Packages
     };
     let checked = if let Some(url) = url(&args.repository)? {
+        let login = login(&url, &args.login)?;
         let mirrors: Vec<Url> = std::iter::once(url)
             .chain(args.mirrors.iter().cloned())
             .collect();
         ordin_repo::verify_remote(
-            &Remote::new(&mirrors, Options::default())?,
+            &match login {
+                Some(login) => Remote::entitled(&mirrors, login, Options::default())?,
+                None => Remote::new(&mirrors, Options::default())?,
+            },
             args.download_dir.as_deref(),
             &state,
             &args.root,
@@ -445,6 +494,18 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
         if !args.mirrors.is_empty() || args.download_dir.is_some() {
             bail!(
                 "{}: is a directory's path; --mirror and --download-dir are for a repository at a URL",
+                args.repository.display()
+            );
+        }
+        let LoginArgs {
+            token_file,
+            client_cert,
+            registry,
+            ..
+        } = &args.login;
+        if token_file.is_some() || client_cert.is_some() || registry.registry_user.is_some() {
+            bail!(
+                "{}: is a directory's path; credentials are for a repository at a URL",
                 args.repository.display()
             );
         }

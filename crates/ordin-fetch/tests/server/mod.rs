@@ -15,12 +15,14 @@ use std::time::Duration;
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::PrivateKeyDer;
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use rustls::server::WebPkiClientVerifier;
+use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
 /// A certificate authority that exists only for one test.
 pub struct Ca {
     der: Vec<u8>,
-    issuer: Issuer<'static, KeyPair>,
+    /// What it signs with.
+    pub issuer: Issuer<'static, KeyPair>,
 }
 
 impl Ca {
@@ -41,19 +43,31 @@ impl Ca {
         self.der.clone()
     }
 
-    /// TLS for a server that is `localhost`.
-    fn tls(&self) -> Arc<ServerConfig> {
+    /// TLS for a server that is `localhost`. It asks every client for a
+    /// certificate of this CA's, and ends the connection without one if it
+    /// is `strict`.
+    fn tls(&self, strict: bool) -> Arc<ServerConfig> {
         let key = KeyPair::generate().unwrap();
         let cert = CertificateParams::new(vec!["localhost".to_owned()])
             .unwrap()
             .signed_by(&key, &self.issuer)
             .unwrap();
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots.add(self.der().into()).unwrap();
+        let clients =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider));
+        let clients = if strict {
+            clients
+        } else {
+            clients.allow_unauthenticated()
+        };
+        let clients = clients.build().unwrap();
         Arc::new(
             ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .unwrap()
-                .with_no_client_auth()
+                .with_client_cert_verifier(clients)
                 .with_single_cert(
                     vec![cert.der().clone()],
                     PrivateKeyDer::Pkcs8(key.serialize_der().into()),
@@ -78,6 +92,9 @@ pub struct Request {
     pub to: Option<usize>,
     /// The `Authorization` header.
     pub authorization: Option<String>,
+    /// Whether the client showed a certificate, which every one is asked
+    /// for.
+    pub certificate: bool,
     /// What was sent.
     pub body: Vec<u8>,
     /// How many requests for this path came before.
@@ -140,11 +157,21 @@ pub struct Server {
 impl Server {
     /// Answers every request as `handler` says.
     pub fn start(ca: &Ca, handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
+        Self::with(ca, false, handler)
+    }
+
+    /// As [`Server::start`]. If it is `strict`, a client without a
+    /// certificate has its connection ended before it can ask.
+    pub fn with(
+        ca: &Ca,
+        strict: bool,
+        handler: impl Fn(&Request) -> Reply + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let stopped = Arc::new(AtomicBool::new(false));
         let log = Arc::new(Mutex::new(Vec::new()));
-        let tls = ca.tls();
+        let tls = ca.tls(strict);
         let handler: Arc<Handler> = Arc::new(handler);
         let (stop, requests) = (Arc::clone(&stopped), Arc::clone(&log));
         thread::spawn(move || {
@@ -242,6 +269,7 @@ fn answer(
         from: range.and_then(|(from, _)| from.parse().ok()),
         to: range.and_then(|(_, to)| to.parse().ok()),
         authorization: headers.get("authorization").map(|&a| a.to_owned()),
+        certificate: reader.get_ref().conn.peer_certificates().is_some(),
         body: vec![0; length],
         before: 0,
     };

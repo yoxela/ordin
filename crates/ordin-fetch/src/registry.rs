@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 
 use crate::challenge::Challenge;
 use crate::http::{Failure, Part, Window, may_pass, range, reason, receive};
+use crate::login::Credentials;
 
 /// The scheme of a registry's URL.
 pub(crate) const SCHEME: &str = "oci";
@@ -48,21 +49,6 @@ const MAX_KEPT: usize = 32 << 20;
 /// together, the `/` between them included: what the OCI distribution
 /// specification says clients take.
 const MAX_REFERENCE: usize = 255;
-
-/// The name and password, or token, a person has for a registry.
-#[derive(Clone)]
-pub struct Credentials {
-    /// The name.
-    pub user: String,
-    /// The password.
-    pub password: Zeroizing<String>,
-}
-
-impl fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Credentials(..)")
-    }
-}
 
 /// Where a file is in a registry.
 #[derive(Clone, Debug, PartialEq, Eq)]

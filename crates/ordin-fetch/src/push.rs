@@ -21,7 +21,8 @@ use tokio::task::JoinSet;
 use url::Url;
 
 use crate::http::{Failure, client, sender};
-use crate::registry::{Access, Credentials, Registry, SCHEME, blob, failure, location};
+use crate::login::Credentials;
+use crate::registry::{Access, Registry, SCHEME, blob, failure, location};
 use crate::{Error, Options, mirrors};
 
 /// A blob's bytes, a piece at a time.
