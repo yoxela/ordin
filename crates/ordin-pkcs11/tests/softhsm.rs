@@ -239,6 +239,25 @@ mod tokens {
         assert_eq!(key.public_key(), public);
     });
 
+    softhsm_test!(a_module_is_finalized_with_its_last_key, {
+        setup(|c| token(c, "ordin"));
+        // A handle of its own keeps the library loaded, so what the module
+        // leaves initialized stays so, whether or not unloading the library
+        // would reset it. It is only initialized once the module is gone.
+        let held = Pkcs11::new(module_path()).unwrap();
+        let args = || CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK);
+        let module = load();
+        let public = generate(&module, "pkcs11:object=k", Kind::Ed25519);
+        let key = module.key(&uri("pkcs11:object=k"), &mut pin).unwrap();
+        drop(module);
+        // The key still needs the module.
+        assert!(held.initialize(args()).is_err());
+        assert!(public.verifies_tuf(b"{}", &key.sign(b"{}").unwrap()));
+        drop(key);
+        held.initialize(args()).unwrap();
+        held.finalize().unwrap();
+    });
+
     softhsm_test!(a_key_made_by_ordin_can_never_leave_the_token, {
         setup(|c| token(c, "ordin"));
         let module = load();
