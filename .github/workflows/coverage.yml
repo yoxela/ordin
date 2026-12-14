@@ -79,16 +79,14 @@ jobs:
       - name: Install dosfstools
         run: |
           set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends dosfstools
+          scripts/ci/apt-install.sh dosfstools
           echo "ORDIN_TEST_IMAGE_TOOLS_REQUIRED=1" >> "$GITHUB_ENV"
       # Hardware keys are tested against SoftHSM (ORD-313). Its tests fail,
       # never skip, without it.
       - name: Install SoftHSM
         run: |
           set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends softhsm2
+          scripts/ci/apt-install.sh softhsm2
           module=/usr/lib/softhsm/libsofthsm2.so
           test -f "$module"
           command -v softhsm2-util
