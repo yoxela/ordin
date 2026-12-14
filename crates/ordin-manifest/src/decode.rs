@@ -11,6 +11,7 @@ use std::str::FromStr;
 
 use ordin_core::{Atom, Digest, Facet, FilePath, PackageName, Soname};
 use ordin_depexpr::{Expr, Requirement};
+use ordin_tree::TreePath;
 use ordin_version::Version;
 
 use crate::error::{Error, ErrorKind, Path, Segment};
@@ -841,14 +842,16 @@ impl Decoder {
         Ok(out)
     }
 
-    fn updates(&mut self, v: &Value, p: &Path) -> R<BTreeMap<Facet, Vec<FilePath>>> {
+    fn updates(&mut self, v: &Value, p: &Path) -> R<BTreeMap<Facet, Vec<TreePath>>> {
         let mut o = Obj::new(v, p)?;
         let (removes, rp) = o.req(self, "removes")?;
         let mut out = BTreeMap::new();
         for (key, value) in map(removes, &rp)? {
             let at = rp.entry(key);
             let facet: Facet = key.parse().or_else(|e| invalid(&at, e))?;
-            out.insert(facet, paths(value, &at)?);
+            // A tree's path, not a `file:` path: an update removes whatever
+            // its base's tree holds.
+            out.insert(facet, set(value, &at, parse::<TreePath>)?);
         }
         o.finish(self)?;
         Ok(out)

@@ -317,17 +317,33 @@ mod cli {
             "{}",
             stdout(&o)
         );
-        // An update that only removes carries an empty tree.
+        // An update that only removes carries an empty tree. It removes any
+        // path the base's tree holds, though `file:` couldn't name it.
         fs::remove_file(root.join("usr/share/hello/new")).unwrap();
         fs::remove_file(d.join("base.ordin")).unwrap();
-        write(&root, "usr/share/hello/gone", b"gone\n", 0o644);
+        let gone = "usr/share/hello/My File (old).txt";
+        write(&root, gone, b"gone\n", 0o644);
         pack_base(d);
-        fs::remove_file(root.join("usr/share/hello/gone")).unwrap();
+        fs::remove_file(root.join(gone)).unwrap();
         let o = pack_update(d, &["--update-level", "1", "--json", "-o", "only.ordin"]);
         assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
         let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
         assert_eq!(v["removes"], 1);
         assert_eq!(v["facets"]["runtime"]["size"], 0);
+        let o = ordin(d, &["show", "only.ordin", "--json"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let shown: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(
+            shown["manifest"]["updates"],
+            serde_json::json!({ "removes": { "runtime": [format!("/{gone}")] } })
+        );
+        let o = ordin(d, &["show", "only.ordin"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert!(
+            stdout(&o).contains(&format!("runtime: /{gone}")),
+            "{}",
+            stdout(&o)
+        );
     }
 
     #[test]

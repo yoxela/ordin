@@ -85,7 +85,7 @@ fn kept_paths(kept: &BTreeMap<Facet, Kept>) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-fn removed_paths(removes: &BTreeMap<Facet, Vec<FilePath>>) -> Vec<(String, Vec<String>)> {
+fn removed_paths(removes: &BTreeMap<Facet, Vec<TreePath>>) -> Vec<(String, Vec<String>)> {
     removes
         .iter()
         .map(|(f, p)| (f.to_string(), p.iter().map(ToString::to_string).collect()))
@@ -309,28 +309,19 @@ fn a_file_that_moves_facet_is_removed_from_one_and_carried_in_the_other() {
 }
 
 #[test]
-fn a_removed_path_a_manifest_can_not_name_is_refused() {
-    let base = facets(vec![(
-        "runtime",
-        tree(vec![
-            dir("/usr"),
-            file("/usr/a b", b"x"),
-            file("/usr/c", b"c"),
-        ]),
-    )]);
+fn any_path_a_tree_holds_can_be_removed() {
+    // Not one of these is a `file:` path; each is a tree's.
+    let odd = ["/usr/a b", "/usr/f(x)=[1,2]", "/usr/r\u{e9}sum\u{e9}"];
+    let mut entries = vec![dir("/usr"), file("/usr/c", b"c")];
+    entries.extend(odd.iter().map(|p| file(p, b"x")));
+    let base = facets(vec![("runtime", tree(entries))]);
     let new = facets(vec![(
         "runtime",
         tree(vec![dir("/usr"), file("/usr/c", b"c")]),
     )]);
-    let e = delta(&base, &new).unwrap_err();
-    assert!(
-        matches!(&e, PackError::Removes { path, .. } if path == "/usr/a b"),
-        "{e}"
-    );
-    assert!(
-        e.to_string().starts_with(
-            "/usr/a b: the base has it and the update doesn't, but updates.removes can't list it: "
-        ),
-        "{e}"
-    );
+    let Delta { kept, removes } = delta(&base, &new).unwrap();
+    assert!(kept.is_empty());
+    let mut expected: Vec<&str> = odd.to_vec();
+    expected.sort_unstable();
+    assert_eq!(removed_paths(&removes), [owned("runtime", &expected)]);
 }
