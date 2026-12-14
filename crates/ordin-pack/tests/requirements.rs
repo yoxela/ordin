@@ -718,6 +718,7 @@ mod requirements {
             signer: None,
             commit: None,
             declared: ordin_recipe::Declared::default(),
+            update_of: None,
         }
     }
 

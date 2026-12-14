@@ -102,6 +102,19 @@ impl Version {
     pub fn update(&self) -> u32 {
         self.update
     }
+
+    /// The same version at update level `level`: an update package's
+    /// version from its base's, or with 0, a base's from an update's.
+    /// `None` for a level above 0 on a version without a release, which
+    /// can't have one: `+uN` would read back as part of the upstream
+    /// version.
+    #[must_use]
+    pub fn with_update(&self, level: u32) -> Option<Self> {
+        (level == 0 || self.release.is_some()).then(|| Self {
+            update: level,
+            ..self.clone()
+        })
+    }
 }
 
 impl FromStr for Version {
@@ -256,6 +269,17 @@ mod tests {
             v.release().map(str::to_owned),
             v.update(),
         )
+    }
+
+    #[test]
+    fn an_update_level_is_set_only_with_a_release() {
+        let base = v("1:1.27.3-2");
+        let update = base.with_update(3).unwrap();
+        assert_eq!(update.to_string(), "1:1.27.3-2+u3");
+        assert_eq!(parts(&update.to_string()), parts("1:1.27.3-2+u3"));
+        assert_eq!(update.with_update(0).unwrap().to_string(), "1:1.27.3-2");
+        assert_eq!(v("1.0").with_update(1), None);
+        assert_eq!(v("1.0").with_update(0).unwrap().to_string(), "1.0");
     }
 
     #[test]

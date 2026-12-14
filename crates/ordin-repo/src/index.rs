@@ -218,6 +218,19 @@ pub struct Shard {
     pub supplements: BTreeMap<String, Vec<Entry>>,
 }
 
+/// The updates of `base` among `entries` (ORD-340): update packages with
+/// its name and architecture whose version is its version at an update
+/// level, highest level first. None if `base` is itself an update.
+#[must_use]
+pub fn updates_of<'e>(
+    base: &Entry,
+    entries: impl IntoIterator<Item = &'e Entry>,
+) -> Vec<&'e Entry> {
+    let mut updates: Vec<&Entry> = entries.into_iter().filter(|e| base.is_base_of(e)).collect();
+    updates.sort_by(|a, b| b.identity.version.cmp(&a.identity.version));
+    updates
+}
+
 /// The shard a key belongs in: the first byte of its BLAKE3 digest.
 #[must_use]
 pub fn shard_of(key: &str) -> u8 {
@@ -518,6 +531,33 @@ impl Entry {
     #[must_use]
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// Whether it is an update package (ORD-340), as its `kind` says.
+    #[must_use]
+    pub fn is_update(&self) -> bool {
+        matches!(self.fields.get("kind"), Some(Value::Str(kind)) if kind == "update")
+    }
+
+    /// The base an update package applies on: its name and architecture,
+    /// and its version without the update level. `None` if it isn't an
+    /// update.
+    #[must_use]
+    pub fn base(&self) -> Option<Identity> {
+        if !self.is_update() {
+            return None;
+        }
+        Some(Identity {
+            version: self.identity.version.with_update(0)?,
+            ..self.identity.clone()
+        })
+    }
+
+    /// Whether it is the base `update` applies on: a package that isn't an
+    /// update, with the name, version and architecture `update` names.
+    #[must_use]
+    pub fn is_base_of(&self, update: &Self) -> bool {
+        !self.is_update() && update.base().is_some_and(|base| base == self.identity)
     }
 
     /// The keys the package is listed under as supplementing: each atom

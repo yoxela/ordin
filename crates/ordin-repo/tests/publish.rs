@@ -109,6 +109,17 @@ mod publish {
         licensed(name, version, files, extra, &BTreeMap::new(), keys)
     }
 
+    /// As [`package`], an update at `level` on that package (ORD-340).
+    fn update(
+        name: &str,
+        version: &str,
+        level: u32,
+        files: Vec<(Entry, Vec<u8>)>,
+        keys: &[&SecretKey],
+    ) -> Vec<u8> {
+        made(name, version, level, files, "", &BTreeMap::new(), keys)
+    }
+
     /// As [`package`], with the license texts `licenses` by SPDX ID, all of
     /// them its license; none is `NONE`.
     fn licensed(
@@ -119,6 +130,23 @@ mod publish {
         licenses: &BTreeMap<String, Vec<u8>>,
         keys: &[&SecretKey],
     ) -> Vec<u8> {
+        made(name, version, 0, files, extra, licenses, keys)
+    }
+
+    /// A package, a base, or an update at `level` if it isn't 0.
+    fn made(
+        name: &str,
+        version: &str,
+        level: u32,
+        files: Vec<(Entry, Vec<u8>)>,
+        extra: &str,
+        licenses: &BTreeMap<String, Vec<u8>>,
+        keys: &[&SecretKey],
+    ) -> Vec<u8> {
+        let (kind, level) = match level {
+            0 => ("base", String::new()),
+            n => ("update", format!(r#","update":{n}"#)),
+        };
         let license = if licenses.is_empty() {
             r#"{"spdx":"NONE"}"#.to_owned()
         } else {
@@ -142,7 +170,7 @@ mod publish {
         );
         let tree = Tree::new(files.into_iter().map(|(e, _)| e).collect()).unwrap();
         let manifest = Manifest::from_json(&format!(
-            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"{version}","release":"1"}},"kind":"base","arch":"x86_64","summary":"A test package","license":{license},{extra}"facets":{{"runtime":{{"tree":"{}","size":{size}}}}}}}"#,
+            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"{version}","release":"1"{level}}},"kind":"{kind}","arch":"x86_64","summary":"A test package","license":{license},{extra}"facets":{{"runtime":{{"tree":"{}","size":{size}}}}}}}"#,
             tree.digest().unwrap(),
         ))
         .unwrap();
@@ -579,6 +607,57 @@ mod publish {
                 fs::copy(entry.path(), &target).unwrap();
             }
         }
+    }
+
+    /// The file of `web` 1.0-1's update at `level`, whose one file is new.
+    fn web_update(repo: &Repo, version: &str, level: u32) -> PathBuf {
+        let files = vec![file("/web.txt", format!("{version}+u{level}").as_bytes())];
+        let bytes = update("web", version, level, files, &[&repo.signer]);
+        repo.add(&format!("web-{version}+u{level}.ordin"), &bytes)
+    }
+
+    #[test]
+    fn an_update_is_published_only_with_its_base() {
+        let repo = Repo::new();
+        let base = web(&repo, "1.0", 1, &[&repo.signer]);
+        let one = web_update(&repo, "1.0", 1);
+        // Without its base, it is refused, and nothing is written.
+        let before = repo.files();
+        let e = repo.publish(std::slice::from_ref(&one), 1).unwrap_err();
+        assert!(matches!(e, Error::Refused { .. }), "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{}: it is an update on web 1.0-1 for x86_64, which the repository hasn't got; publish the base first, or with it",
+                one.display()
+            )
+        );
+        assert_eq!(repo.files(), before);
+        // With it, given before or after it, it is published.
+        for base_first in [true, false] {
+            let other = Repo::new();
+            let mut files = [
+                web(&other, "1.0", 1, &[&other.signer]),
+                web_update(&other, "1.0", 1),
+            ];
+            if !base_first {
+                files.reverse();
+            }
+            assert_eq!(other.publish(&files, 1).unwrap().total, 2);
+        }
+        // Or once the base is there.
+        repo.publish(std::slice::from_ref(&base), 1).unwrap();
+        assert_eq!(repo.publish(&[one], 2).unwrap().total, 2);
+        // An update on a version the repository hasn't got is refused,
+        // though a base of that name is there.
+        let other = web_update(&repo, "2.0", 1);
+        let e = repo.publish(&[other], 3).unwrap_err();
+        assert!(
+            e.to_string().contains(
+                "it is an update on web 2.0-1 for x86_64, which the repository hasn't got"
+            ),
+            "{e}"
+        );
     }
 
     #[test]
@@ -2240,6 +2319,41 @@ mod publish {
             check(&repo).unwrap();
         }
 
+        /// The entry of `web` at `version` in the current snapshot.
+        fn web_entry(repo: &Repo, version: &str) -> IndexEntry {
+            repo.shard("web").keys["web"]
+                .iter()
+                .find(|e| e.identity().version.to_string() == version)
+                .unwrap()
+                .clone()
+        }
+
+        #[test]
+        fn an_update_is_checked_against_its_base() {
+            let repo = Repo::new();
+            let base = web(&repo, "1.0", 1, &[&repo.signer]);
+            let (one, two) = (web_update(&repo, "1.0", 1), web_update(&repo, "1.0", 2));
+            repo.publish(&[base, one, two], 1).unwrap();
+            let checked = check(&repo).unwrap();
+            assert_eq!((checked.packages, checked.updates), (3, 2));
+            let (update, other) = (web_entry(&repo, "1.0-1+u2"), web_entry(&repo, "1.0-1+u1"));
+            // A thief of the online keys lists an update without its base.
+            recraft(&repo, &[("web", &update)], 1);
+            assert_eq!(
+                refusal(check(&repo).unwrap_err(), &update),
+                "it is an update on web 1.0-1 for x86_64, which the snapshot hasn't got"
+            );
+            // Or with another update of it, but not it.
+            recraft(&repo, &[("web", &other), ("web", &update)], 2);
+            let e = check(&repo).unwrap_err().to_string();
+            assert!(
+                e.ends_with(
+                    "it is an update on web 1.0-1 for x86_64, which the snapshot hasn't got"
+                ),
+                "{e}"
+            );
+        }
+
         #[test]
         fn a_thief_of_the_online_keys_cant_list_a_package_outside_its_grants() {
             let repo = Repo::new();
@@ -2279,8 +2393,10 @@ mod publish {
             assert!(changed.is_err());
             let mut fields = web.fields.clone();
             fields.insert(
-                "kind".to_owned(),
-                ordin_core::json::Value::Str("update".to_owned()),
+                "conflicts".to_owned(),
+                ordin_core::json::Value::Array(vec![ordin_core::json::Value::Str(
+                    "sshd".to_owned(),
+                )]),
             );
             let changed = IndexEntry::new(
                 (web.manifest, web.manifest_size),

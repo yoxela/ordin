@@ -671,6 +671,28 @@ pub fn publish(
             });
         }
     }
+    // An update applies only on its base, which must be published already
+    // or with it (ORD-340).
+    for package in &packages {
+        let Some(base) = package.entry.base() else {
+            continue;
+        };
+        let there = shard(out, &index, &mut shards, shard_of(&base.name))?
+            .keys
+            .get(&base.name)
+            .into_iter()
+            .flatten()
+            .chain(packages.iter().map(|p| &p.entry))
+            .any(|e| e.is_base_of(&package.entry));
+        if !there {
+            return Err(refused(
+                &package.file,
+                format!(
+                    "it is an update on {base}, which the repository hasn't got; publish the base first, or with it"
+                ),
+            ));
+        }
+    }
     let total = index.packages.saturating_add(packages.len() as u64);
     if total > MAX_PACKAGES {
         return Err(Error::Repo(format!(

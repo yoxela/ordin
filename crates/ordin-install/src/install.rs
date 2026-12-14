@@ -49,7 +49,7 @@ use ordin_store::{RefName, Store, Verity};
 use rustix::fs::{self as sys, AtFlags, FileType, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
 
-use crate::{Error, Imported, Resolved, Source};
+use crate::{Error, Imported, Resolved, Source, Update};
 
 /// Where the store is below a system's root.
 pub const STORE: &str = "var/lib/ordin";
@@ -109,6 +109,9 @@ pub struct Installed {
     pub etc: usize,
     /// How it was done.
     pub options: Options,
+    /// The update packages found for the packages installed, which aren't
+    /// applied yet (ORD-432).
+    pub updates: Vec<Update>,
 }
 
 /// Whether a directory owned by `uid` may be trusted by user `me`: it is
@@ -390,6 +393,7 @@ pub fn install_at(
         imported,
         etc: plan.entries().count(),
         options,
+        updates: resolved.updates,
     })
 }
 

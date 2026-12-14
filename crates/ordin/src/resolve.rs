@@ -21,7 +21,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use ordin_core::json::{self, Value};
 use ordin_core::{Arch, Digest};
 use ordin_fetch::Url;
-use ordin_install::{Error as InstallError, LocalDir, Skipped, Source, Trust};
+use ordin_install::{Error as InstallError, LocalDir, Skipped, Source, Trust, Update};
+use ordin_manifest::Kind;
 use ordin_plan::Lock;
 use ordin_repo::{PassedOver, Snapshot, Stale};
 use ordin_sign::{Pin, PublicKey, TrustedRoot};
@@ -94,9 +95,12 @@ pub enum Outcome {
     /// The request is met.
     Resolved {
         /// The lock.
-        lock: Lock,
+        lock: Box<Lock>,
         /// The lock in its canonical JSON.
         json: Value,
+        /// The update packages found for the packages chosen, which
+        /// aren't applied yet.
+        updates: Vec<Update>,
     },
     /// It can't be: the solver's explanation.
     Unsolvable(String),
@@ -194,7 +198,13 @@ pub fn with_source<T>(
             let done = run(&Source::Dir(&dir, trust), &request)?;
             let origin = Origin::Dir {
                 from: from.clone(),
-                offered: dir.packages().len(),
+                // Update packages aren't offered, until ORD-432 applies
+                // them on their bases.
+                offered: dir
+                    .packages()
+                    .iter()
+                    .filter(|p| p.manifest.kind != Kind::Update)
+                    .count(),
                 skipped: dir.skipped().to_vec(),
             };
             Ok((origin, done))
@@ -227,15 +237,19 @@ pub fn with_source<T>(
     }
 }
 
-/// A lock and its canonical JSON.
+/// A lock, its canonical JSON, and the updates found for it.
 ///
 /// # Errors
 ///
 /// The lock breaks a rule of its format.
-pub fn resolved(lock: Lock) -> Result<Outcome> {
+pub fn resolved(lock: Lock, updates: Vec<Update>) -> Result<Outcome> {
     let bytes = lock.to_canonical_bytes()?;
     let json = json::parse(std::str::from_utf8(&bytes)?)?;
-    Ok(Outcome::Resolved { lock, json })
+    Ok(Outcome::Resolved {
+        lock: Box::new(lock),
+        json,
+        updates,
+    })
 }
 
 /// Runs `ordin resolve`.
@@ -248,7 +262,7 @@ pub fn resolved(lock: Lock) -> Result<Outcome> {
 pub fn run(args: &ResolveArgs) -> Result<Resolution> {
     let (origin, outcome) = with_source(&args.request, |source, request| {
         match source.resolve(request) {
-            Ok(resolution) => resolved(resolution.lock),
+            Ok(resolution) => resolved(resolution.lock, resolution.updates),
             Err(InstallError::Solve(SolveError::Unsolvable(why))) => Ok(Outcome::Unsolvable(why)),
             Err(e) => Err(e.into()),
         }

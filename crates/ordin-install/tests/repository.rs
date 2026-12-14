@@ -111,6 +111,22 @@ mod repository {
         extra: &str,
         key: &SecretKey,
     ) -> Vec<u8> {
+        made(name, arch, 0, files, extra, key)
+    }
+
+    /// As [`package`], an update at `level` if it isn't 0 (ORD-340).
+    fn made(
+        name: &str,
+        arch: &str,
+        level: u32,
+        files: &[(&str, Vec<u8>)],
+        extra: &str,
+        key: &SecretKey,
+    ) -> Vec<u8> {
+        let (kind, update) = match level {
+            0 => ("base", String::new()),
+            n => ("update", format!(r#","update":{n}"#)),
+        };
         let debug = [("debug", noise(name.len() as u8, 900))];
         let text = format!("The license of {name}.\n").into_bytes();
         let trees: BTreeMap<Facet, Tree> = [("debug", tree(&debug)), ("runtime", tree(files))]
@@ -125,7 +141,7 @@ mod repository {
         let size = |files: &[(&str, Vec<u8>)]| files.iter().map(|(_, b)| b.len()).sum::<usize>();
         let digest = |f: &str| trees[&f.parse::<Facet>().unwrap()].digest().unwrap();
         let manifest = Manifest::from_json(&format!(
-            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"1","release":"1"}},"kind":"base","arch":"{arch}","summary":"A test package","license":{{"spdx":"MIT","texts":{{"MIT":"{}"}}}},{extra}"facets":{{"debug":{{"default":false,"tree":"{}","size":{}}},"runtime":{{"tree":"{}","size":{}}}}}}}"#,
+            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"1","release":"1"{update}}},"kind":"{kind}","arch":"{arch}","summary":"A test package","license":{{"spdx":"MIT","texts":{{"MIT":"{}"}}}},{extra}"facets":{{"debug":{{"default":false,"tree":"{}","size":{}}},"runtime":{{"tree":"{}","size":{}}}}}}}"#,
             Digest::blake3(&text),
             digest("debug"),
             size(&debug),
@@ -574,6 +590,68 @@ mod repository {
             local.snapshot = remote.snapshot.clone();
             assert_eq!(remote, local, "{requires:?}");
         }
+    }
+
+    #[test]
+    fn updates_are_found_for_what_is_chosen_and_never_installed() {
+        let f = Fixture::new();
+        let lib = [("lib", noise(2, 200))];
+        let fixed = |level: u8| [("lib", noise(20 + level, 200))];
+        let update = |name: &str, level: u32| {
+            let files = fixed(u8::try_from(level).unwrap());
+            made(name, "x86_64", level, &files, "", &f.signer)
+        };
+        f.publish(&[
+            (
+                "web",
+                f.package("web", &[("web", noise(1, 500))], r#""requires":["lib"],"#),
+            ),
+            ("lib", f.package("lib", &lib, "")),
+            ("lib-u1", update("lib", 1)),
+            ("lib-u2", update("lib", 2)),
+            ("other", f.package("other", &[("other", noise(3, 200))], "")),
+            ("other-u1", update("other", 1)),
+        ]);
+        let server = Server::directory(&f.ca, f.path("repo"));
+        let request = request(&["web"]);
+        let remote = f.opened(&server, |s| {
+            let r = s.resolve(&request).unwrap();
+            (r.lock, r.updates)
+        });
+        let local = f.local(|s| s.resolve(&request).unwrap().updates);
+        let listed: Vec<String> = remote
+            .1
+            .iter()
+            .map(|u| format!("{} {}", u.name, u.version))
+            .collect();
+        assert_eq!(listed, ["lib 1-1+u2", "lib 1-1+u1"]);
+        assert_eq!(remote.1, local);
+        let names: Vec<String> = remote
+            .0
+            .packages
+            .iter()
+            .map(|p| p.name.to_string())
+            .collect();
+        assert_eq!(names, ["lib", "web"]);
+        assert!(
+            remote
+                .0
+                .packages
+                .iter()
+                .all(|p| p.version.to_string() == "1-1")
+        );
+        // Asked for by itself, an update can't be installed.
+        let e = f.opened(&server, |s| s.resolve(&request_of_update()).unwrap_err());
+        assert!(matches!(e, Error::Solve(_)), "{e}");
+        let root = f.root("host");
+        let installed = f.install(&server, &root, &["web"]).unwrap();
+        assert_eq!(installed.updates, local);
+        assert_eq!(installed.lock, remote.0);
+    }
+
+    /// A request for an update package alone: `lib` at its update 2.
+    fn request_of_update() -> Request {
+        request(&["lib = 1-1+u2"])
     }
 
     /// The numbers of the shards `server` was asked for, of the current

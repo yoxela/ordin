@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use ordin_manifest::Presentation;
-use ordin_pack::{Output, PackError, PackOptions, Packed};
+use ordin_pack::{Output, PackError, PackOptions, Packed, UpdateOf};
 use ordin_sign::{PublicKey, SecretKey};
 use ordin_tree::chunk::ChunkParams;
 use ordin_version::Version;
@@ -118,39 +118,53 @@ pub fn run(args: &PackArgs) -> Result<Report> {
     let used = recipe::read(args.manifest.as_deref(), args.no_manifest)?;
     let package = used.as_ref().map(|u| &u.recipe.package);
     let from_recipe = |field: fn(&ordin_recipe::Package) -> Option<String>| package.and_then(field);
+    let update_of = match (&args.update_of, args.update_level) {
+        (Some(file), Some(level)) => Some(UpdateOf::read(file, level)?),
+        _ => None,
+    };
+    let base = update_of.as_ref().map(|u| &u.base);
     let Some(name) = args
         .name
         .clone()
         .or_else(|| package.and_then(|p| p.name.clone()))
+        .or_else(|| base.map(|b| b.name.clone()))
     else {
         return Err(Usage(
             "the package has no name: give --name, or name in the recipe's [package]".to_owned(),
         )
         .into());
     };
-    let (upstream, commit) = match (args.version_from, &args.version) {
-        (Some(VersionFrom::Git), _) => {
-            let made =
-                ordin_pack::git::version(Path::new(".")).context("making the version from git")?;
-            (made.upstream, Some(made.commit))
+    // An update's version is its base's, unless a recipe says another,
+    // which the update then refuses.
+    let (version, commit) = match base {
+        Some(base) if from_recipe(|p| p.version.clone()).is_none() => (base.version.clone(), None),
+        _ => {
+            let (upstream, commit) = match (args.version_from, &args.version) {
+                (Some(VersionFrom::Git), _) => {
+                    let made = ordin_pack::git::version(Path::new("."))
+                        .context("making the version from git")?;
+                    (made.upstream, Some(made.commit))
+                }
+                (None, Some(version)) => (version.clone(), None),
+                (None, None) => match from_recipe(|p| p.version.clone()) {
+                    Some(version) => (version, None),
+                    None => {
+                        return Err(Usage(
+                            "the package has no version: give --version or --version-from git, or version in the recipe's [package]".to_owned(),
+                        )
+                        .into());
+                    }
+                },
+            };
+            let release = args
+                .release
+                .clone()
+                .or_else(|| from_recipe(|p| p.release.clone()))
+                .unwrap_or_else(|| "1".to_owned());
+            (version(&upstream, &release)?, commit)
         }
-        (None, Some(version)) => (version.clone(), None),
-        (None, None) => match from_recipe(|p| p.version.clone()) {
-            Some(version) => (version, None),
-            None => {
-                return Err(Usage(
-                    "the package has no version: give --version or --version-from git, or version in the recipe's [package]".to_owned(),
-                )
-                .into());
-            }
-        },
     };
-    let release = args
-        .release
-        .clone()
-        .or_else(|| from_recipe(|p| p.release.clone()))
-        .unwrap_or_else(|| "1".to_owned());
-    let version = version(&upstream, &release)?;
+
     let summary = args
         .summary
         .clone()
@@ -202,6 +216,7 @@ pub fn run(args: &PackArgs) -> Result<Report> {
             .as_ref()
             .map(|u| u.recipe.declared.clone())
             .unwrap_or_default(),
+        update_of,
     };
     let packed = ordin_pack::pack(&options, &out).map_err(hint)?;
     warnings.extend(packed.warnings.iter().map(ToString::to_string));

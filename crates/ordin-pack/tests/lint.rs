@@ -90,6 +90,7 @@ mod lint {
             signer: None,
             commit: None,
             declared: recipe.declared,
+            update_of: None,
         }
     }
 

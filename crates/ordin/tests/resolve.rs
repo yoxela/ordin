@@ -206,7 +206,93 @@ skipped:
             .collect();
         assert_eq!(skipped, ["junk.ordin", "loose.ordin", "tool.ordin"]);
         assert_eq!(v["skipped"][1]["why"], "the package isn't signed");
-        assert_eq!(v.as_object().unwrap().len(), 2);
+        assert_eq!(v["updates"], json!([]));
+        assert_eq!(v.as_object().unwrap().len(), 3);
+    }
+
+    /// Packs `pkgs/FILE.ordin`, update `level` on `pkgs/BASE.ordin`, whose
+    /// one file now says `says`, and signs it as alice.
+    fn pack_update(dir: &Path, file: &str, base: &str, level: u32, says: &str) {
+        let root = dir.join("root").join(file);
+        let name = if base.starts_with("lib") { "lib" } else { base };
+        fs::create_dir_all(root.join("usr/share").join(name)).unwrap();
+        fs::write(root.join("usr/share").join(name).join("README"), says).unwrap();
+        ok(&ordin(
+            dir,
+            &[
+                "pack",
+                root.to_str().unwrap(),
+                "--update-of",
+                &format!("pkgs/{base}.ordin"),
+                "--update-level",
+                &level.to_string(),
+                "-o",
+                &format!("pkgs/{file}.ordin"),
+            ],
+        ));
+        sign(dir, file, "alice");
+    }
+
+    #[test]
+    fn updates_are_reported_and_never_installed_as_whole_packages() {
+        let dir = fixture();
+        let d = dir.path();
+        // Updates on lib 2.0, which is chosen, and on lib 1.0, which isn't.
+        pack_update(d, "lib-2-u1", "lib-2", 1, "fixed\n");
+        pack_update(d, "lib-2-u2", "lib-2", 2, "fixed again\n");
+        pack_update(d, "lib-1-u1", "lib-1", 1, "fixed\n");
+        let args = [
+            "resolve",
+            "app",
+            "--from",
+            "pkgs",
+            "--trust",
+            "alice.pub",
+            "--arch",
+            "x86_64",
+        ];
+        let o = ordin(d, &args);
+        ok(&o);
+        let (app, lib) = (package_id(d, "app"), package_id(d, "lib-2"));
+        let (u1, u2) = (package_id(d, "lib-2-u1"), package_id(d, "lib-2-u2"));
+        let text = stdout(&o);
+        assert!(
+            text.starts_with(&format!(
+                "from pkgs: 3 packages offered, 3 files skipped
+resolved 2 packages for x86_64:
+  app 1.0-1 (noarch) {app} [runtime]
+  lib 2.0-1 (noarch) {lib} [runtime]
+updates not applied yet:
+  lib 2.0-1+u2 {u2}
+  lib 2.0-1+u1 {u1}
+skipped:
+"
+            )),
+            "{text}"
+        );
+        let o = ordin(d, &[&args[..], &["--json"]].concat());
+        ok(&o);
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(
+            v["updates"],
+            json!([
+                {"name": "lib", "package": u2, "version": "2.0-1+u2"},
+                {"name": "lib", "package": u1, "version": "2.0-1+u1"},
+            ])
+        );
+        let locked: Vec<&str> = v["lock"]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["manifest"].as_str().unwrap())
+            .collect();
+        assert_eq!(locked, [app.as_str(), lib.as_str()]);
+        // An update can't be asked for by itself: there is no base of it
+        // to apply it on.
+        fs::remove_file(d.join("pkgs/lib-1.ordin")).unwrap();
+        fs::remove_file(d.join("pkgs/lib-2.ordin")).unwrap();
+        let o = ordin(d, &args);
+        assert_eq!(o.status.code(), Some(6), "{}", stdout(&o));
     }
 
     #[test]

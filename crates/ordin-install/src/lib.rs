@@ -52,7 +52,7 @@ pub mod source;
 pub use install::{Installed, Options, STORE, install, install_at};
 pub use ordin_compose::Owners;
 pub use ordin_store::Verity;
-pub use source::{Found, LocalDir, MAX_FILES, Resolved, Skipped, Source};
+pub use source::{Found, LocalDir, MAX_FILES, Resolved, Skipped, Source, Update};
 
 /// Whose packages to take.
 #[derive(Clone, Copy, Debug)]

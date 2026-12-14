@@ -23,6 +23,7 @@ ordin-sign = { path = "../ordin-sign" }
 ordin-solve = { path = "../ordin-solve" }
 ordin-store = { path = "../ordin-store" }
 ordin-tree = { path = "../ordin-tree" }
+ordin-version = { path = "../ordin-version" }
 rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true
 
