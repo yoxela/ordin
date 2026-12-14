@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use ordin_core::{Arch, Atom, Digest, Facet, FilePath, PackageName, Soname};
 use ordin_depexpr::{Expr, Requirement};
+use ordin_tree::TreePath;
 use ordin_version::Version;
 
 use crate::json::Value;
@@ -315,8 +316,9 @@ pub struct Manifest {
     pub obsoletes: Vec<Expr>,
     /// Packages whose files this one may take over.
     pub replaces: Vec<Requirement>,
-    /// For an update: files it removes, per facet.
-    pub removes: BTreeMap<Facet, Vec<FilePath>>,
+    /// For an update: the paths of its base it removes, per facet. Any
+    /// path a tree can hold (ORD-340), so not only a [`FilePath`].
+    pub removes: BTreeMap<Facet, Vec<TreePath>>,
     /// What Ordin applies and undoes.
     pub declares: Declares,
     /// Paths under `/var` and `/run`.

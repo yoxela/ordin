@@ -709,6 +709,66 @@ fn grammars_are_checked_where_they_apply() {
 }
 
 #[test]
+fn an_update_removes_any_path_a_tree_holds() {
+    // Not one of these is a `file:` path; each is a tree's (ORD-340).
+    let odd = r#"["/usr/a b", "/usr/f(x)=[1,2]", "/usr/r\u00e9sum\u00e9"]"#;
+    let text = edit(UPDATE, "/updates/removes/runtime", Some(odd)).unwrap();
+    let m = Manifest::from_json(&text).unwrap();
+    let removed: Vec<(String, &str)> = m
+        .removes
+        .iter()
+        .flat_map(|(facet, paths)| paths.iter().map(move |p| (facet.to_string(), p.as_str())))
+        .collect();
+    let runtime = |p: &'static str| ("runtime".to_owned(), p);
+    assert_eq!(
+        removed,
+        [
+            runtime("/usr/a b"),
+            runtime("/usr/f(x)=[1,2]"),
+            runtime("/usr/r\u{e9}sum\u{e9}")
+        ]
+    );
+    let bytes = m.to_canonical_bytes().unwrap();
+    let (again, _) = Manifest::from_signed_bytes(&bytes).unwrap();
+    assert_eq!(again, m);
+    assert_eq!(again.to_canonical_bytes().unwrap(), bytes);
+    // What no tree can hold is refused.
+    let long_name = format!(r#"["/usr/{}"]"#, "n".repeat(256));
+    let long_path = format!(r#"["/{}x"]"#, format!("{}/", "d".repeat(200)).repeat(21));
+    for (paths, message) in [
+        (r#"["/usr/a\u0007"]"#, "control character"),
+        (r#"["usr/x"]"#, "must be absolute"),
+        (r#"["/usr/../x"]"#, "'.' or '..'"),
+        (r#"["/usr//x"]"#, "an empty name"),
+        (r#"["/usr/x/"]"#, "an empty name"),
+        (r#"["/"]"#, "an empty name"),
+        (&long_name, "longer than 255 bytes"),
+        (&long_path, "at most 4095 bytes"),
+    ] {
+        check!(
+            UPDATE,
+            "/updates/removes/runtime",
+            Some(paths),
+            "updates.removes.runtime[0]",
+            message
+        );
+    }
+    // In order, once each.
+    for (paths, message) in [
+        (r#"["/usr/b", "/usr/a"]"#, "order"),
+        (r#"["/usr/a", "/usr/a"]"#, "/usr/a"),
+    ] {
+        check!(
+            UPDATE,
+            "/updates/removes/runtime",
+            Some(paths),
+            "updates.removes.runtime[1]",
+            message
+        );
+    }
+}
+
+#[test]
 fn rules_that_link_fields() {
     // Kinds and update levels.
     check!(

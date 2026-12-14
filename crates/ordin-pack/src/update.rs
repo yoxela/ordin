@@ -15,9 +15,9 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use ordin_archive::Reader;
-use ordin_core::{Facet, FilePath};
+use ordin_core::Facet;
 use ordin_manifest::{Kind as PackageKind, Manifest};
-use ordin_tree::{Kind, Tree};
+use ordin_tree::{Kind, Tree, TreePath};
 
 use crate::pack::PackError;
 
@@ -91,7 +91,7 @@ pub(crate) struct Delta {
     /// For each facet with anything new or changed, the entries kept.
     pub kept: BTreeMap<Facet, Kept>,
     /// For each facet, the base's paths that the update removes.
-    pub removes: BTreeMap<Facet, Vec<FilePath>>,
+    pub removes: BTreeMap<Facet, Vec<TreePath>>,
 }
 
 /// What an update carries, from the facet trees `new` of the whole
@@ -125,13 +125,13 @@ pub(crate) fn delta(
                 },
             );
         }
-        let gone = before.map_or(Ok(Vec::new()), |b| removed(b, Some(tree)))?;
+        let gone = before.map_or_else(Vec::new, |b| removed(b, Some(tree)));
         if !gone.is_empty() {
             removes.insert(facet.clone(), gone);
         }
     }
     for (facet, tree) in base.iter().filter(|(f, _)| !new.contains_key(*f)) {
-        let gone = removed(tree, None)?;
+        let gone = removed(tree, None);
         if !gone.is_empty() {
             removes.insert(facet.clone(), gone);
         }
@@ -186,20 +186,13 @@ fn changed(base: Option<&Tree>, new: &Tree) -> Result<Tree, ordin_tree::Error> {
 }
 
 /// The paths of `base` that `new` doesn't have, in order; all of them
-/// with no `new`.
-fn removed(base: &Tree, new: Option<&Tree>) -> Result<Vec<FilePath>, PackError> {
+/// with no `new`. `updates.removes` holds a tree's paths, so any of them
+/// can be listed.
+fn removed(base: &Tree, new: Option<&Tree>) -> Vec<TreePath> {
     base.entries()
         .iter()
         .filter(|e| new.is_none_or(|t| t.get(e.path.as_str()).is_none()))
-        .map(|e| {
-            e.path
-                .as_str()
-                .parse()
-                .map_err(|why: ordin_core::Error| PackError::Removes {
-                    path: e.path.as_str().to_owned(),
-                    why: why.to_string(),
-                })
-        })
+        .map(|e| e.path.clone())
         .collect()
 }
 

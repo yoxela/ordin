@@ -14,6 +14,7 @@ layer = 0
 [dependencies]
 ordin-core = { path = "../ordin-core" }
 ordin-depexpr = { path = "../ordin-depexpr" }
+ordin-tree = { path = "../ordin-tree" }
 ordin-version = { path = "../ordin-version" }
 regex-syntax.workspace = true
 serde.workspace = true

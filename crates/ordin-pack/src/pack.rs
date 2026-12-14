@@ -230,16 +230,6 @@ pub enum PackError {
         /// What is wrong.
         why: String,
     },
-    /// An update would remove a path its manifest can't name.
-    #[error(
-        "{path}: the base has it and the update doesn't, but updates.removes can't list it: {why}"
-    )]
-    Removes {
-        /// The path.
-        path: String,
-        /// Why a manifest path can't be it.
-        why: String,
-    },
     /// An update would carry nothing and remove nothing.
     #[error("nothing changed since {base}, so there is no update to make")]
     Unchanged {
