@@ -207,7 +207,61 @@ mod install {
             assert!(p["verity"].is_boolean());
         }
         assert_eq!(v["skipped"][0]["file"], "junk.ordin");
-        assert_eq!(v.as_object().unwrap().len(), 11, "{v}");
+        assert_eq!(v["updates"], serde_json::json!([]));
+        assert_eq!(v.as_object().unwrap().len(), 12, "{v}");
+    }
+
+    #[test]
+    fn an_update_is_reported_and_its_base_installed() {
+        let dir = fixture();
+        let d = dir.path();
+        let root = d.join("trees/lib-u1");
+        fs::create_dir_all(root.join("usr/share/lib")).unwrap();
+        fs::write(root.join("usr/share/lib/README"), "lib, fixed\n").unwrap();
+        ok(&ordin(
+            d,
+            &[
+                "pack",
+                root.to_str().unwrap(),
+                "--update-of",
+                "pkgs/lib.ordin",
+                "--update-level",
+                "1",
+                "-o",
+                "pkgs/lib-u1.ordin",
+            ],
+        ));
+        ok(&ordin(d, &["sign", "pkgs/lib-u1.ordin", "--key", "alice"]));
+        let o = ordin(d, &["show", "pkgs/lib-u1.ordin", "--json"]);
+        ok(&o);
+        let update = json(&o)["package"].as_str().unwrap().to_owned();
+        let o = install(d, "app", &["--json"]);
+        ok(&o);
+        let v = json(&o);
+        assert_eq!(
+            v["updates"],
+            serde_json::json!([{"name": "lib", "package": update, "version": "1.0-1+u1"}])
+        );
+        // The lock holds lib's base, not its update.
+        let locked: Vec<&str> = v["lock"]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["version"].as_str().unwrap())
+            .collect();
+        assert_eq!(locked, ["1.0-1", "1.0-1"]);
+        // In text, after what was installed.
+        fs::remove_dir_all(d.join("root")).unwrap();
+        fs::create_dir(d.join("root")).unwrap();
+        let o = install(d, "app", &[]);
+        ok(&o);
+        let text = stdout(&o);
+        assert!(
+            text.contains(&format!(
+                "refs: current, committed\nupdates not applied yet:\n  lib 1.0-1+u1 {update}\nskipped:\n"
+            )),
+            "{text}"
+        );
     }
 
     #[test]

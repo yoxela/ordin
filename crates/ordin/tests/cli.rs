@@ -214,11 +214,13 @@ mod cli {
                 "facets",
                 "file",
                 "image",
+                "kind",
                 "license",
                 "name",
                 "package",
                 "provides",
                 "recipe",
+                "removes",
                 "requires",
                 "signatures",
                 "size",
@@ -226,6 +228,214 @@ mod cli {
                 "warnings"
             ]
         );
+        assert_eq!(v["kind"], "base");
+        assert_eq!(v["removes"], 0);
+    }
+
+    /// Packs `root` as hello 1:2.12-3 for noarch, to `base.ordin`.
+    fn pack_base(d: &Path) {
+        let o = ordin(
+            d,
+            &[
+                "pack",
+                "root",
+                "--name",
+                "hello",
+                "--version",
+                "1:2.12",
+                "--release",
+                "3",
+                "--license",
+                "MIT",
+                "--license-file",
+                "MIT=COPYING",
+                "--arch",
+                "noarch",
+                "-o",
+                "base.ordin",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    }
+
+    /// `ordin pack root --update-of base.ordin`, with `more`.
+    fn pack_update(d: &Path, more: &[&str]) -> Output {
+        let given = [
+            "pack",
+            "root",
+            "--update-of",
+            "base.ordin",
+            "--license",
+            "MIT",
+            "--license-file",
+            "MIT=COPYING",
+        ];
+        ordin(d, &[&given[..], more].concat())
+    }
+
+    #[test]
+    fn an_update_packs_what_changed_since_its_base() {
+        let dir = fixture();
+        let d = dir.path();
+        let root = d.join("root");
+        write(&root, "usr/share/hello/old", b"old\n", 0o644);
+        pack_base(d);
+        // Changed, added and removed.
+        write(
+            &root,
+            "usr/bin/hello",
+            b"#!/bin/sh\necho hello again\n",
+            0o755,
+        );
+        write(&root, "usr/share/hello/new", b"new\n", 0o644);
+        fs::remove_file(root.join("usr/share/hello/old")).unwrap();
+        let o = pack_update(d, &["--update-level", "2", "--json"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(v["kind"], "update");
+        assert_eq!(v["name"], "hello");
+        assert_eq!(v["version"], "1:2.12-3+u2");
+        assert_eq!(v["file"], "hello-1_2.12-3+u2.noarch.ordin");
+        assert_eq!(v["removes"], 1);
+        // Only what changed: the docs didn't, so there is no doc facet.
+        let facets: Vec<&String> = v["facets"].as_object().unwrap().keys().collect();
+        assert_eq!(facets, ["runtime"]);
+        assert_eq!(v["facets"]["runtime"]["size"], 31);
+        let o = ordin(d, &["show", "hello-1_2.12-3+u2.noarch.ordin", "--json"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let shown: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(
+            shown["manifest"]["updates"],
+            serde_json::json!({ "removes": { "runtime": ["/usr/share/hello/old"] } })
+        );
+        assert_eq!(shown["manifest"]["kind"], "update");
+        // As text, once more at another level.
+        let o = pack_update(d, &["--update-level", "3"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert!(
+            stdout(&o).contains("\nupdate 3 on hello 1:2.12-3, removing 1 paths\n"),
+            "{}",
+            stdout(&o)
+        );
+        // An update that only removes carries an empty tree.
+        fs::remove_file(root.join("usr/share/hello/new")).unwrap();
+        fs::remove_file(d.join("base.ordin")).unwrap();
+        write(&root, "usr/share/hello/gone", b"gone\n", 0o644);
+        pack_base(d);
+        fs::remove_file(root.join("usr/share/hello/gone")).unwrap();
+        let o = pack_update(d, &["--update-level", "1", "--json", "-o", "only.ordin"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+        assert_eq!(v["removes"], 1);
+        assert_eq!(v["facets"]["runtime"]["size"], 0);
+    }
+
+    #[test]
+    fn an_update_is_refused_unless_it_fits_its_base() {
+        let dir = fixture();
+        let d = dir.path();
+        pack_base(d);
+        let refused = |more: &[&str], says: &str| {
+            let o = pack_update(d, more);
+            assert_eq!(o.status.code(), Some(1), "{more:?}: {}", stdout(&o));
+            assert!(stderr(&o).contains(says), "{more:?}: {}", stderr(&o));
+        };
+        refused(
+            &["--update-level", "1"],
+            "nothing changed since hello 1:2.12-3, so there is no update to make",
+        );
+        write(&d.join("root"), "usr/bin/more", b"more\n", 0o755);
+        refused(
+            &["--update-level", "0"],
+            "base.ordin: an update's level is 1 or more, so --update-level 0 is refused",
+        );
+        refused(
+            &["--update-level", "1", "--name", "other"],
+            "base.ordin: it is hello 1:2.12-3, but the update is given as other 1:2.12-3",
+        );
+        refused(
+            &["--update-level", "1", "--arch", "x86_64"],
+            "the base is for noarch, but the files are for x86_64",
+        );
+        // A recipe's name and version must be the base's too.
+        let recipe = |name: &str, release: &str| {
+            fs::write(
+                d.join("update.toml"),
+                format!(
+                    "format = 1\n\n[package]\nname = \"{name}\"\nversion = \"1:2.12\"\nrelease = \"{release}\"\nsummary = \"Says hello\"\n"
+                ),
+            )
+            .unwrap();
+        };
+        let with_recipe = [
+            "--update-level",
+            "1",
+            "--manifest",
+            "update.toml",
+            "-o",
+            "u.ordin",
+        ];
+        recipe("hello", "4");
+        refused(
+            &with_recipe,
+            "base.ordin: it is hello 1:2.12-3, but the update is given as hello 1:2.12-4",
+        );
+        recipe("other", "3");
+        refused(
+            &with_recipe,
+            "base.ordin: it is hello 1:2.12-3, but the update is given as other 1:2.12-3",
+        );
+        recipe("hello", "3");
+        let o = pack_update(d, &with_recipe);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        fs::write(d.join("not.ordin"), b"not a package").unwrap();
+        let o = ordin(
+            d,
+            &[
+                "pack",
+                "root",
+                "--update-of",
+                "not.ordin",
+                "--update-level",
+                "1",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(1));
+        assert!(stderr(&o).contains("not.ordin: "), "{}", stderr(&o));
+        // An update isn't a base.
+        let o = pack_update(d, &["--update-level", "1", "-o", "u1.ordin"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let o = ordin(
+            d,
+            &[
+                "pack",
+                "root",
+                "--update-of",
+                "u1.ordin",
+                "--update-level",
+                "2",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(1));
+        assert!(
+            stderr(&o).contains(
+                "u1.ordin: hello 1:2.12-3+u1 is an update; an update is made on its base, which has no update level"
+            ),
+            "{}",
+            stderr(&o)
+        );
+        // The command line: a version is the base's, and the two go together.
+        for more in [
+            &["--update-level", "1", "--version", "3"][..],
+            &["--update-level", "1", "--release", "4"],
+            &["--update-level", "1", "--version-from", "git"],
+            &[],
+        ] {
+            let o = pack_update(d, more);
+            assert_eq!(o.status.code(), Some(2), "{more:?}: {}", stderr(&o));
+        }
+        let o = ordin(d, &["pack", "root", "--update-level", "1"]);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     }
 
     #[test]

@@ -27,11 +27,12 @@ use std::path::{Path, PathBuf};
 
 use ordin_archive::Reader;
 use ordin_core::{Digest, Facet};
-use ordin_manifest::Manifest;
+use ordin_manifest::{Kind, Manifest};
 use ordin_plan::Lock;
 use ordin_repo::{Package, Snapshot};
 use ordin_solve::{Candidate, Request, solve};
 use ordin_store::{Exclusive, Store};
+use ordin_version::Version;
 use rustix::fs::{self as sys, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
@@ -79,6 +80,19 @@ pub struct Skipped {
     pub why: String,
 }
 
+/// An update package found for a base chosen (ORD-340). Until updates
+/// are applied on their bases (ORD-432), one is never installed: it is
+/// reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Update {
+    /// Its name, its base's.
+    pub name: String,
+    /// Its version: its base's at its update level.
+    pub version: Version,
+    /// Its identity.
+    pub package: Digest,
+}
+
 /// Where an install takes its packages from.
 #[derive(Clone, Copy, Debug)]
 pub enum Source<'a> {
@@ -95,6 +109,9 @@ pub enum Source<'a> {
 pub struct Resolved<'a> {
     /// The lock.
     pub lock: Lock,
+    /// The update packages found for the packages chosen, by name, the
+    /// highest level of each first. None of them is installed.
+    pub updates: Vec<Update>,
     source: Source<'a>,
     /// Each package chosen from a repository, read and checked.
     packages: BTreeMap<Digest, Package>,
@@ -110,12 +127,20 @@ impl<'a> Source<'a> {
     /// The request can't be met ([`Error::Solve`]), or a file of the
     /// repository can't be read or fails its checks.
     pub fn resolve(&self, request: &Request) -> Result<Resolved<'a>, Error> {
-        let (lock, packages) = match self {
-            Self::Dir(dir, _) => (solve(&dir.candidates(0), request)?, BTreeMap::new()),
-            Self::Repository(snapshot) => repository::resolve(snapshot, request)?,
+        let (lock, packages, updates) = match self {
+            Self::Dir(dir, _) => {
+                let lock = solve(&dir.candidates(0), request)?;
+                let updates = dir.updates(&lock);
+                (lock, BTreeMap::new(), updates)
+            }
+            Self::Repository(snapshot) => {
+                let chosen = repository::resolve(snapshot, request)?;
+                (chosen.lock, chosen.packages, chosen.updates)
+            }
         };
         Ok(Resolved {
             lock,
+            updates,
             source: *self,
             packages,
         })
@@ -276,13 +301,44 @@ impl LocalDir {
     }
 
     /// The packages as the solver's candidates, all from a source of
-    /// `priority`.
+    /// `priority`. Update packages aren't: until they are applied on their
+    /// bases (ORD-432), one is never installed as if it were whole.
     #[must_use]
     pub fn candidates(&self, priority: i64) -> Vec<Candidate> {
         self.packages
             .iter()
+            .filter(|p| p.manifest.kind != Kind::Update)
             .map(|p| Candidate::from_manifest(&p.manifest, p.package, priority))
             .collect()
+    }
+
+    /// The update packages here of each package `lock` chose from here, by
+    /// name, the highest level of each first.
+    #[must_use]
+    pub fn updates(&self, lock: &Lock) -> Vec<Update> {
+        let chosen: BTreeSet<Digest> = lock.packages.iter().map(|p| p.manifest).collect();
+        let mut updates: Vec<Update> = Vec::new();
+        for base in self.packages.iter().filter(|p| chosen.contains(&p.package)) {
+            let m = &base.manifest;
+            let mut of: Vec<Update> = self
+                .packages
+                .iter()
+                .filter(|u| {
+                    u.manifest.kind == Kind::Update
+                        && u.manifest.name == m.name
+                        && u.manifest.arch == m.arch
+                        && u.manifest.version.with_update(0).as_ref() == Some(&m.version)
+                })
+                .map(|u| Update {
+                    name: u.manifest.name.to_string(),
+                    version: u.manifest.version.clone(),
+                    package: u.package,
+                })
+                .collect();
+            of.sort_by(|a, b| b.version.cmp(&a.version));
+            updates.extend(of);
+        }
+        updates
     }
 
     /// Imports the package `package` found here into `store`, with the

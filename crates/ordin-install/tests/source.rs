@@ -17,7 +17,7 @@ mod source {
 
     use ordin_archive::{Options, Package, Source, write};
     use ordin_core::{Account, Arch, Digest, Facet};
-    use ordin_install::{Error, LocalDir, MAX_FILES, Skipped, Trust};
+    use ordin_install::{Error, LocalDir, MAX_FILES, Skipped, Source as InstallSource, Trust};
     use ordin_manifest::Manifest;
     use ordin_sign::{PublicKey, SecretKey, TrustedRoot};
     use ordin_solve::{Request, solve};
@@ -56,7 +56,20 @@ mod source {
         requires: &[&str],
         keys: &[&SecretKey],
     ) -> (Vec<u8>, Digest) {
-        let content = format!("{name} {version}\n").into_bytes();
+        made(name, version, 0, "x86_64", requires, keys)
+    }
+
+    /// As [`package`], for `arch`, and an update at `level` if it isn't 0
+    /// (ORD-340).
+    fn made(
+        name: &str,
+        version: &str,
+        level: u32,
+        arch: &str,
+        requires: &[&str],
+        keys: &[&SecretKey],
+    ) -> (Vec<u8>, Digest) {
+        let content = format!("{name} {version} {level}\n").into_bytes();
         let d = file_digests(content.as_slice()).unwrap();
         let tree = Tree::new(vec![
             dir("/usr"),
@@ -83,7 +96,9 @@ mod source {
             format!(r#""requires":[{}],"#, requires.join(","))
         };
         let manifest = Manifest::from_json(&format!(
-            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"{version}","release":"1"}},"kind":"base","arch":"x86_64","summary":"A test package","license":{{"spdx":"NONE"}},{}"facets":{{"runtime":{{"tree":"{}","size":{}}}}}}}"#,
+            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"{version}","release":"1"{}}},"kind":"{}","arch":"{arch}","summary":"A test package","license":{{"spdx":"NONE"}},{}"facets":{{"runtime":{{"tree":"{}","size":{}}}}}}}"#,
+            if level == 0 { String::new() } else { format!(r#","update":{level}"#) },
+            if level == 0 { "base" } else { "update" },
             requires,
             tree.digest().unwrap(),
             d.size,
@@ -296,6 +311,64 @@ mod source {
             chosen,
             [("app".to_owned(), app_id), ("lib".to_owned(), lib2_id)]
         );
+    }
+
+    #[test]
+    fn updates_are_never_candidates_and_those_of_each_base_chosen_are_found() {
+        let k = Keys::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let (app, _) = package("app", "1.0", &["lib >= 1"], &[&k.key]);
+        let (lib1, _) = package("lib", "1.0", &[], &[&k.key]);
+        let (lib2, lib2_id) = package("lib", "2.0", &[], &[&k.key]);
+        put(tmp.path(), "app.ordin", &app);
+        put(tmp.path(), "lib-1.ordin", &lib1);
+        put(tmp.path(), "lib-2.ordin", &lib2);
+        // Two of lib 2.0, in a directory order that isn't theirs; and
+        // others that aren't of it.
+        let (u1, u1_id) = made("lib", "2.0", 1, "x86_64", &[], &[&k.key]);
+        let (u3, u3_id) = made("lib", "2.0", 3, "x86_64", &[], &[&k.key]);
+        put(tmp.path(), "lib-2-u1.ordin", &u1);
+        put(tmp.path(), "lib-2-u3.ordin", &u3);
+        for (file, name, version, arch) in [
+            ("lib-1-u1.ordin", "lib", "1.0", "x86_64"),
+            ("lib-2-u2-arm.ordin", "lib", "2.0", "aarch64"),
+            ("app-u1.ordin", "app", "2.0", "x86_64"),
+            ("other-u1.ordin", "other", "2.0", "x86_64"),
+        ] {
+            put(
+                tmp.path(),
+                file,
+                &made(name, version, 1, arch, &[], &[&k.key]).0,
+            );
+        }
+        let found = LocalDir::open(tmp.path(), &k.trust()).unwrap();
+        assert_eq!(found.packages().len(), 9);
+        let candidates = found.candidates(0);
+        assert_eq!(candidates.len(), 3);
+        let request = Request::new(Arch::X86_64, vec!["app".parse().unwrap()]);
+        let lock = solve(&candidates, &request).unwrap();
+        assert_eq!(lock.packages[1].manifest, lib2_id);
+        let updates = found.updates(&lock);
+        let listed: Vec<(&str, String, Digest)> = updates
+            .iter()
+            .map(|u| (u.name.as_str(), u.version.to_string(), u.package))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("lib", "2.0-1+u3".to_owned(), u3_id),
+                ("lib", "2.0-1+u1".to_owned(), u1_id)
+            ]
+        );
+        // Resolving gives the same, and a lock of bases.
+        let resolved = InstallSource::Dir(&found, k.trust())
+            .resolve(&request)
+            .unwrap();
+        assert_eq!(resolved.updates, updates);
+        assert_eq!(resolved.lock, lock);
+        // Nothing chosen, no updates.
+        let none = solve(&candidates, &Request::new(Arch::X86_64, Vec::new())).unwrap();
+        assert!(found.updates(&none).is_empty());
     }
 
     #[test]

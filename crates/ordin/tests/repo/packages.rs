@@ -310,3 +310,91 @@ fn packages_come_from_a_directory_or_a_repository() {
         );
     }
 }
+
+/// Packs `pkgs/app-uLEVEL.ordin`, update `level` on `pkgs/app.ordin`, and
+/// signs it as alice; returns its identity.
+fn app_update(d: &Path, level: u32) -> String {
+    let root = d.join("trees").join(format!("app-u{level}"));
+    fs::create_dir_all(root.join("usr/share/app")).unwrap();
+    fs::write(
+        root.join("usr/share/app/README"),
+        format!("app, fix {level}\n"),
+    )
+    .unwrap();
+    let file = format!("pkgs/app-u{level}.ordin");
+    let level = level.to_string();
+    ok(&ordin(
+        d,
+        &[
+            "pack",
+            root.to_str().unwrap(),
+            "--update-of",
+            "pkgs/app.ordin",
+            "--update-level",
+            &level,
+            "-o",
+            &file,
+        ],
+    ));
+    ok(&ordin(d, &["sign", &file, "--key", "alice"]));
+    let out = ordin(d, &["show", &file, "--json"]);
+    ok(&out);
+    json(&out)["package"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_repositorys_updates_are_reported_and_never_installed_as_whole_packages() {
+    let dir = fixture();
+    let d = dir.path();
+    let (one, two) = (app_update(d, 1), app_update(d, 2));
+    ok(&init(d, &[]));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // An update without its base isn't published.
+    let out = publish(d, &["pkgs/app-u1.ordin"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "it is an update on app 1.0-1 for noarch, which the repository hasn't got; publish the base first, or with it"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    ok(&publish(
+        d,
+        &["pkgs/app-u2.ordin", "pkgs/app.ordin", "pkgs/app-u1.ordin"],
+        &[],
+    ));
+    let ca = Ca::new();
+    let server = Server::directory(&ca, d.join("repo"));
+    let url = server.url();
+    for command in [&["resolve"][..], &INSTALL] {
+        fs::create_dir_all(d.join("host")).unwrap();
+        let out = from_repo(d, &ca, command, &url, &["--json"]);
+        ok(&out);
+        let v = json(&out);
+        assert_eq!(v["repository"]["packages"], 3);
+        assert_eq!(
+            v["updates"],
+            serde_json::json!([
+                {"name": "app", "package": two, "version": "1.0-1+u2"},
+                {"name": "app", "package": one, "version": "1.0-1+u1"},
+            ])
+        );
+        let locked: Vec<&str> = v["lock"]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["version"].as_str().unwrap())
+            .collect();
+        assert_eq!(locked, ["1.0-1"]);
+    }
+    let out = from_repo(d, &ca, &["resolve"], &url, &[]);
+    ok(&out);
+    assert!(
+        stdout(&out).contains(&format!(
+            "updates not applied yet:\n  app 1.0-1+u2 {two}\n  app 1.0-1+u1 {one}\n"
+        )),
+        "{}",
+        stdout(&out)
+    );
+}

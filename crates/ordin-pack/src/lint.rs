@@ -875,6 +875,7 @@ mod tests {
             signer: None,
             commit: None,
             declared: ordin_recipe::Declared::default(),
+            update_of: None,
         };
         let out = dir.path().join("a.ordin");
         crate::pack(&options, &crate::Output::File(out.clone())).unwrap();

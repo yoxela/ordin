@@ -279,6 +279,27 @@ impl<'a> Snapshot<'a> {
         Ok(entries)
     }
 
+    /// The updates the snapshot holds of each of the packages `bases`, in
+    /// their order, the highest level of each first (ORD-340). They are
+    /// read from the shards of the bases' names, where every update of a
+    /// package is listed.
+    ///
+    /// # Errors
+    ///
+    /// A shard can't be fetched or read, or lists a package wrongly.
+    pub fn updates(&self, bases: &[&Entry]) -> Result<Vec<Entry>, Error> {
+        let names = bases
+            .iter()
+            .map(|base| Key::Provides(base.identity().name.clone()))
+            .collect();
+        let listed = self.closure(names, |_| Ok::<_, Error>(BTreeSet::new()))?;
+        Ok(bases
+            .iter()
+            .flat_map(|base| crate::index::updates_of(base, listed.values()))
+            .cloned()
+            .collect())
+    }
+
     /// Reads and checks the packages `chosen`, whose manifests and
     /// signatures are fetched together.
     ///

@@ -15,6 +15,7 @@ use ordin_core::json::{self, Value};
 use ordin_fetch::Remote;
 use ordin_sign::{Bundle, Signature, TrustedRoot};
 use ordin_tuf::{Current, Freshness, RootPin, Source, Stale, Verified, Versions};
+use ordin_version::Version;
 
 use crate::Error;
 use crate::deep::{self, ContentCount, Seen};
@@ -39,6 +40,9 @@ pub struct Checked {
     pub stale: Vec<Stale>,
     /// How many packages the snapshot holds, each checked.
     pub packages: u64,
+    /// How many of them are update packages, each on a base the snapshot
+    /// holds (ORD-340).
+    pub updates: u64,
     /// How many namespaces its grants have.
     pub namespaces: usize,
     /// What a deep check read besides the packages, or `None` if it
@@ -245,6 +249,28 @@ fn check_snapshot(
             ),
         ));
     }
+    // Each update's base is in the snapshot, as publishing requires.
+    let bases: BTreeSet<(&str, &str, &Version)> = packages
+        .values()
+        .filter(|(entry, _)| !entry.is_update())
+        .map(|(entry, _)| {
+            let id = entry.identity();
+            (id.name.as_str(), id.arch.as_str(), &id.version)
+        })
+        .collect();
+    let mut updates = 0u64;
+    for (entry, _) in packages.values() {
+        let Some(base) = entry.base() else {
+            continue;
+        };
+        if !bases.contains(&(base.name.as_str(), base.arch.as_str(), &base.version)) {
+            return Err(refused(
+                entry,
+                format!("it is an update on {base}, which the snapshot hasn't got"),
+            ));
+        }
+        updates += 1;
+    }
     files.expect(
         packages
             .values()
@@ -284,6 +310,7 @@ fn check_snapshot(
         timestamp_expires: verified.timestamp_expires(),
         stale: verified.stale().to_vec(),
         packages: index.packages,
+        updates,
         namespaces: grants.namespaces().len(),
         contents: (depth == Depth::Contents).then_some(seen.contents),
         passed_over: Vec::new(),

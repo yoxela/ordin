@@ -118,6 +118,8 @@ Together the parts must form a valid `ordin-version` version. The release is req
 
 An update's facet trees carry only the files that changed or were added since the base. Files the update deletes are listed in `updates.removes`, an object from *facet* to a set of *paths*. `updates` is omitted when nothing is removed, and is refused on any other kind.
 
+`ordin pack DIR --update-of BASE.ordin --update-level N` makes one (ORD-340) from the whole new tree and the base's `.ordin` file. The name, version and architecture are the base's, with `update` at `N`; a recipe that names another name or version, or files for another architecture, are refused, and so is a base that is itself an update. Each facet carries the entries that are new or differ from the base's, the directories above them, and both ends of any hard link one of them is part of. A facet with no changes is left out, and its `size` counts only what it carries. A path the base has and the new tree doesn't goes into `updates.removes`; a file that moves to another facet is removed from one and carried in the other. An update with nothing to carry or remove is refused. A path in `removes` is a *path*, so a base whose tree has a path outside that grammar (a tree path may be any UTF-8) can't have it removed by an update: such an update is refused, naming the path.
+
 **Kernel modules** are ordinary `base` packages that require their kernel's ABI (`cap:kernel-abi = 6.12.116-1`). They are `boot-critical` only when they ship an initrd extension; a module loaded after boot needs no full reboot. Whether a module is required on a host is host policy, not package data.
 
 ## License

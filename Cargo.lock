@@ -1870,6 +1870,7 @@ dependencies = [
  "ordin-solve",
  "ordin-store",
  "ordin-tree",
+ "ordin-version",
  "rcgen",
  "rustix",
  "rustls",

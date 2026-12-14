@@ -364,6 +364,12 @@ pub fn verify_text(v: &Verified) -> String {
         ),
         format!("timestamp expires {}", c.timestamp_expires),
     ];
+    if c.updates > 0 {
+        lines.push(format!(
+            "{}, each on a base the snapshot holds",
+            count(n(c.updates), "update package")
+        ));
+    }
     if let Some(d) = &c.contents {
         lines.push(format!(
             "contents: {} of {} bytes, from {}, under {}",
@@ -416,6 +422,7 @@ pub fn verify_json(v: &Verified) -> String {
         ("root", text(v.root)),
         ("snapshot", text(&c.snapshot)),
         ("stale", stale_json(&c.stale)),
+        ("updates", int(c.updates)),
         (
             "state",
             v.state.as_ref().map_or(Value::Null, |s| text(s.display())),
@@ -649,6 +656,7 @@ mod tests {
                 timestamp_expires: "2026-12-16T12:00:00Z".parse::<Timestamp>().unwrap(),
                 stale,
                 packages: 1,
+                updates: 0,
                 namespaces: 2,
                 contents: None,
                 passed_over: Vec::new(),
@@ -676,9 +684,27 @@ mod tests {
         assert_eq!(m["stale"], Value::Array(Vec::new()));
         assert_eq!(m["passed_over"], Value::Array(Vec::new()));
         assert_eq!(m["packages"], Value::Int(1));
+        assert_eq!(m["updates"], Value::Int(0));
         assert_eq!(m["namespaces"], Value::Int(2));
         assert_eq!(m["root"], text(RootPin::of(b"root")));
         assert_eq!(m["timestamp_expires"], text("2026-12-16T12:00:00Z"));
+    }
+
+    #[test]
+    fn update_packages_are_counted() {
+        let mut v = verified(Vec::new(), None);
+        v.checked.packages = 3;
+        v.checked.updates = 2;
+        assert!(
+            verify_text(&v).contains("timestamp expires 2026-12-16T12:00:00Z\n2 update packages, each on a base the snapshot holds\n"),
+            "{}",
+            verify_text(&v)
+        );
+        let json: Value = json::parse(&verify_json(&v)).unwrap();
+        let Value::Object(m) = json else {
+            panic!("not an object")
+        };
+        assert_eq!(m["updates"], Value::Int(2));
     }
 
     #[test]
@@ -759,7 +785,7 @@ mod tests {
         assert_eq!(
             verify_json(&v),
             format!(
-                r#"{{"contents":null,"namespaces":2,"packages":1,"passed_over":[],"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
+                r#"{{"contents":null,"namespaces":2,"packages":1,"passed_over":[],"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","updates":0,"versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
                 RootPin::of(b"root")
             )
         );

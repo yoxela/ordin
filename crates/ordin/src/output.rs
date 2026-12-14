@@ -24,7 +24,7 @@ use std::io::Write;
 
 use ordin_core::json::{self, MAX_INT, Value};
 
-use ordin_install::{Owners, Verity};
+use ordin_install::{Owners, Update, Verity};
 use ordin_pack::Finding;
 
 use crate::install::{Install, Outcome as InstallOutcome};
@@ -73,6 +73,7 @@ pub fn pack_json(report: &Report) -> String {
         ("facets", Value::Object(facets)),
         ("file", text(report.packed.out.display())),
         ("image", text(report.packed.written.image)),
+        ("kind", text(m.kind.as_str())),
         ("license", text(&m.license.spdx)),
         ("name", text(&m.name)),
         ("package", text(report.packed.written.package)),
@@ -95,6 +96,7 @@ pub fn pack_json(report: &Report) -> String {
             "signatures",
             Value::Array(report.signer.iter().map(text).collect()),
         ),
+        ("removes", int(removed(m))),
         ("size", int(report.packed.written.size)),
         ("version", text(&m.version)),
         (
@@ -103,6 +105,11 @@ pub fn pack_json(report: &Report) -> String {
         ),
     ]);
     json::canonical(&value)
+}
+
+/// How many paths an update package removes from its base.
+fn removed(m: &ordin_manifest::Manifest) -> u64 {
+    m.removes.values().map(|paths| paths.len() as u64).sum()
 }
 
 /// `ordin pack`'s result for people.
@@ -120,6 +127,18 @@ pub fn pack_text(report: &Report) -> String {
         report.packed.written.package,
         facets.join(", ")
     );
+    if m.version.update() > 0 {
+        let base = m
+            .version
+            .with_update(0)
+            .map_or(String::new(), |v| v.to_string());
+        out.push_str(&format!(
+            "update {} on {} {base}, removing {} paths\n",
+            m.version.update(),
+            m.name,
+            removed(m)
+        ));
+    }
     if let Some(recipe) = &report.recipe {
         out.push_str(&format!("recipe {}\n", recipe.display()));
     }
@@ -404,7 +423,7 @@ pub fn store_json(path: &std::path::Path, v: &StoreCheck) -> String {
 /// the packages, so every line is made safe for a terminal.
 pub fn resolve_text(r: &Resolution) -> String {
     let mut lines = vec![origin_line(&r.origin)];
-    if let Outcome::Resolved { lock, .. } = &r.outcome {
+    if let Outcome::Resolved { lock, updates, .. } = &r.outcome {
         lines.push(format!(
             "resolved {} for {}:",
             count(lock.packages.len(), "package"),
@@ -442,19 +461,23 @@ pub fn resolve_text(r: &Resolution) -> String {
                 x.by, x.kind, x.requires, x.result
             )));
         }
+        lines.extend(update_lines(updates));
     }
     lines.extend(skipped_lines(&r.origin));
     lines.join("\n") + "\n"
 }
 
-/// `ordin resolve`'s result as JSON: the lock, or why there is none, and
-/// what was skipped.
+/// `ordin resolve`'s result as JSON: the lock and the updates found for
+/// it, or why there is none, and what was skipped.
 pub fn resolve_json(r: &Resolution) -> String {
-    let outcome = match &r.outcome {
-        Outcome::Resolved { json, .. } => ("lock", json.clone()),
-        Outcome::Unsolvable(why) => ("unsolvable", text(why)),
+    let value = match &r.outcome {
+        Outcome::Resolved { json, updates, .. } => with_origin(
+            [("lock", json.clone()), ("updates", updates_json(updates))],
+            &r.origin,
+        ),
+        Outcome::Unsolvable(why) => with_origin([("unsolvable", text(why))], &r.origin),
     };
-    json::canonical(&with_origin([outcome], &r.origin))
+    json::canonical(&value)
 }
 
 /// Where packages were taken from, as a line.
@@ -477,6 +500,38 @@ fn origin_line(origin: &Origin) -> String {
             count(usize::try_from(r.packages).unwrap_or(usize::MAX), "package")
         ),
     })
+}
+
+/// The update packages found and not applied (ORD-432 applies them), as
+/// lines.
+fn update_lines(updates: &[Update]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !updates.is_empty() {
+        lines.push("updates not applied yet:".to_owned());
+    }
+    for u in updates {
+        lines.push(show::safe(&format!(
+            "  {} {} {}",
+            u.name, u.version, u.package
+        )));
+    }
+    lines
+}
+
+/// The update packages found and not applied, as JSON.
+fn updates_json(updates: &[Update]) -> Value {
+    Value::Array(
+        updates
+            .iter()
+            .map(|u| {
+                object([
+                    ("name", text(&u.name)),
+                    ("package", text(u.package)),
+                    ("version", text(&u.version)),
+                ])
+            })
+            .collect(),
+    )
 }
 
 /// The lines for files skipped in a package directory.
@@ -578,6 +633,7 @@ pub fn install_text(r: &Install) -> String {
         });
         lines.push(format!("generation record: {}", i.record));
         lines.push("refs: current, committed".to_owned());
+        lines.extend(update_lines(&i.updates));
     }
     lines.extend(skipped_lines(&r.origin));
     lines.join("\n") + "\n"
@@ -630,6 +686,7 @@ pub(crate) fn install_value(r: &Install) -> Value {
                     Value::Array(vec![text("committed"), text("current")]),
                 ),
                 ("root", text(r.root.display())),
+                ("updates", updates_json(&i.updates)),
                 ("verity", text(verity_word(i.options.verity))),
             ];
             with_origin(fields, &r.origin)

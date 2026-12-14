@@ -984,6 +984,22 @@ pub struct PackArgs {
     /// Read the key's passphrase from this file instead of asking for it.
     #[arg(long, value_name = "FILE", requires = "sign_key")]
     pub passphrase_file: Option<PathBuf>,
+    /// Make an update package on this base package: DIR holds the whole
+    /// package as it is after the update, and only what is new or changed
+    /// since the base is packed; what the base has and DIR hasn't is
+    /// listed as removed. The name, version and architecture are the
+    /// base's, and a recipe's must be the same.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "update_level",
+        conflicts_with_all = ["version", "version_from", "release"]
+    )]
+    pub update_of: Option<PathBuf>,
+    /// The update's level, 1 or more: the package's version is the base's
+    /// with +uN.
+    #[arg(long, value_name = "N", requires = "update_of")]
+    pub update_level: Option<u32>,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

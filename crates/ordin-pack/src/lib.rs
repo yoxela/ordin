@@ -29,6 +29,7 @@ mod owners;
 mod pack;
 mod shebang;
 mod source;
+mod update;
 mod walk;
 
 pub use error::{WalkError, WalkErrorKind};
@@ -45,4 +46,5 @@ pub use lint::{
 pub use owners::OwnerOverride;
 pub use pack::{Output, PackError, PackOptions, Packed, default_file_name, pack};
 pub use source::RootSource;
+pub use update::UpdateOf;
 pub use walk::{Options, Walk, Warning, walk};

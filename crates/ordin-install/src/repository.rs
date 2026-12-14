@@ -34,7 +34,7 @@ use ordin_solve::{Candidate, Request, solve};
 use ordin_store::Store;
 use ordin_tree::{File, Tree, TreePath};
 
-use crate::{Checked, Error, Imported, Parts, write_parts};
+use crate::{Checked, Error, Imported, Parts, Update, write_parts};
 
 /// The keys of what may have to be installed for each of `exprs` to come
 /// out as `holds`.
@@ -85,18 +85,30 @@ fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<Ke
     Ok((candidate, keys))
 }
 
+/// What resolving against a snapshot gives.
+pub(crate) struct Chosen {
+    /// The lock.
+    pub lock: Lock,
+    /// Each package chosen, read and checked, by identity.
+    pub packages: BTreeMap<Digest, Package>,
+    /// The updates of the packages chosen, which aren't installed.
+    pub updates: Vec<Update>,
+}
+
 /// Resolves `request` against `snapshot`, and reads and checks each
-/// package chosen.
-pub(crate) fn resolve(
-    snapshot: &Snapshot<'_>,
-    request: &Request,
-) -> Result<(Lock, BTreeMap<Digest, Package>), Error> {
+/// package chosen. Update packages are never offered to the solver (until
+/// ORD-432 applies them on their bases); those of each package chosen are
+/// returned.
+pub(crate) fn resolve(snapshot: &Snapshot<'_>, request: &Request) -> Result<Chosen, Error> {
     let mut start: BTreeSet<Key> = reach(&request.requires, true).collect();
     if request.soft {
         start.insert(Key::Supplements(ALWAYS.to_owned()));
     }
     let mut candidates = Vec::new();
     let mut entries = snapshot.closure(start, |entry| {
+        if entry.is_update() {
+            return Ok(BTreeSet::new());
+        }
         let (candidate, keys) = candidate(entry, request)?;
         candidates.push(candidate);
         Ok::<_, Error>(keys)
@@ -106,17 +118,30 @@ pub(crate) fn resolve(
         name: snapshot.name().to_owned(),
         index: snapshot.digest(),
     });
-    let chosen = lock
+    let chosen: Vec<Entry> = lock
         .packages
         .iter()
         .filter_map(|p| entries.remove(&p.manifest))
+        .collect();
+    let updates = snapshot
+        .updates(&chosen.iter().collect::<Vec<_>>())?
+        .into_iter()
+        .map(|entry| Update {
+            name: entry.identity().name.clone(),
+            version: entry.identity().version.clone(),
+            package: entry.manifest,
+        })
         .collect();
     let packages = snapshot
         .packages(chosen)?
         .into_iter()
         .map(|p| (p.digest(), p))
         .collect();
-    Ok((lock, packages))
+    Ok(Chosen {
+        lock,
+        packages,
+        updates,
+    })
 }
 
 /// The parts of a repository's package.

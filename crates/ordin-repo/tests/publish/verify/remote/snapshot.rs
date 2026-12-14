@@ -379,3 +379,43 @@ fn metadata_that_has_expired_is_taken_only_if_allowed_and_said_so() {
     assert_eq!(roles, ["index", "snapshot", "timestamp"]);
     assert_eq!(packages, 1);
 }
+
+#[test]
+fn the_updates_of_a_base_are_found_highest_first() {
+    let repo = Repo::new();
+    let mut files = vec![
+        web(&repo, "1.0", 1, &[&repo.signer]),
+        web(&repo, "2.0", 2, &[&repo.signer]),
+    ];
+    files.extend([1, 3, 2].map(|level| web_update(&repo, "1.0", level)));
+    repo.publish(&files, 1).unwrap();
+    let ca = Ca::new();
+    let server = Server::directory(&ca, &repo.path);
+    opened(&repo, &ca, &server, |snapshot| {
+        let listed = snapshot
+            .closure(keys(&["web"]), |_| Ok::<_, Error>(BTreeSet::new()))
+            .unwrap();
+        let of = |version: &str| {
+            listed
+                .values()
+                .find(|e| e.identity().version.to_string() == version)
+                .unwrap()
+        };
+        let versions = |bases: &[&str]| -> Vec<String> {
+            let bases: Vec<_> = bases.iter().map(|v| of(v)).collect();
+            snapshot
+                .updates(&bases)
+                .unwrap()
+                .iter()
+                .map(|e| e.identity().version.to_string())
+                .collect()
+        };
+        assert_eq!(versions(&["1.0-1"]), ["1.0-1+u3", "1.0-1+u2", "1.0-1+u1"]);
+        // Another version of it has none, and an update is no base.
+        assert_eq!(versions(&["2.0-1"]), [""; 0]);
+        assert_eq!(versions(&["1.0-1+u1"]), [""; 0]);
+        assert_eq!(versions(&[]), [""; 0]);
+        // Each base's, in the order given.
+        assert_eq!(versions(&["2.0-1", "1.0-1"]).len(), 3);
+    });
+}

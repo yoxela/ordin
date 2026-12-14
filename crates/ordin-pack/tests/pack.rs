@@ -16,7 +16,9 @@ mod packing {
     use ordin_archive::{Options as WriteOptions, Source, media};
     use ordin_core::{Arch, Digest, Facet};
     use ordin_manifest::{Manifest, Merge};
-    use ordin_pack::{Output, OwnerOverride, PackError, PackOptions, Packed, RootSource, pack};
+    use ordin_pack::{
+        Output, OwnerOverride, PackError, PackOptions, Packed, RootSource, UpdateOf, pack,
+    };
     use ordin_tree::chunk::{ChunkIndex, ChunkParams};
     use ordin_tree::{Kind, Tree, TreePath};
     use serde_json::Value;
@@ -112,6 +114,7 @@ mod packing {
             signer: None,
             commit: None,
             declared: ordin_recipe::Declared::default(),
+            update_of: None,
         }
     }
 
@@ -529,6 +532,96 @@ mod packing {
         o.owners = vec!["/usr/nothing=root:root".parse().unwrap()];
         let e = pk(&o, &dir.path().join("x.ordin")).unwrap_err();
         assert!(matches!(e, PackError::Walk(_)), "{e}");
+    }
+
+    /// [`options`] for an update at `level` on the package `base`.
+    fn update_options(root: &Path, base: &Path, level: u32) -> PackOptions {
+        PackOptions {
+            update_of: Some(UpdateOf::read(base, level).unwrap()),
+            ..options(root)
+        }
+    }
+
+    #[test]
+    fn an_update_is_made_only_on_its_base_and_only_of_what_changed() {
+        let tmp = temp();
+        let r = tmp.path().join("root");
+        root(&r, false);
+        let base = tmp.path().join("base.ordin");
+        pk(&options(&r), &base).unwrap();
+        let refused = |options: &PackOptions| -> String {
+            let e = pk(options, &tmp.path().join("u.ordin")).unwrap_err();
+            e.to_string()
+        };
+        // Its level is 1 or more.
+        let e = UpdateOf::read(&base, 0).unwrap_err();
+        assert!(matches!(e, PackError::Base { .. }), "{e}");
+        // Nothing changed.
+        assert_eq!(
+            refused(&update_options(&r, &base, 1)),
+            "nothing changed since hello 2.12-1, so there is no update to make"
+        );
+        // One file changed: it, with the directories above it.
+        write(&r, "usr/bin/hello", b"#!/bin/sh\necho hello again\n", 0o755);
+        let one = tmp.path().join("u1.ordin");
+        let made = pk(&update_options(&r, &base, 1), &one).unwrap();
+        let m = &made.manifest;
+        assert_eq!(m.kind, ordin_manifest::Kind::Update);
+        assert_eq!(m.version.to_string(), "2.12-1+u1");
+        assert!(m.removes.is_empty());
+        assert_eq!(
+            m.facets.keys().map(ToString::to_string).collect::<Vec<_>>(),
+            ["runtime"]
+        );
+        assert_eq!(m.facets[&Facet::runtime()].size, 27);
+        // Only removed: an empty tree, and what it removes.
+        write(&r, "usr/bin/hello", b"#!/bin/sh\necho hello\n", 0o755);
+        fs::remove_file(r.join("bin/legacy")).unwrap();
+        let made = pk(&update_options(&r, &base, 2), &tmp.path().join("u2.ordin")).unwrap();
+        let removes: Vec<String> = made
+            .manifest
+            .removes
+            .values()
+            .flatten()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            removes.iter().any(|p| p.ends_with("/legacy")),
+            "{removes:?}"
+        );
+        assert_eq!(made.manifest.facets.len(), 1);
+        // Its name, version and architecture are the base's.
+        for (change, says) in [
+            (
+                PackOptions {
+                    name: "other".parse().unwrap(),
+                    ..update_options(&r, &base, 1)
+                },
+                "it is hello 2.12-1, but the update is given as other 2.12-1",
+            ),
+            (
+                PackOptions {
+                    version: "2.12-2".parse().unwrap(),
+                    ..update_options(&r, &base, 1)
+                },
+                "it is hello 2.12-1, but the update is given as hello 2.12-2",
+            ),
+            (
+                PackOptions {
+                    arch: Some(Arch::Aarch64),
+                    ..update_options(&r, &base, 1)
+                },
+                "the base is for x86_64, but the files are for aarch64",
+            ),
+        ] {
+            assert!(refused(&change).ends_with(says), "{says}");
+        }
+        // An update is no base.
+        let e = UpdateOf::read(&one, 1).unwrap_err();
+        assert!(
+            e.to_string().ends_with("hello 2.12-1+u1 is an update; an update is made on its base, which has no update level"),
+            "{e}"
+        );
     }
 
     fn source_of(root: &Path, origins: &[(&str, &str)]) -> RootSource {

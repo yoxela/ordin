@@ -183,6 +183,8 @@ A client fetches only the shards it needs, not the whole index.
 
 Entries under a key are sorted by manifest digest, in either map. A package with ten provides has eleven entries in its snapshot's shards, all the same, and one more for each supplementing key.
 
+**Updates** (ORD-340) are listed as any package is, under their name and what they provide, with `kind` `update` in their `fields`. As an update has its base's name, every update of a base is in the shard of the base's name.
+
 **An entry is a copy; the manifest wins.** The index is signed by an online key, the manifest by its publisher. A client resolves from entries, and once it fetches a chosen package's manifest it checks that the manifest's digest is the entry's, and that the manifest's fields are exactly the entry's `fields`. Anything else is refused.
 
 ## Objects
@@ -210,7 +212,7 @@ A chunk two packages share is stored once.
 
 `ordin repo publish` writes a new snapshot in this order, so that a client never sees part of one, and a publish interrupted at any point leaves the current snapshot exactly as it was:
 1. **Lock.** It takes `.ordin-repo.lock` exclusive, so two publishes never run at once.
-2. **Read.** It loads the current snapshot and its grants through its TUF chain, as a client would, checks that the online keys given are the ones the repository trusts (ORD-303), and reads every `.ordin` file to publish, verifying each in full (`ordin verify`'s checks). A package without a signature is refused, and so is one that no single signer of it is granted entirely (see Grants). A package with the same name, version and architecture as one already in the snapshot, but another manifest, is refused; the same manifest again is skipped.
+2. **Read.** It loads the current snapshot and its grants through its TUF chain, as a client would, checks that the online keys given are the ones the repository trusts (ORD-303), and reads every `.ordin` file to publish, verifying each in full (`ordin verify`'s checks). A package without a signature is refused, and so is one that no single signer of it is granted entirely (see Grants). A package with the same name, version and architecture as one already in the snapshot, but another manifest, is refused; the same manifest again is skipped. An update package (kind `update`, ORD-340) is refused unless its base is in the current snapshot or in the same publish, in either order: the package of the same name and architecture, at the update's version without its update level, that isn't itself an update.
 3. **Chunks,** then **objects:** for each package, its license texts, trees, chunk index and signatures, then its manifest. Any of these that already exists is checked against its name before it is reused, and a file that doesn't match is reported, never overwritten.
 4. **Shards** that changed, into `objects/`.
 5. **The index file.** No index file for a snapshot of that name may exist yet.
@@ -350,6 +352,7 @@ When one of these refuses metadata, nothing fetched in that refresh is kept, not
 - its manifest, from `objects/`, is its entry's `manifest` and `manifest-size`, and has exactly its entry's `fields`
 - each signature and bundle its entry lists, from `objects/`, is the size and digest listed, verifies for this package, and is by the key, or the identity and issuer, listed
 - it has at least one, and one of its signers is granted every key it is listed under (see Grants); bundles verify against the host's sigstore trusted root
+- if it is an update, its base is in the snapshot too, as Publishing says (ORD-340); `ordin repo verify` checks this for every update, and counts them
 
 **What a host installs.** A host fetches a package's chunk index, license texts and trees from `objects/`, and its files' chunks from `chunks/`. Each is checked on the way in:
 - the chunk index is the size and digest its entry gives
@@ -369,6 +372,7 @@ A package's manifest doesn't record its chunk index (see `ordin-archive`'s `FORM
 - An entry's `fields` are what is resolved from: read as the manifest's fields are, but passing over nested fields a later format adds. The index is trusted only for resolving; each package chosen is then checked as Each package says, except that it is listed under all its keys. An online-key thief who leaves a package out from under one of its keys gets no more than leaving it out of the index, which they can always do.
 - What it installs is checked as What a host installs says. Every file is checked against its tree before the package is used, and the root is written only once every package chosen has passed. A chunk or object the host already holds isn't fetched.
 - The lock records the snapshot's name and the SHA-256 digest of its index file (`ordin-plan`'s `LOCK.md`).
+- Update packages are never offered to the solver, from a repository or a directory, so an update is never installed as if it were a whole package (ORD-340). Until a host applies updates on their bases (ORD-432), the updates of each package chosen are reported, highest level first: they are found in the shard of its name, under which every update of it is listed.
 
 **Mirrors.** A repository served over HTTPS is its directory, at the same paths below the repository's URL, from one or more mirrors (ORD-320). A registry is a mirror too, with a URL of `oci://HOST/NAME` (see OCI registries), and one repository can have mirrors of both kinds. No mirror is trusted, so a bad one can only fail or be slow, up to a limit:
 - Only `https://` and `oci://` URLs are taken, without a user, password, `?` or `#` part, and both are asked over HTTPS. The server's certificate must be signed by one of the system's CAs. Redirects aren't followed, except for a registry's blobs, and proxies named in the environment aren't used.

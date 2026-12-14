@@ -21,7 +21,7 @@ use ordin_manifest::{
 use ordin_recipe::{Declared, DeclaredState};
 use ordin_sign::SecretKey;
 use ordin_tree::chunk::ChunkParams;
-use ordin_tree::{Kind, TreePath};
+use ordin_tree::{Kind, Tree, TreePath};
 use ordin_version::Version;
 use tempfile::NamedTempFile;
 
@@ -31,6 +31,7 @@ use crate::infer::{InferError, InferNote, infer};
 use crate::layout::{Layout, LayoutError, LayoutOptions, normalize};
 use crate::owners::OwnerOverride;
 use crate::source::RootSource;
+use crate::update::{Delta, UpdateOf, delta};
 use crate::walk::{self, Warning, walk};
 
 /// Everything rung 0 needs to pack an install root.
@@ -76,6 +77,10 @@ pub struct PackOptions {
     /// What a recipe declares (rung 1): added to what is inferred, and
     /// winning over it where both say something about one path.
     pub declared: Declared,
+    /// The base to make an update package on (ORD-340), if any. `name`
+    /// and `version` must be the base's, and the package's version is the
+    /// base's at the update's level.
+    pub update_of: Option<UpdateOf>,
 }
 
 /// Where [`pack`] writes the package.
@@ -217,6 +222,38 @@ pub enum PackError {
     /// Writing the package failed.
     #[error(transparent)]
     Write(#[from] WriteError),
+    /// The base of an update package can't be used.
+    #[error("{file}: {why}")]
+    Base {
+        /// The base's `.ordin` file.
+        file: PathBuf,
+        /// What is wrong.
+        why: String,
+    },
+    /// An update would remove a path its manifest can't name.
+    #[error(
+        "{path}: the base has it and the update doesn't, but updates.removes can't list it: {why}"
+    )]
+    Removes {
+        /// The path.
+        path: String,
+        /// Why a manifest path can't be it.
+        why: String,
+    },
+    /// An update would carry nothing and remove nothing.
+    #[error("nothing changed since {base}, so there is no update to make")]
+    Unchanged {
+        /// The base, as name and version.
+        base: String,
+    },
+    /// An update's files are for another architecture than its base.
+    #[error("the base is for {base}, but the files are for {found}")]
+    UpdateArch {
+        /// The base's architecture.
+        base: Arch,
+        /// The architecture of the files packed.
+        found: Arch,
+    },
     /// The output file couldn't be made or put in place.
     #[error("{path}")]
     Output {
@@ -434,6 +471,7 @@ pub fn pack(options: &PackOptions, out: &Output) -> Result<Packed, PackError> {
         Output::Named(dir) => dir.clone(),
     };
     check_output(&options.root, &dir, &shown)?;
+    let version = version(options)?;
     let license = license(options)?;
     let walked = walk(
         &options.root,
@@ -473,10 +511,18 @@ pub fn pack(options: &PackOptions, out: &Output) -> Result<Packed, PackError> {
     }
     let inferred = infer(&layout.tree, &mut source, &skip)?;
     let arch = arch(options.arch, inferred.arch.as_ref())?;
+    if let Some(update) = &options.update_of
+        && update.base.arch != arch
+    {
+        return Err(PackError::UpdateArch {
+            base: update.base.arch,
+            found: arch,
+        });
+    }
     let out = match out {
         Output::File(file) => file.clone(),
         Output::Named(dir) => {
-            let name = default_file_name(&options.name, &options.version, arch);
+            let name = default_file_name(&options.name, &version, arch);
             // The current directory is shown as the bare name.
             if dir == Path::new(".") {
                 PathBuf::from(name)
@@ -496,27 +542,69 @@ pub fn pack(options: &PackOptions, out: &Output) -> Result<Packed, PackError> {
         })
         .collect();
     let classified = classify(&layout.tree, &overrides)?;
+    let mut built: BTreeMap<Facet, (Tree, u64)> = classified
+        .facets
+        .into_iter()
+        .map(|(facet, b)| (facet, (b.tree, b.size)))
+        .collect();
+    let mut removes = BTreeMap::new();
+    if let Some(update) = &options.update_of {
+        let whole: BTreeMap<Facet, Tree> = built
+            .iter()
+            .map(|(facet, (tree, _))| (facet.clone(), tree.clone()))
+            .collect();
+        let Delta {
+            kept,
+            removes: gone,
+        } = delta(&update.trees, &whole)?;
+        if kept.is_empty() && gone.is_empty() {
+            return Err(PackError::Unchanged {
+                base: format!("{} {}", update.base.name, update.base.version),
+            });
+        }
+        built = kept
+            .into_iter()
+            .map(|(facet, k)| (facet, (k.tree, k.size)))
+            .collect();
+        // A manifest has a facet, so an update that only removes carries
+        // an empty tree of the first facet it removes from.
+        if built.is_empty()
+            && let Some(facet) = gone.keys().next()
+        {
+            let empty = Tree::new(Vec::new()).map_err(|source| PackError::Tree {
+                facet: facet.clone(),
+                source: Box::new(source),
+            })?;
+            built.insert(facet.clone(), (empty, 0));
+        }
+        removes = gone;
+    }
     let mut facets = BTreeMap::new();
     let mut trees = BTreeMap::new();
-    for (facet, built) in classified.facets {
-        let tree = built.tree.digest().map_err(|source| PackError::Tree {
+    for (facet, (tree, size)) in built {
+        let digest = tree.digest().map_err(|source| PackError::Tree {
             facet: facet.clone(),
             source: Box::new(source),
         })?;
         facets.insert(
             facet.clone(),
             FacetEntry {
-                tree,
-                size: built.size,
+                tree: digest,
+                size,
                 default: facet != Facet::debug(),
             },
         );
-        trees.insert(facet, built.tree);
+        trees.insert(facet, tree);
     }
+    let kind = if options.update_of.is_some() {
+        PackageKind::Update
+    } else {
+        PackageKind::Base
+    };
     let mut manifest = Manifest::new(
         options.name.clone(),
-        options.version.clone(),
-        PackageKind::Base,
+        version,
+        kind,
         arch,
         options.summary.clone(),
         license,
@@ -524,6 +612,7 @@ pub fn pack(options: &PackOptions, out: &Output) -> Result<Packed, PackError> {
     );
     manifest.description.clone_from(&options.description);
     manifest.homepage.clone_from(&options.homepage);
+    manifest.removes = removes;
     // Sets: the encoding sorts them and drops what is given twice.
     manifest.requires = inferred
         .requires
@@ -598,6 +687,31 @@ pub fn pack(options: &PackOptions, out: &Output) -> Result<Packed, PackError> {
         notes: classified.notes,
         inferred: inferred.notes,
     })
+}
+
+/// The package's version: the one given, or for an update, its base's at
+/// the update's level. An update must be given its base's name and
+/// version.
+fn version(options: &PackOptions) -> Result<Version, PackError> {
+    let Some(update) = &options.update_of else {
+        return Ok(options.version.clone());
+    };
+    let base = &update.base;
+    if options.name != base.name || options.version.to_string() != base.version.to_string() {
+        return Err(PackError::Base {
+            file: update.file.clone(),
+            why: format!(
+                "it is {} {}, but the update is given as {} {}",
+                base.name, base.version, options.name, options.version
+            ),
+        });
+    }
+    base.version
+        .with_update(update.level)
+        .ok_or_else(|| PackError::Base {
+            file: update.file.clone(),
+            why: format!("its version {} has no release", base.version),
+        })
 }
 
 /// Makes the temporary file a package is written to, in `dir`, as
