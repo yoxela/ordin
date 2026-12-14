@@ -64,13 +64,13 @@ jobs:
         run: |
           dpkg --version | head -n 1
           cargo xtask version-corpus --check
-      # The release scripts (ORD-004) and the registry's (ORD-321). shellcheck
-      # comes with the runner image.
+      # The release scripts (ORD-004), the registry's (ORD-321) and CI's own.
+      # shellcheck comes with the runner image.
       - name: Check the shell scripts
         run: |
           shellcheck --version
           shellcheck release/in-container.sh scripts/release/build.sh \
-            scripts/registry/test.sh
+            scripts/registry/test.sh scripts/ci/apt-install.sh
 
   check:
     name: clippy, build and test (${{ matrix.arch }})
@@ -103,8 +103,7 @@ jobs:
       - name: Install SoftHSM
         run: |
           set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends softhsm2
+          scripts/ci/apt-install.sh softhsm2
           module=/usr/lib/softhsm/libsofthsm2.so
           test -f "$module"
           command -v softhsm2-util
@@ -172,8 +171,7 @@ jobs:
       - name: Install erofs-utils and dosfstools, and load erofs
         run: |
           set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends erofs-utils dosfstools
+          scripts/ci/apt-install.sh erofs-utils dosfstools
           sudo modprobe erofs || {
             sudo apt-get install -y -q --no-install-recommends "linux-modules-extra-$(uname -r)"
             sudo modprobe erofs
