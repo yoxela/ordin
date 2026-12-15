@@ -23,7 +23,9 @@ impl Workspace {
     /// A workspace at 0.1.0 with the six programs, license texts and a
     /// README. `ordin` gets `extra_deps` under `[dependencies]`.
     fn new(extra_deps: &str) -> R<Self> {
-        let dir = tempfile::tempdir()?;
+        // In the temporary directory resolved, as `cargo metadata` gives a
+        // workspace root: `TMPDIR` may have `..` or a symlink in it.
+        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)?;
         let root = dir.path();
         let members = cargo_toml("0.1.0").replace("members = []", "members = [\"crates/*\"]");
         fs::write(root.join("Cargo.toml"), members)?;
