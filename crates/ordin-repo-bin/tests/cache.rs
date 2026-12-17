@@ -105,12 +105,21 @@ mod cache {
         /// `ordin-repo cache serve` of this site's repository, trusting
         /// this site's CA, with `more` arguments: each option given there
         /// in place of this site's, but for `--upstream`, which adds one.
+        ///
+        /// It runs under `setpriv --pdeathsig KILL`, which then becomes
+        /// `ordin-repo` with the same process ID, so the kernel kills it
+        /// when the thread that started it ends, however that ends.
+        /// Dropping `Running` stops it when a test fails; this stops it
+        /// when the test itself is killed, as cargo-mutants does at its
+        /// timeout, when a mutant that ignores `SIGTERM` would outlive it.
         fn command(&self, more: &[&str]) -> Command {
             let d = self.d();
             let dir = d.join("cache").display().to_string();
             let upstream = format!("yoxela={}", self.upstream.url());
-            let mut command = Command::new(env!("CARGO_BIN_EXE_ordin-repo"));
+            let mut command = Command::new("setpriv");
             command
+                .args(["--pdeathsig", "KILL", "--"])
+                .arg(env!("CARGO_BIN_EXE_ordin-repo"))
                 .current_dir(d)
                 .env("SSL_CERT_FILE", d.join("ca.pem"))
                 .env_remove("SSL_CERT_DIR")
