@@ -143,10 +143,12 @@ jobs:
 
   # The workspace's mutants, split round-robin into shards that run side by
   # side, so slow mutants that sit together in one file are spread out.
+  # By December 2026 a shard took 75 minutes or more, and some ran out of
+  # 90; 180 leaves room for the workspace to grow.
   mutants:
     name: mutants (shard ${{ matrix.shard }} of 8)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:

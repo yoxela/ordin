@@ -253,6 +253,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Fixed
 
+- The nightly mutation run's shards ran out of time: by December 2026 a shard took 75 minutes or more, and on 15 and 16 December three and four of the eight were cancelled at their 90-minute limit. The limit is now 180 minutes.
 - The nightly mutation run failed on every shard, before testing a mutant: since its `TMPDIR` became `../mutants-tmp`, beside the checkout, `xtask`'s `dist` test compared the workspace root `cargo metadata` gives, with `..` resolved, with its temporary directory's path as given. The test now makes its workspace in the temporary directory resolved, so it passes under any `TMPDIR`.
 - CI failed whenever Microsoft's package repository did, though Ordin uses nothing from it: GitHub's runner image lists it, and on 2026-12-14 it answered 403 Forbidden, so `apt-get update` failed before main's x86_64 tests ran. Each job now installs its packages with `scripts/ci/apt-install.sh`, which removes every apt source naming `packages.microsoft.com` first, and changes no other source.
 - ORD-312: a host's trusted state kept every version of the `index` metadata it had ever trusted, one file per publish, where `ordin-repo`'s `FORMAT.md` says it keeps the newest. It now keeps only the version the trusted snapshot lists, and removes older ones left by an earlier refresh.
