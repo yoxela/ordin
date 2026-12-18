@@ -24,14 +24,15 @@ use ordin_repo::grants::{Grants, MAX_GRANTS};
 use ordin_repo::{
     Applied, Checked, Collected, Contents, Depth, Draft, Freshness, GrantKeys, GrantsSet,
     GrantsTarget, InitKeys, Initialized, Lifetimes, LocalDir, MAX_DRAFT, OfflineKeys, OnlineKeys,
-    PassedOver, Published, Pushed, Retention, RoleKey, RootChange, RootPin, Stale, Target,
+    PassedOver, Published, Pushed, Retention, RoleKey, RootChange, RootPin, Snapshot, Stale,
+    Target,
 };
-use ordin_sign::{MAX_KEY_FILE_SIZE, PublicKey, RolePublicKey, RolePublicKeyFile};
+use ordin_sign::{MAX_KEY_FILE_SIZE, PublicKey, RolePublicKey, RolePublicKeyFile, TrustedRoot};
 
 use crate::cli::{
     LoginArgs, OnlineKeyArgs, RegistryArgs, RepoApplyArgs, RepoGcArgs, RepoGrantsArgs,
     RepoInitArgs, RepoPublishArgs, RepoPushArgs, RepoRootArgs, RepoSignArgs, RepoTargetsArgs,
-    RepoVerifyArgs,
+    RepoVerifyArgs, UpdatesRepoArgs,
 };
 use crate::token::{Tokens, uri_of};
 use crate::{files, keys, output, passphrase, sign, verify};
@@ -139,15 +140,39 @@ pub struct Verified {
     pub state: Option<PathBuf>,
     /// What was checked.
     pub checked: Checked,
+    /// The updates repository checked with it (ORD-341), if one was given.
+    pub updates: Option<UpdatesVerified>,
+}
+
+/// What `ordin repo verify --updates-repo` checked of the updates
+/// repository.
+#[derive(Debug)]
+pub struct UpdatesVerified {
+    /// Its URL.
+    pub url: Url,
+    /// The root trusted.
+    pub root: RootPin,
+    /// Where the metadata that verified is kept, if anywhere.
+    pub state: Option<PathBuf>,
+    /// What was checked.
+    pub checked: Checked,
 }
 
 impl Verified {
     /// A warning for each mirror passed over, then for each role whose
     /// metadata had expired, accepted only because `--allow-stale` was
-    /// given.
+    /// given; then the same for the updates repository.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
-        warnings(&self.checked.passed_over, &self.checked.stale)
+        let mut all = warnings(&self.checked.passed_over, &self.checked.stale);
+        if let Some(u) = &self.updates {
+            all.extend(
+                warnings(&u.checked.passed_over, &u.checked.stale)
+                    .into_iter()
+                    .map(|w| format!("the updates repository: {w}")),
+            );
+        }
+        all
     }
 }
 
@@ -221,6 +246,73 @@ pub(crate) fn remote(url: &Url, mirrors: &[Url], args: &LoginArgs) -> Result<Rem
         Some(login) => Remote::entitled(&urls, login, Options::default())?,
         None => Remote::new(&urls, Options::default())?,
     })
+}
+
+/// The repository of updates that `--updates-repo` names (ORD-341), read
+/// without credentials, with its files downloaded to a temporary
+/// directory.
+pub(crate) struct UpdatesRepo {
+    url: Url,
+    pin: RootPin,
+    remote: Remote,
+    state: State,
+}
+
+impl UpdatesRepo {
+    /// The updates repository `args` name, if any. `state` is the other
+    /// repository's `--state`, which `--updates-state` must not be.
+    ///
+    /// # Errors
+    ///
+    /// The two states are one directory, a URL isn't one a repository can
+    /// be at, or no temporary directory could be made.
+    pub(crate) fn from_args(args: &UpdatesRepoArgs, state: Option<&Path>) -> Result<Option<Self>> {
+        let (Some(url), Some(pin)) = (&args.updates_repo, &args.updates_pin) else {
+            return Ok(None);
+        };
+        if let (Some(a), Some(b)) = (state, args.updates_state.as_deref())
+            && std::path::absolute(a)? == std::path::absolute(b)?
+        {
+            bail!(
+                "--updates-state must be another directory than --state's: each holds one repository's metadata"
+            );
+        }
+        let urls: Vec<Url> = std::iter::once(url)
+            .chain(&args.updates_mirrors)
+            .cloned()
+            .collect();
+        Ok(Some(Self {
+            url: url.clone(),
+            pin: *pin,
+            remote: Remote::new(&urls, Options::default())?,
+            state: State::at(args.updates_state.as_deref())?,
+        }))
+    }
+
+    /// Its URL.
+    pub(crate) fn url(&self) -> &Url {
+        &self.url
+    }
+
+    /// Opens its current snapshot.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::open`].
+    pub(crate) fn open<'a>(
+        &'a self,
+        freshness: Freshness,
+        sigstore: &'a TrustedRoot,
+    ) -> Result<Snapshot<'a>> {
+        Ok(Snapshot::open(
+            &self.remote,
+            None,
+            self.state.path(),
+            &self.pin,
+            freshness,
+            sigstore,
+        )?)
+    }
 }
 
 /// Whether `args` name any credential.
@@ -464,17 +556,28 @@ pub fn publish(args: &RepoPublishArgs) -> Result<Done> {
         None => None,
     };
     let (keys, _) = online(&args.online)?;
+    // The bases' repository is read from its pinned root into a state of
+    // its own, kept nowhere.
+    let bases_state = State::at(None)?;
+    let bases = match (&args.bases_in, &args.bases_pin) {
+        (Some(dir), Some(pin)) => Some(
+            Snapshot::open_local(dir, bases_state.path(), pin, Freshness::Enforce, &sigstore)
+                .with_context(|| format!("the bases' repository, {}", dir.display()))?,
+        ),
+        _ => None,
+    };
     let mut out = LocalDir::open(&args.dir)?;
     if let Some(target) = &target {
         ordin_repo::check_target(&mut out, target)?;
     }
-    let published = ordin_repo::publish(
+    let published = ordin_repo::publish_with_bases(
         &mut out,
         &args.files,
         &keys,
         &sigstore,
         Timestamp::now(),
         &Lifetimes::default(),
+        bases.as_ref(),
     )?;
     let copied = match &target {
         Some(target) => Some(copy(&args.dir, &mut out, target).with_context(|| {
@@ -569,6 +672,9 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
     } else {
         Depth::Packages
     };
+    if let Some(updates) = UpdatesRepo::from_args(&args.updates, args.state.as_deref())? {
+        return verify_with_updates(args, &updates, &state, freshness, &sigstore, depth);
+    }
     let checked = if let Some(url) = url(&args.repository)? {
         ordin_repo::verify_remote(
             &remote(&url, &args.mirrors, &args.login)?,
@@ -580,18 +686,7 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
             depth,
         )?
     } else {
-        if !args.mirrors.is_empty() || args.download_dir.is_some() {
-            bail!(
-                "{}: is a directory's path; --mirror and --download-dir are for a repository at a URL",
-                args.repository.display()
-            );
-        }
-        if has_login(&args.login) {
-            bail!(
-                "{}: is a directory's path; credentials are for a repository at a URL",
-                args.repository.display()
-            );
-        }
+        refuse_url_options(args)?;
         ordin_repo::verify(
             &args.repository,
             state.path(),
@@ -606,7 +701,80 @@ pub fn verify(args: &RepoVerifyArgs) -> Result<Verified> {
         root: args.root,
         state: args.state.clone(),
         checked,
+        updates: None,
     })
+}
+
+/// Runs `ordin repo verify --updates-repo`: checks the repository, then
+/// the updates repository, whose updates may be on the repository's bases
+/// (ORD-341).
+fn verify_with_updates(
+    args: &RepoVerifyArgs,
+    updates: &UpdatesRepo,
+    state: &State,
+    freshness: Freshness,
+    sigstore: &TrustedRoot,
+    depth: Depth,
+) -> Result<Verified> {
+    let remote = match url(&args.repository)? {
+        Some(url) => Some(remote(&url, &args.mirrors, &args.login)?),
+        None => {
+            refuse_url_options(args)?;
+            None
+        }
+    };
+    let bases = match &remote {
+        Some(remote) => Snapshot::open(
+            remote,
+            args.download_dir.as_deref(),
+            state.path(),
+            &args.root,
+            freshness,
+            sigstore,
+        )?,
+        None => Snapshot::open_local(
+            &args.repository,
+            state.path(),
+            &args.root,
+            freshness,
+            sigstore,
+        )?,
+    };
+    let checked = bases.check(None, depth)?;
+    let elsewhere = updates.open(freshness, sigstore)?;
+    let updates_checked = elsewhere
+        .check(Some(&bases), depth)
+        .context("the updates repository")?;
+    Ok(Verified {
+        repository: args.repository.clone(),
+        root: args.root,
+        state: args.state.clone(),
+        checked,
+        updates: Some(UpdatesVerified {
+            url: updates.url.clone(),
+            root: updates.pin,
+            state: args.updates.updates_state.clone(),
+            checked: updates_checked,
+        }),
+    })
+}
+
+/// Refuses the options only a repository at a URL takes, for one given
+/// as a directory's path.
+fn refuse_url_options(args: &RepoVerifyArgs) -> Result<()> {
+    if !args.mirrors.is_empty() || args.download_dir.is_some() {
+        bail!(
+            "{}: is a directory's path; --mirror and --download-dir are for a repository at a URL",
+            args.repository.display()
+        );
+    }
+    if has_login(&args.login) {
+        bail!(
+            "{}: is a directory's path; credentials are for a repository at a URL",
+            args.repository.display()
+        );
+    }
+    Ok(())
 }
 
 /// Runs `ordin repo gc`. A dry run takes the repository's lock but leaves

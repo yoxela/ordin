@@ -25,6 +25,7 @@ use crate::index::{Entry, FIELDS, IndexFile, Shard, ShardRef};
 use crate::layout::{METADATA, RepoPath, SNAPSHOTS};
 use crate::publish::{format_error, run};
 use crate::remote::{Fetcher, PassedOver};
+use crate::snapshot::Snapshot;
 
 /// What [`verify`] checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,8 +42,12 @@ pub struct Checked {
     /// How many packages the snapshot holds, each checked.
     pub packages: u64,
     /// How many of them are update packages, each on a base the snapshot
-    /// holds (ORD-340).
+    /// holds (ORD-340), or the bases' snapshot it was checked with
+    /// (ORD-341).
     pub updates: u64,
+    /// How many of those updates are on a base in the bases' snapshot,
+    /// not in this one (ORD-341).
+    pub on_other_bases: u64,
     /// How many namespaces its grants have.
     pub namespaces: usize,
     /// What a deep check read besides the packages, or `None` if it
@@ -100,7 +105,14 @@ pub fn verify(
     let source = Source::local(&dir.join(METADATA), &dir.join(SNAPSHOTS))?;
     let verified = run(ordin_tuf::refresh(&source, state, pin, freshness))??;
     let current = run(verified.current())??;
-    check_snapshot(Files::local(&dir), &verified, &current, sigstore, depth)
+    check_snapshot(
+        Files::local(&dir),
+        &verified,
+        &current,
+        sigstore,
+        depth,
+        None,
+    )
 }
 
 /// Checks the repository that `remote`'s mirrors serve, as [`verify`]
@@ -135,7 +147,7 @@ pub fn verify_remote(
     let fetcher = Fetcher::new(remote, downloads)?;
     let (verified, current, passed_over) = fetcher.refresh(state, pin, freshness)?;
     let files = Files::remote(&fetcher);
-    let checked = check_snapshot(files, &verified, &current, sigstore, depth)?;
+    let checked = check_snapshot(files, &verified, &current, sigstore, depth, None)?;
     Ok(Checked {
         passed_over,
         ..checked
@@ -188,13 +200,17 @@ pub(crate) fn signed_objects(entry: &Entry) -> impl Iterator<Item = (Holder, Nee
 }
 
 /// Checks the snapshot `current` of `verified`, whose objects and chunks
-/// are in `files`, as [`verify`] says.
-fn check_snapshot(
+/// are in `files`, as [`verify`] says. With `bases`, an update whose base
+/// this snapshot hasn't got may be on a base in that snapshot, another
+/// repository's (ORD-341): one of its signers must then be granted its
+/// names by both repositories' grants.
+pub(crate) fn check_snapshot(
     files: Files<'_>,
     verified: &Verified,
     current: &Current,
     sigstore: &TrustedRoot,
     depth: Depth,
+    bases: Option<&Snapshot<'_>>,
 ) -> Result<Checked, Error> {
     let index_path = RepoPath::snapshot(&current.index.file_name())?;
     let (index, grants) = read_current(current)?;
@@ -249,8 +265,9 @@ fn check_snapshot(
             ),
         ));
     }
-    // Each update's base is in the snapshot, as publishing requires.
-    let bases: BTreeSet<(&str, &str, &Version)> = packages
+    // Each update's base is in the snapshot, as publishing requires, or
+    // in the bases' snapshot.
+    let own: BTreeSet<(&str, &str, &Version)> = packages
         .values()
         .filter(|(entry, _)| !entry.is_update())
         .map(|(entry, _)| {
@@ -259,17 +276,32 @@ fn check_snapshot(
         })
         .collect();
     let mut updates = 0u64;
+    let mut orphans = Vec::new();
     for (entry, _) in packages.values() {
         let Some(base) = entry.base() else {
             continue;
         };
-        if !bases.contains(&(base.name.as_str(), base.arch.as_str(), &base.version)) {
-            return Err(refused(
-                entry,
-                format!("it is an update on {base}, which the snapshot hasn't got"),
-            ));
-        }
         updates += 1;
+        if !own.contains(&(base.name.as_str(), base.arch.as_str(), &base.version)) {
+            orphans.push(entry);
+        }
+    }
+    // The updates on a base in the bases' snapshot.
+    // With none, no shard is read.
+    let elsewhere = match bases {
+        Some(bases) => bases.bases_of(&orphans)?,
+        None => BTreeSet::new(),
+    };
+    if let Some(entry) = orphans.iter().find(|e| !elsewhere.contains(&e.manifest)) {
+        let base = entry.base().map(|b| b.to_string()).unwrap_or_default();
+        let why = if bases.is_some() {
+            format!(
+                "it is an update on {base}, which neither the snapshot nor the bases' repository has got"
+            )
+        } else {
+            format!("it is an update on {base}, which the snapshot hasn't got")
+        };
+        return Err(refused(entry, why));
     }
     files.expect(
         packages
@@ -298,7 +330,12 @@ fn check_snapshot(
                 ),
             ));
         }
-        let signed = check_package(files, entry, &grants, sigstore)?;
+        let signed = match bases {
+            Some(bases) if elsewhere.contains(&entry.manifest) => {
+                check_package(files, entry, &[&grants, bases.grants()], sigstore)?
+            }
+            _ => check_package(files, entry, &[&grants], sigstore)?,
+        };
         if depth == Depth::Contents {
             deep::check(files, entry, &signed.manifest, &mut seen)?;
             files.package_done()?;
@@ -311,6 +348,7 @@ fn check_snapshot(
         stale: verified.stale().to_vec(),
         packages: index.packages,
         updates,
+        on_other_bases: elsewhere.len() as u64,
         namespaces: grants.namespaces().len(),
         contents: (depth == Depth::Contents).then_some(seen.contents),
         passed_over: Vec::new(),
@@ -339,12 +377,13 @@ pub(crate) struct Signed {
 }
 
 /// Checks the package `entry`: its manifest's fields must be its entry's,
-/// each signature and bundle must be for it, and `grants` must grant one
-/// of its signers its name and everything it provides.
+/// each signature and bundle must be for it, and each of `grants` must
+/// grant one of its signers, the same one, its name and everything it
+/// provides (see [`Grants::check_signers_in`]).
 pub(crate) fn check_package(
     files: Files<'_>,
     entry: &Entry,
-    grants: &Grants,
+    grants: &[&Grants],
     sigstore: &TrustedRoot,
 ) -> Result<Signed, Error> {
     let refused = |why: String| refused(entry, why);
@@ -401,8 +440,7 @@ pub(crate) fn check_package(
         return Err(refused("it isn't signed".to_owned()));
     }
     let keys: Vec<String> = entry.granted_keys().into_iter().collect();
-    let signer = grants
-        .check_signers(&signatures, &bundles, &keys, sigstore)
+    let signer = Grants::check_signers_in(grants, &signatures, &bundles, &keys, sigstore)
         .map_err(refused)?;
     Ok(Signed {
         manifest,

@@ -15,11 +15,17 @@
 //! What an index entry says is the repository's word alone. A package is
 //! used only as [`Package`], once its manifest and signatures are checked
 //! against the snapshot's grants.
+//!
+//! A vendor may keep its base packages in one repository and publish
+//! their updates in another (ORD-341). [`Snapshot::updates_of`] finds, in
+//! the updates' snapshot, the updates of bases chosen from the other, and
+//! takes one only if a signer of it is granted its names by both
+//! repositories' grants.
 
 use std::collections::btree_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ordin_archive::MAX_LICENSE_TEXT;
 use ordin_core::{Algorithm, Digest, Facet};
@@ -28,16 +34,20 @@ use ordin_manifest::Manifest;
 use ordin_sign::TrustedRoot;
 use ordin_tree::chunk::ChunkIndex;
 use ordin_tree::{File, Tree, TreePath};
-use ordin_tuf::{Freshness, RootPin, Stale};
+use ordin_tuf::{Current, Freshness, RootPin, Source, Stale, Verified};
 
 use crate::Error;
 use crate::deep::{At, read_file};
 use crate::files::{Files, Holder, Needed};
 use crate::grants::Grants;
 use crate::index::{Entry, IndexFile, Shard, shard_of};
-use crate::layout::RepoPath;
+use crate::layout::{METADATA, RepoPath, SNAPSHOTS};
+use crate::publish::run;
 use crate::remote::{Fetcher, PassedOver};
-use crate::verify::{Signed, check_package, load_shard, read_current, refused, signed_objects};
+use crate::verify::{
+    Checked, Depth, Signed, check_package, check_snapshot, load_shard, read_current, refused,
+    signed_objects,
+};
 
 /// What to look up in a snapshot's index.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,11 +70,23 @@ impl Key {
     }
 }
 
+/// Where a snapshot's files are read from.
+#[derive(Debug)]
+enum Reader<'a> {
+    /// A repository's mirrors.
+    Remote(Fetcher<'a>),
+    /// A repository's directory, by its absolute path.
+    Local(PathBuf),
+}
+
 /// A repository's current snapshot, verified from a pinned root.
 #[derive(Debug)]
 pub struct Snapshot<'a> {
-    fetcher: Fetcher<'a>,
+    reader: Reader<'a>,
     sigstore: &'a TrustedRoot,
+    /// The metadata the refresh verified, and the snapshot it names.
+    verified: Verified,
+    current: Current,
     index: IndexFile,
     /// The index file's name, which is its image's tag in a registry.
     file_name: String,
@@ -143,15 +165,59 @@ impl<'a> Snapshot<'a> {
     ) -> Result<Self, Error> {
         let fetcher = Fetcher::new(remote, downloads)?;
         let (verified, current, passed_over) = fetcher.refresh(state, pin, freshness)?;
+        Self::new(
+            Reader::Remote(fetcher),
+            sigstore,
+            verified,
+            current,
+            passed_over,
+        )
+    }
+
+    /// Opens the current snapshot of the repository in the local directory
+    /// `dir`, as [`open`](Self::open) opens a remote one: from the root
+    /// `pin` names, with the trusted state in `state`.
+    ///
+    /// # Errors
+    ///
+    /// `dir` can't be made absolute, the trusted state or the chain doesn't
+    /// verify, metadata has expired and `freshness` doesn't allow it, or
+    /// the index file or the grants break their format.
+    pub fn open_local(
+        dir: &Path,
+        state: &Path,
+        pin: &RootPin,
+        freshness: Freshness,
+        sigstore: &'a TrustedRoot,
+    ) -> Result<Self, Error> {
+        let dir = std::path::absolute(dir).map_err(|e| Error::Io {
+            path: dir.display().to_string(),
+            why: e.to_string(),
+        })?;
+        let source = Source::local(&dir.join(METADATA), &dir.join(SNAPSHOTS))?;
+        let verified = run(ordin_tuf::refresh(&source, state, pin, freshness))??;
+        let current = run(verified.current())??;
+        Self::new(Reader::Local(dir), sigstore, verified, current, Vec::new())
+    }
+
+    fn new(
+        reader: Reader<'a>,
+        sigstore: &'a TrustedRoot,
+        verified: Verified,
+        current: Current,
+        passed_over: Vec<PassedOver>,
+    ) -> Result<Self, Error> {
         let (index, grants) = read_current(&current)?;
         Ok(Self {
-            fetcher,
+            reader,
             sigstore,
-            index,
             file_name: current.index.file_name(),
             digest: Digest::new(Algorithm::Sha256, current.index.sha256),
-            grants,
             stale: verified.stale().to_vec(),
+            verified,
+            current,
+            index,
+            grants,
             passed_over,
         })
     }
@@ -190,7 +256,35 @@ impl<'a> Snapshot<'a> {
     }
 
     fn files(&self) -> Files<'_> {
-        Files::remote(&self.fetcher)
+        match &self.reader {
+            Reader::Remote(fetcher) => Files::remote(fetcher),
+            Reader::Local(dir) => Files::local(dir),
+        }
+    }
+
+    /// Checks every package of the snapshot as [`verify`](crate::verify)
+    /// does, reading what `depth` says. With `bases`, an update whose base
+    /// isn't in this snapshot may be on a base in that one instead
+    /// (ORD-341); then one of its signers must be granted its names by
+    /// both snapshots' grants.
+    ///
+    /// # Errors
+    ///
+    /// As [`verify`](crate::verify) and [`verify_remote`](crate::verify_remote),
+    /// or an update's base is in neither snapshot.
+    pub fn check(&self, bases: Option<&Snapshot<'_>>, depth: Depth) -> Result<Checked, Error> {
+        let checked = check_snapshot(
+            self.files(),
+            &self.verified,
+            &self.current,
+            self.sigstore,
+            depth,
+            bases,
+        )?;
+        Ok(Checked {
+            passed_over: self.passed_over.clone(),
+            ..checked
+        })
     }
 
     /// Reads the shards `numbers`, fetched together.
@@ -300,6 +394,27 @@ impl<'a> Snapshot<'a> {
             .collect())
     }
 
+    /// The updates this snapshot holds of `bases`, packages of the snapshot
+    /// `of`, another repository's (ORD-341), as [`updates`](Self::updates)
+    /// finds them, each read and checked: its manifest is the one its entry
+    /// lists, each signature and bundle is for it, and one of its signers
+    /// is granted its name and everything it provides by this snapshot's
+    /// grants and by `of`'s.
+    ///
+    /// # Errors
+    ///
+    /// A shard or a file of an update can't be fetched or read, a shard
+    /// lists a package wrongly, or an update fails its checks.
+    pub fn updates_of(&self, of: &Snapshot<'_>, bases: &[&Entry]) -> Result<Vec<Package>, Error> {
+        let found = self.updates(bases)?;
+        let files = self.files();
+        files.expect(found.iter().flat_map(signed_objects))?;
+        found
+            .into_iter()
+            .map(|entry| self.package(files, entry, &[&self.grants, &of.grants]))
+            .collect()
+    }
+
     /// Reads and checks the packages `chosen`, whose manifests and
     /// signatures are fetched together.
     ///
@@ -314,18 +429,49 @@ impl<'a> Snapshot<'a> {
         files.expect(chosen.iter().flat_map(signed_objects))?;
         chosen
             .into_iter()
-            .map(|entry| {
-                let signed = check_package(files, &entry, &self.grants, self.sigstore)?;
-                let (manifest, _) = Manifest::from_signed_bytes(&signed.manifest).map_err(|e| {
-                    Error::corrupt(RepoPath::object(&entry.manifest), e.to_string())
-                })?;
-                Ok(Package {
-                    entry,
-                    manifest,
-                    signed,
-                })
-            })
+            .map(|entry| self.package(files, entry, &[&self.grants]))
             .collect()
+    }
+
+    /// Reads and checks the package `entry`, whose files are expected,
+    /// against each of `grants`.
+    fn package(
+        &self,
+        files: Files<'_>,
+        entry: Entry,
+        grants: &[&Grants],
+    ) -> Result<Package, Error> {
+        let signed = check_package(files, &entry, grants, self.sigstore)?;
+        let (manifest, _) = Manifest::from_signed_bytes(&signed.manifest)
+            .map_err(|e| Error::corrupt(RepoPath::object(&entry.manifest), e.to_string()))?;
+        Ok(Package {
+            entry,
+            manifest,
+            signed,
+        })
+    }
+
+    /// Which of `updates` this snapshot holds a base of, by manifest
+    /// digest: a package of the update's name and architecture, at its
+    /// version without its update level, that isn't an update itself. The
+    /// shards of their names are read once.
+    pub(crate) fn bases_of(&self, updates: &[&Entry]) -> Result<BTreeSet<Digest>, Error> {
+        let names = updates
+            .iter()
+            .filter_map(|u| u.base())
+            .map(|base| Key::Provides(base.name))
+            .collect();
+        let listed = self.closure(names, |_| Ok::<_, Error>(BTreeSet::new()))?;
+        Ok(updates
+            .iter()
+            .filter(|u| listed.values().any(|e| e.is_base_of(u)))
+            .map(|u| u.manifest)
+            .collect())
+    }
+
+    /// Its grants.
+    pub(crate) fn grants(&self) -> &Grants {
+        &self.grants
     }
 
     /// Reads what `package` holds besides its files: its chunk index, and

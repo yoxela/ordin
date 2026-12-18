@@ -30,7 +30,7 @@ mod repository {
     use ordin_repo::index::{ALWAYS, IndexFile, shard_of};
     use ordin_repo::{
         Freshness, GrantKeys, InitKeys, Lifetimes, OfflineKeys, OnlineKeys, RoleKey, RootPin,
-        Snapshot, init, publish, set_grants,
+        Snapshot, init, publish, publish_with_bases, set_grants,
     };
     use ordin_sign::{SecretKey, TrustedRoot};
     use ordin_solve::{Error as SolveError, Request};
@@ -278,7 +278,7 @@ mod repository {
                 &self.sigstore,
             )
             .unwrap();
-            run(&Source::Repository(&snapshot))
+            run(&Source::Repository(&snapshot, None))
         }
 
         /// Installs `requires` into `root` from the repository `server`
@@ -647,6 +647,133 @@ mod repository {
         let installed = f.install(&server, &root, &["web"]).unwrap();
         assert_eq!(installed.updates, local);
         assert_eq!(installed.lock, remote.0);
+    }
+
+    /// The current snapshot of `f`'s repository, read from its directory.
+    fn snapshot_of<'a>(f: &'a Fixture, state: &Path) -> Snapshot<'a> {
+        let pin = RootPin::of(&fs::read(f.path("repo/metadata/1.root.json")).unwrap());
+        Snapshot::open_local(
+            &f.path("repo"),
+            state,
+            &pin,
+            Freshness::Enforce,
+            &f.sigstore,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn updates_are_found_in_an_updates_repository_too() {
+        // The vendor's bases are in `entitled`, with its first update; its
+        // later ones are in `public`, which grants the vendor `lib`.
+        let entitled = Fixture::new();
+        let public = Fixture::new();
+        let vendor = &entitled.signer;
+        let update_of = |name: &str, level: u8| {
+            let files = [(name, noise(20 + level, 200))];
+            made(name, "x86_64", u32::from(level), &files, "", vendor)
+        };
+        let update = |level: u8| update_of("lib", level);
+        entitled.publish(&[
+            (
+                "web",
+                entitled.package("web", &[("web", noise(1, 500))], r#""requires":["lib"],"#),
+            ),
+            (
+                "lib",
+                entitled.package("lib", &[("lib", noise(2, 200))], ""),
+            ),
+            ("lib-u1", update(1)),
+        ]);
+        let keys = GrantKeys {
+            targets: public.keys.targets.keys.clone(),
+            index: public.keys.index.clone(),
+            snapshot: public.keys.snapshot.clone(),
+            timestamp: public.keys.timestamp.clone(),
+        };
+        let both = Grants::new(vec![
+            Namespace {
+                name: "all".to_owned(),
+                provides: vec!["*".to_owned()],
+                keys: vec![public.signer.public_key()],
+                identities: Vec::new(),
+            },
+            Namespace {
+                name: "vendor".to_owned(),
+                provides: vec!["lib".to_owned(), "web".to_owned()],
+                keys: vec![vendor.public_key()],
+                identities: Vec::new(),
+            },
+        ])
+        .unwrap();
+        let mut out = ordin_repo::LocalDir::open(&public.path("repo")).unwrap();
+        set_grants(&mut out, &both, &keys, soon(3), &Lifetimes::default()).unwrap();
+        // The first update is in both; the second, and `web`'s, only in
+        // `public`.
+        let files: Vec<PathBuf> = [
+            ("lib-u1", update(1)),
+            ("lib-u2", update(2)),
+            ("web-u1", update_of("web", 1)),
+        ]
+        .into_iter()
+        .map(|(name, bytes)| {
+            let path = public.path("packages").join(format!("{name}.ordin"));
+            fs::write(&path, bytes).unwrap();
+            path
+        })
+        .collect();
+        let states = tempfile::tempdir().unwrap();
+        let bases = snapshot_of(&entitled, &states.path().join("bases"));
+        let online = OnlineKeys {
+            index: public.keys.index.clone(),
+            snapshot: public.keys.snapshot.clone(),
+            timestamp: public.keys.timestamp.clone(),
+        };
+        publish_with_bases(
+            &mut out,
+            &files,
+            &online,
+            &public.sigstore,
+            soon(4),
+            &Lifetimes::default(),
+            Some(&bases),
+        )
+        .unwrap();
+        let elsewhere = snapshot_of(&public, &states.path().join("updates"));
+
+        let request = request(&["web"]);
+        let alone = Source::Repository(&bases, None).resolve(&request).unwrap();
+        let paired = Source::Repository(&bases, Some(&elsewhere))
+            .resolve(&request)
+            .unwrap();
+        // The lock is the same: nothing in the updates repository is
+        // offered to the solver.
+        assert_eq!(paired.lock, alone.lock);
+        let listed = |updates: &[ordin_install::Update]| -> Vec<String> {
+            updates
+                .iter()
+                .map(|u| format!("{} {} {}", u.name, u.version, u.from_updates_repository))
+                .collect()
+        };
+        assert_eq!(listed(&alone.updates), ["lib 1-1+u1 false"]);
+        // In the order of the packages chosen, the highest level of each
+        // first, wherever it is, and one that both hold once, as the bases'
+        // repository's.
+        assert_eq!(
+            listed(&paired.updates),
+            ["lib 1-1+u2 true", "lib 1-1+u1 false", "web 1-1+u1 true"]
+        );
+        // Installing installs the bases alone, and reports the same.
+        let root = entitled.root("host");
+        let installed = install(
+            &root,
+            &Source::Repository(&bases, Some(&elsewhere)),
+            &request,
+            PLAIN,
+        )
+        .unwrap();
+        assert_eq!(installed.updates, paired.updates);
+        assert_eq!(installed.lock, alone.lock);
     }
 
     /// A request for an update package alone: `lib` at its update 2.

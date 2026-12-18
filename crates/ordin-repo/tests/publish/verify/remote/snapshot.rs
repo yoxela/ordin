@@ -419,3 +419,33 @@ fn the_updates_of_a_base_are_found_highest_first() {
         assert_eq!(versions(&["2.0-1", "1.0-1"]).len(), 3);
     });
 }
+
+#[test]
+fn a_snapshot_checked_whole_says_which_mirrors_were_passed_over() {
+    let repo = repo_of(&["one", "two"]);
+    let ca = Ca::new();
+    let broken = mirror(&ca, &repo.path, false, |r| {
+        r.path
+            .ends_with(".snapshot.json")
+            .then(|| Reply::file(b"{}", r))
+    });
+    let fine = mirror(&ca, &repo.path, true, |_| None);
+    let remote = remote(&ca, &[&broken, &fine]);
+    let state = tempfile::tempdir().unwrap();
+    let snapshot = Snapshot::open(
+        &remote,
+        None,
+        &state.path().join("state"),
+        &pin(&repo),
+        Freshness::Enforce,
+        &repo.sigstore,
+    )
+    .unwrap();
+    let checked = snapshot.check(None, Depth::Packages).unwrap();
+    assert_eq!(checked.packages, 2);
+    assert_eq!(checked.passed_over, snapshot.passed_over());
+    let [passed] = checked.passed_over.as_slice() else {
+        panic!("{:?}", checked.passed_over);
+    };
+    assert_eq!(passed.mirror, broken.url());
+}

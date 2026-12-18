@@ -91,6 +91,9 @@ pub struct Update {
     pub version: Version,
     /// Its identity.
     pub package: Digest,
+    /// Whether it was found in the updates repository, not where its base
+    /// was (ORD-341).
+    pub from_updates_repository: bool,
 }
 
 /// Where an install takes its packages from.
@@ -100,8 +103,12 @@ pub enum Source<'a> {
     /// trust given trusts, which it should have been opened with.
     Dir(&'a LocalDir, Trust<'a>),
     /// A repository's snapshot: the packages its index lists, each signed
-    /// by someone its grants allow to publish it.
-    Repository(&'a Snapshot<'a>),
+    /// by someone its grants allow to publish it. With a second snapshot,
+    /// the updates of the packages chosen are also looked for in that one,
+    /// another repository's, where a vendor publishes the updates of bases
+    /// it keeps in the first (ORD-341). Nothing in it is offered to the
+    /// solver.
+    Repository(&'a Snapshot<'a>, Option<&'a Snapshot<'a>>),
 }
 
 /// What a request resolves to, with what importing it needs.
@@ -133,8 +140,8 @@ impl<'a> Source<'a> {
                 let updates = dir.updates(&lock);
                 (lock, BTreeMap::new(), updates)
             }
-            Self::Repository(snapshot) => {
-                let chosen = repository::resolve(snapshot, request)?;
+            Self::Repository(snapshot, updates) => {
+                let chosen = repository::resolve(snapshot, *updates, request)?;
                 (chosen.lock, chosen.packages, chosen.updates)
             }
         };
@@ -158,7 +165,7 @@ impl Resolved<'_> {
         let digest = &package.manifest;
         match self.source {
             Source::Dir(dir, trust) => dir.import_held(held, digest, &package.facets, &trust),
-            Source::Repository(snapshot) => {
+            Source::Repository(snapshot, _) => {
                 let read = self.packages.get(digest).ok_or_else(|| {
                     Error::Source(format!("package {digest} wasn't read from the repository"))
                 })?;
@@ -330,6 +337,7 @@ impl LocalDir {
                         && u.manifest.version.with_update(0).as_ref() == Some(&m.version)
                 })
                 .map(|u| Update {
+                    from_updates_repository: false,
                     name: u.manifest.name.to_string(),
                     version: u.manifest.version.clone(),
                     package: u.package,

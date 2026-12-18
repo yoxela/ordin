@@ -24,6 +24,8 @@ mod repo {
     mod cache;
     /// Taking packages from a repository (ORD-323).
     mod packages;
+    /// Updates in one repository on bases in another (ORD-341).
+    mod split;
 
     use std::fs;
     use std::os::unix::ffi::OsStrExt;

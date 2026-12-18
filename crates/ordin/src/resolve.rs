@@ -47,8 +47,9 @@ pub enum Origin {
         /// The files left out, and why.
         skipped: Vec<Skipped>,
     },
-    /// A repository's snapshot.
-    Repository(OfRepository),
+    /// A repository's snapshot, and the updates repository's, if one was
+    /// given (ORD-341).
+    Repository(Box<OfRepository>, Option<Box<OfRepository>>),
 }
 
 /// The repository packages were taken from.
@@ -68,13 +69,37 @@ pub struct OfRepository {
     pub stale: Vec<Stale>,
 }
 
+impl OfRepository {
+    /// The repository at `url`, whose current snapshot is `snapshot`.
+    fn of(url: &Url, snapshot: &Snapshot<'_>) -> Self {
+        Self {
+            url: url.clone(),
+            snapshot: snapshot.name().to_owned(),
+            index: snapshot.digest(),
+            packages: snapshot.package_count(),
+            passed_over: snapshot.passed_over().to_vec(),
+            stale: snapshot.stale().to_vec(),
+        }
+    }
+}
+
 impl Origin {
     /// The warnings to give: each mirror passed over, and metadata
     /// accepted although it had expired.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
         match self {
-            Self::Repository(r) => repo::warnings(&r.passed_over, &r.stale),
+            Self::Repository(r, updates) => {
+                let mut all = repo::warnings(&r.passed_over, &r.stale);
+                if let Some(u) = updates {
+                    all.extend(
+                        repo::warnings(&u.passed_over, &u.stale)
+                            .into_iter()
+                            .map(|w| format!("the updates repository: {w}")),
+                    );
+                }
+                all
+            }
             Self::Dir { .. } => Vec::new(),
         }
     }
@@ -212,24 +237,29 @@ pub fn with_source<T>(
         (None, Some(url), Some(pin)) => {
             let sigstore = trusted_root(args.trusted_root.as_deref())?;
             let remote = repo::remote(url, &of.mirrors, &of.login)?;
+            let updates = repo::UpdatesRepo::from_args(&of.updates, of.state.as_deref())?;
             let state = repo::State::at(of.state.as_deref())?;
+            let freshness = repo::freshness(of.allow_stale);
             let snapshot = Snapshot::open(
                 &remote,
                 of.download_dir.as_deref(),
                 state.path(),
                 pin,
-                repo::freshness(of.allow_stale),
+                freshness,
                 &sigstore,
             )?;
-            let done = run(&Source::Repository(&snapshot), &request)?;
-            let origin = Origin::Repository(OfRepository {
-                url: url.clone(),
-                snapshot: snapshot.name().to_owned(),
-                index: snapshot.digest(),
-                packages: snapshot.package_count(),
-                passed_over: snapshot.passed_over().to_vec(),
-                stale: snapshot.stale().to_vec(),
-            });
+            let elsewhere = match &updates {
+                Some(u) => Some(u.open(freshness, &sigstore)?),
+                None => None,
+            };
+            let done = run(&Source::Repository(&snapshot, elsewhere.as_ref()), &request)?;
+            let origin = Origin::Repository(
+                Box::new(OfRepository::of(url, &snapshot)),
+                updates
+                    .as_ref()
+                    .zip(elsewhere.as_ref())
+                    .map(|(u, s)| Box::new(OfRepository::of(u.url(), s))),
+            );
             Ok((origin, done))
         }
         // The command line allows only those two.
@@ -309,7 +339,10 @@ mod tests {
     fn a_repository_is_warned_about_and_a_directory_is_not() {
         let mirror = "the mirror https://b.example/ was passed over: it is down";
         let stale = "the timestamp metadata expired at 2026-12-01T00:00:00Z; it was accepted only because --allow-stale was given";
-        assert_eq!(Origin::Repository(repository()).warnings(), [mirror, stale]);
+        assert_eq!(
+            Origin::Repository(Box::new(repository()), None).warnings(),
+            [mirror, stale]
+        );
         let dir = Origin::Dir {
             from: PathBuf::from("pkgs"),
             offered: 1,
@@ -321,7 +354,7 @@ mod tests {
     #[test]
     fn a_repository_is_shown_with_its_mirrors_and_what_had_expired() {
         let resolution = Resolution {
-            origin: Origin::Repository(repository()),
+            origin: Origin::Repository(Box::new(repository()), None),
             outcome: Outcome::Unsolvable("no".to_owned()),
         };
         let index = "07".repeat(32);

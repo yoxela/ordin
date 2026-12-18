@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use ordin_archive::{MAX_FRAME, Part, Reader};
 use ordin_core::json::{self, Value};
 use ordin_core::{Digest, Facet};
-use ordin_sign::TrustedRoot;
+use ordin_sign::{Bundle, Signature, TrustedRoot};
 use ordin_tree::Kind;
 use ordin_tree::chunk::ChunkRef;
 use ordin_tuf::{GrantKeys, GrantsTarget, IndexTarget, InitKeys, Lifetimes, Location, OnlineKeys};
@@ -29,6 +29,7 @@ use crate::index::{
 };
 use crate::layout::{METADATA, RepoPath, SNAPSHOTS, snapshot_name, snapshot_time};
 use crate::output::{Created, Output};
+use crate::snapshot::Snapshot;
 
 /// The first root, from which a repository's chain is followed.
 const ROOT: &str = "1.root.json";
@@ -354,6 +355,9 @@ struct Package {
     file: PathBuf,
     image: Digest,
     entry: Entry,
+    /// Its signatures, each of which verified, and its bundles.
+    signatures: Vec<Signature>,
+    bundles: Vec<Bundle>,
 }
 
 /// The shard `n` of the snapshot `index`, read once.
@@ -553,6 +557,60 @@ fn copy_package(
     Ok(())
 }
 
+/// Refuses each update of `orphans`, whose bases this repository hasn't
+/// got, unless `bases` holds its base and one of its signers is granted
+/// its names by `grants` and by `bases`'s grants (ORD-341).
+fn check_other_bases(
+    orphans: &[&Package],
+    grants: &Grants,
+    bases: Option<&Snapshot<'_>>,
+    sigstore: &TrustedRoot,
+) -> Result<(), Error> {
+    let Some(first) = orphans.first() else {
+        return Ok(());
+    };
+    let Some(bases) = bases else {
+        let base = first
+            .entry
+            .base()
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        return Err(refused(
+            &first.file,
+            format!(
+                "it is an update on {base}, which the repository hasn't got; publish the base first, or with it"
+            ),
+        ));
+    };
+    let entries: Vec<&Entry> = orphans.iter().map(|p| &p.entry).collect();
+    let found = bases.bases_of(&entries)?;
+    for package in orphans {
+        if !found.contains(&package.entry.manifest) {
+            let base = package
+                .entry
+                .base()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            return Err(refused(
+                &package.file,
+                format!(
+                    "it is an update on {base}, which neither the repository nor the bases' repository has got"
+                ),
+            ));
+        }
+        let keys: Vec<String> = package.entry.granted_keys().into_iter().collect();
+        Grants::check_signers_in(
+            &[grants, bases.grants()],
+            &package.signatures,
+            &package.bundles,
+            &keys,
+            sigstore,
+        )
+        .map_err(|why| refused(&package.file, why))?;
+    }
+    Ok(())
+}
+
 /// The first version above `current` that no file of `role` has yet.
 pub(crate) fn free_version(out: &mut dyn Output, role: &str, current: u64) -> Result<u64, Error> {
     for v in current.saturating_add(1)..=current.saturating_add(MAX_SKIPPED) {
@@ -590,6 +648,29 @@ pub fn publish(
     sigstore: &TrustedRoot,
     now: Timestamp,
     life: &Lifetimes,
+) -> Result<Published, Error> {
+    publish_with_bases(out, files, keys, sigstore, now, life, None)
+}
+
+/// Publishes as [`publish`] does, to a repository whose updates may be on
+/// bases in another repository's snapshot, `bases` (ORD-341): a vendor's
+/// public repository of updates, whose bases stay in an entitled one. An
+/// update whose base is neither in this repository nor among the files is
+/// taken if `bases` holds its base, and one of its signers is granted its
+/// name and everything it provides by both repositories' grants.
+///
+/// # Errors
+///
+/// As [`publish`]; or an update's base is in neither repository, or no
+/// signer of an update on a base in `bases` is granted its names by both.
+pub fn publish_with_bases(
+    out: &mut dyn Output,
+    files: &[PathBuf],
+    keys: &OnlineKeys,
+    sigstore: &TrustedRoot,
+    now: Timestamp,
+    life: &Lifetimes,
+    bases: Option<&Snapshot<'_>>,
 ) -> Result<Published, Error> {
     let root = first_root(out)?;
     let (metadata, snapshots) = (out.root().join(METADATA), out.root().join(SNAPSHOTS));
@@ -668,11 +749,14 @@ pub fn publish(
                 file: file.clone(),
                 image: reader.image(),
                 entry,
+                signatures: reader.signatures().to_vec(),
+                bundles: reader.bundles().to_vec(),
             });
         }
     }
     // An update applies only on its base, which must be published already
-    // or with it (ORD-340).
+    // or with it (ORD-340), or be in the bases' repository (ORD-341).
+    let mut orphans = Vec::new();
     for package in &packages {
         let Some(base) = package.entry.base() else {
             continue;
@@ -685,14 +769,10 @@ pub fn publish(
             .chain(packages.iter().map(|p| &p.entry))
             .any(|e| e.is_base_of(&package.entry));
         if !there {
-            return Err(refused(
-                &package.file,
-                format!(
-                    "it is an update on {base}, which the repository hasn't got; publish the base first, or with it"
-                ),
-            ));
+            orphans.push(package);
         }
     }
+    check_other_bases(&orphans, &grants, bases, sigstore)?;
     let total = index.packages.saturating_add(packages.len() as u64);
     if total > MAX_PACKAGES {
         return Err(Error::Repo(format!(
