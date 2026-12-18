@@ -73,7 +73,7 @@ pub enum RepoCommand {
     Init(RepoInitArgs),
     /// Publish packages to a repository as a new snapshot, signed with the
     /// online roles' keys.
-    Publish(RepoPublishArgs),
+    Publish(Box<RepoPublishArgs>),
     /// Make an OCI registry a copy of a repository: upload what it lacks of
     /// the current snapshot, and then move it to that snapshot. A push
     /// that was interrupted is finished by running it again.
@@ -102,7 +102,7 @@ pub enum RepoCommand {
     /// Check a repository as a host would: its TUF metadata from a pinned
     /// root, then every package of its current snapshot, against the
     /// snapshot's grants.
-    Verify(RepoVerifyArgs),
+    Verify(Box<RepoVerifyArgs>),
 }
 
 /// The online roles' keys, which every publish signs with.
@@ -242,6 +242,17 @@ pub struct RepoPublishArgs {
     /// take it, so one that can't leaves the repository as it was.
     #[arg(long, value_name = "URL")]
     pub oci: Option<Url>,
+    /// The directory of the repository that holds the bases of updates
+    /// published here, if they aren't in this one: a vendor's entitled
+    /// repository, when this one is public. An update is then taken if its
+    /// base is there, and one of its signers is granted its name by both
+    /// repositories' grants.
+    #[arg(long, value_name = "DIR", requires = "bases_pin")]
+    pub bases_in: Option<PathBuf>,
+    /// The root to trust for --bases-in, as `sha256:` and the SHA-256
+    /// digest of one of its root files. Nothing is trusted on first use.
+    #[arg(long, value_name = "PIN", requires = "bases_in")]
+    pub bases_pin: Option<ordin_repo::RootPin>,
     /// Who writes to the registry.
     #[command(flatten)]
     pub credentials: RegistryArgs,
@@ -447,6 +458,11 @@ pub struct RepoVerifyArgs {
     /// (trusted_root.json) instead of Sigstore's public-good instance.
     #[arg(long, value_name = "FILE")]
     pub trusted_root: Option<PathBuf>,
+    /// Also check a repository of updates of this one's packages: every
+    /// update there must be on a base in one of the two, and one of its
+    /// signers granted its name by both repositories' grants.
+    #[command(flatten)]
+    pub updates: UpdatesRepoArgs,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,
@@ -616,7 +632,12 @@ pub struct RequestArgs {
     /// The directory of .ordin files to take packages from. Only the files
     /// directly in it are read, and no symbolic link is followed. Say whom
     /// you trust with --trust, --identity or --unchecked.
-    #[arg(long, value_name = "DIR", required_unless_present = "repo")]
+    #[arg(
+        long,
+        value_name = "DIR",
+        required_unless_present = "repo",
+        conflicts_with_all = ["updates_repo", "updates_pin", "updates_mirrors", "updates_state"]
+    )]
     pub from: Option<PathBuf>,
     /// The repository to take packages from, instead of a directory.
     #[command(flatten)]
@@ -718,6 +739,36 @@ pub struct RepositoryArgs {
     /// allow this.
     #[arg(long, requires = "repo", conflicts_with = "from")]
     pub allow_stale: bool,
+    /// A repository of updates of the packages taken from this one.
+    #[command(flatten)]
+    pub updates: UpdatesRepoArgs,
+}
+
+/// A second repository, holding updates of bases kept in the first
+/// (ORD-341): a vendor may keep its base packages in an entitled
+/// repository and publish their updates in a public one.
+#[derive(Debug, Args)]
+pub struct UpdatesRepoArgs {
+    /// The URL of a repository holding updates of the packages taken from
+    /// the repository: https://… or oci://HOST/NAME. It is read without
+    /// credentials, and its files are downloaded to a temporary directory.
+    /// An update there is taken only if one of its signers is granted its
+    /// name by both repositories' grants. Nothing else in it is used.
+    #[arg(long, value_name = "URL", requires = "updates_pin")]
+    pub updates_repo: Option<Url>,
+    /// The updates repository's root to trust, as `sha256:` and the
+    /// SHA-256 digest of one of its root files. Nothing is trusted on
+    /// first use.
+    #[arg(long, value_name = "PIN", requires = "updates_repo")]
+    pub updates_pin: Option<ordin_repo::RootPin>,
+    /// Another URL the updates repository is served at. Repeat for each.
+    #[arg(long = "updates-mirror", value_name = "URL", requires = "updates_repo")]
+    pub updates_mirrors: Vec<Url>,
+    /// Keep the updates repository's metadata that verified in this
+    /// directory, as --state does for the repository. It must be another
+    /// directory than --state's.
+    #[arg(long, value_name = "DIR", requires = "updates_repo")]
+    pub updates_state: Option<PathBuf>,
 }
 
 /// `ordin resolve`.

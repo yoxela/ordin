@@ -276,8 +276,8 @@ skipped:
         assert_eq!(
             v["updates"],
             json!([
-                {"name": "lib", "package": u2, "version": "2.0-1+u2"},
-                {"name": "lib", "package": u1, "version": "2.0-1+u1"},
+                {"from_updates_repository": false, "name": "lib", "package": u2, "version": "2.0-1+u2"},
+                {"from_updates_repository": false, "name": "lib", "package": u1, "version": "2.0-1+u1"},
             ])
         );
         let locked: Vec<&str> = v["lock"]["packages"]

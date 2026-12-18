@@ -31,7 +31,7 @@ use crate::install::{Install, Outcome as InstallOutcome};
 use crate::keys::{Generated, InToken};
 use crate::lint::Linted;
 use crate::pack::Report;
-use crate::resolve::{Origin, Outcome, Resolution};
+use crate::resolve::{OfRepository, Origin, Outcome, Resolution};
 use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
 use crate::verify::{Report as Verification, Signer, Verdict};
@@ -422,7 +422,7 @@ pub fn store_json(path: &std::path::Path, v: &StoreCheck) -> String {
 /// there is one, and what was skipped. Names come from the directory and
 /// the packages, so every line is made safe for a terminal.
 pub fn resolve_text(r: &Resolution) -> String {
-    let mut lines = vec![origin_line(&r.origin)];
+    let mut lines = origin_lines(&r.origin);
     if let Outcome::Resolved { lock, updates, .. } = &r.outcome {
         lines.push(format!(
             "resolved {} for {}:",
@@ -480,26 +480,37 @@ pub fn resolve_json(r: &Resolution) -> String {
     json::canonical(&value)
 }
 
-/// Where packages were taken from, as a line.
-fn origin_line(origin: &Origin) -> String {
-    show::safe(&match origin {
+/// Where packages were taken from, as lines: one, and one more for the
+/// updates repository if there was one.
+fn origin_lines(origin: &Origin) -> Vec<String> {
+    let snapshot = |r: &OfRepository| {
+        format!(
+            "{}: snapshot {} of {}",
+            r.url,
+            r.snapshot,
+            count(usize::try_from(r.packages).unwrap_or(usize::MAX), "package")
+        )
+    };
+    let lines = match origin {
         Origin::Dir {
             from,
             offered,
             skipped,
-        } => format!(
+        } => vec![format!(
             "from {}: {} offered, {} skipped",
             from.display(),
             count(*offered, "package"),
             count(skipped.len(), "file")
-        ),
-        Origin::Repository(r) => format!(
-            "from {}: snapshot {} of {}",
-            r.url,
-            r.snapshot,
-            count(usize::try_from(r.packages).unwrap_or(usize::MAX), "package")
-        ),
-    })
+        )],
+        Origin::Repository(r, updates) => std::iter::once(format!("from {}", snapshot(r)))
+            .chain(
+                updates
+                    .iter()
+                    .map(|u| format!("updates from {}", snapshot(u))),
+            )
+            .collect(),
+    };
+    lines.iter().map(|line| show::safe(line)).collect()
 }
 
 /// The update packages found and not applied (ORD-432 applies them), as
@@ -510,8 +521,13 @@ fn update_lines(updates: &[Update]) -> Vec<String> {
         lines.push("updates not applied yet:".to_owned());
     }
     for u in updates {
+        let elsewhere = if u.from_updates_repository {
+            " (from the updates repository)"
+        } else {
+            ""
+        };
         lines.push(show::safe(&format!(
-            "  {} {} {}",
+            "  {} {} {}{elsewhere}",
             u.name, u.version, u.package
         )));
     }
@@ -525,6 +541,10 @@ fn updates_json(updates: &[Update]) -> Value {
             .iter()
             .map(|u| {
                 object([
+                    (
+                        "from_updates_repository",
+                        Value::Bool(u.from_updates_repository),
+                    ),
                     ("name", text(&u.name)),
                     ("package", text(u.package)),
                     ("version", text(&u.version)),
@@ -559,21 +579,28 @@ fn with_origin<const N: usize>(fields: [(&str, Value); N], origin: &Origin) -> V
             .iter()
             .map(|s| object([("file", text(&s.name)), ("why", text(&s.why))]))
             .collect(),
-        Origin::Repository(r) => {
-            let of = object([
-                ("index", text(r.index)),
-                ("packages", int(r.packages)),
-                ("passed_over", repo::passed_over_json(&r.passed_over)),
-                ("snapshot", text(&r.snapshot)),
-                ("stale", repo::stale_json(&r.stale)),
-                ("url", text(&r.url)),
-            ]);
-            all.insert("repository".to_owned(), of);
+        Origin::Repository(r, updates) => {
+            all.insert("repository".to_owned(), repository_json(r));
+            if let Some(u) = updates {
+                all.insert("updates_repository".to_owned(), repository_json(u));
+            }
             Vec::new()
         }
     };
     all.insert("skipped".to_owned(), Value::Array(skipped));
     Value::Object(all)
+}
+
+/// A repository packages were taken from, as JSON.
+fn repository_json(r: &OfRepository) -> Value {
+    object([
+        ("index", text(r.index)),
+        ("packages", int(r.packages)),
+        ("passed_over", repo::passed_over_json(&r.passed_over)),
+        ("snapshot", text(&r.snapshot)),
+        ("stale", repo::stale_json(&r.stale)),
+        ("url", text(&r.url)),
+    ])
 }
 
 /// How `/etc` was owned, in words.
@@ -595,7 +622,7 @@ fn verity_word(verity: Verity) -> &'static str {
 /// `ordin install`'s result for people. Names come from the directory and
 /// the packages, so every line is made safe for a terminal.
 pub fn install_text(r: &Install) -> String {
-    let mut lines = vec![origin_line(&r.origin)];
+    let mut lines = origin_lines(&r.origin);
     if let InstallOutcome::Installed { installed, .. } = &r.outcome {
         let i = installed.as_ref();
         lines.push(show::safe(&format!(

@@ -240,7 +240,7 @@ mod install {
         let v = json(&o);
         assert_eq!(
             v["updates"],
-            serde_json::json!([{"name": "lib", "package": update, "version": "1.0-1+u1"}])
+            serde_json::json!([{"from_updates_repository": false, "name": "lib", "package": update, "version": "1.0-1+u1"}])
         );
         // The lock holds lib's base, not its update.
         let locked: Vec<&str> = v["lock"]["packages"]

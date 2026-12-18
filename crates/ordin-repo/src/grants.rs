@@ -137,27 +137,80 @@ impl Grants {
         keys: &[String],
         root: &TrustedRoot,
     ) -> Result<Signer, String> {
+        Self::check_signers_in(&[self], signatures, bundles, keys, root)
+    }
+
+    /// Checks the rule of [`Grants::check_signers`] against each of `all`
+    /// at once: one of the package's signers must be granted every key of
+    /// `keys` by every one of them. An update whose base is in another
+    /// repository is checked against its own repository's grants and the
+    /// base's repository's, in that order (ORD-341), so only a signer the
+    /// base's repository trusts with the name can update it. A bundle's
+    /// identity must be in each; an identity is its name and issuer, so it
+    /// is the same pin in each.
+    ///
+    /// # Errors
+    ///
+    /// `all` is empty, or no signer is granted every key by every one of
+    /// them: why not, for each signer.
+    pub fn check_signers_in(
+        all: &[&Self],
+        signatures: &[Signature],
+        bundles: &[Bundle],
+        keys: &[String],
+        root: &TrustedRoot,
+    ) -> Result<Signer, String> {
+        if all.is_empty() {
+            return Err("there are no grants to check its signers against".to_owned());
+        }
+        // Which grants a message is about: the first are the package's own.
+        let of = |i: usize| {
+            if i == 0 {
+                ""
+            } else {
+                " of the bases' repository"
+            }
+        };
+        let by = |i: usize| {
+            if i == 0 {
+                ""
+            } else {
+                " by the bases' repository"
+            }
+        };
+        // Why `signer` isn't granted every key by every one of `all`.
+        let ungranted = |signer: &Signer| {
+            all.iter().enumerate().find_map(|(i, grants)| {
+                grants
+                    .first_ungranted(signer, keys)
+                    .map(|key| format!("{signer} isn't granted {key:?}{}", by(i)))
+            })
+        };
         let mut why = Vec::new();
         for signature in signatures {
             let signer = Signer::Key(signature.key());
-            match self.first_ungranted(&signer, keys) {
+            match ungranted(&signer) {
                 None => return Ok(signer),
-                Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
+                Some(not) => why.push(not),
             }
         }
         for bundle in bundles {
-            let Some(pin) = self.pin(bundle.identity(), bundle.issuer()) else {
+            let (identity, issuer) = (bundle.identity(), bundle.issuer());
+            if let Some(i) = all.iter().position(|g| g.pin(identity, issuer).is_none()) {
                 why.push(format!(
-                    "{} from {} isn't in the grants",
-                    bundle.identity(),
-                    bundle.issuer()
+                    "{identity} from {issuer} isn't in the grants{}",
+                    of(i)
                 ));
                 continue;
+            }
+            let pin = Pin {
+                identity: identity.to_owned(),
+                issuer: issuer.to_owned(),
             };
             let signer = Signer::Identity(pin.clone());
-            match self.first_ungranted(&signer, keys) {
-                Some(key) => why.push(format!("{signer} isn't granted {key:?}")),
-                None => match bundle.verify(root, Some(pin)) {
+            match ungranted(&signer) {
+                Some(not) => why.push(not),
+                None => match bundle.verify(root, Some(&pin)) {
                     Ok(()) => return Ok(signer),
                     Err(e) => why.push(format!("{signer}: its bundle doesn't verify: {e}")),
                 },

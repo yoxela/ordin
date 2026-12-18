@@ -98,8 +98,14 @@ pub(crate) struct Chosen {
 /// Resolves `request` against `snapshot`, and reads and checks each
 /// package chosen. Update packages are never offered to the solver (until
 /// ORD-432 applies them on their bases); those of each package chosen are
-/// returned.
-pub(crate) fn resolve(snapshot: &Snapshot<'_>, request: &Request) -> Result<Chosen, Error> {
+/// returned: the snapshot's, then those of the updates repository's
+/// snapshot `elsewhere` (ORD-341), each read and checked against both
+/// repositories' grants. One that both hold is given once, as the first's.
+pub(crate) fn resolve(
+    snapshot: &Snapshot<'_>,
+    elsewhere: Option<&Snapshot<'_>>,
+    request: &Request,
+) -> Result<Chosen, Error> {
     let mut start: BTreeSet<Key> = reach(&request.requires, true).collect();
     if request.soft {
         start.insert(Key::Supplements(ALWAYS.to_owned()));
@@ -123,15 +129,35 @@ pub(crate) fn resolve(snapshot: &Snapshot<'_>, request: &Request) -> Result<Chos
         .iter()
         .filter_map(|p| entries.remove(&p.manifest))
         .collect();
-    let updates = snapshot
-        .updates(&chosen.iter().collect::<Vec<_>>())?
+    let bases: Vec<&Entry> = chosen.iter().collect();
+    let mut updates: Vec<Update> = snapshot
+        .updates(&bases)?
         .into_iter()
         .map(|entry| Update {
             name: entry.identity().name.clone(),
             version: entry.identity().version.clone(),
             package: entry.manifest,
+            from_updates_repository: false,
         })
         .collect();
+    if let Some(elsewhere) = elsewhere {
+        let here: BTreeSet<Digest> = updates.iter().map(|u| u.package).collect();
+        for package in elsewhere.updates_of(snapshot, &bases)? {
+            if !here.contains(&package.digest()) {
+                let manifest = package.manifest();
+                updates.push(Update {
+                    name: manifest.name.to_string(),
+                    version: manifest.version.clone(),
+                    package: package.digest(),
+                    from_updates_repository: true,
+                });
+            }
+        }
+        // In the bases' order, the highest level of each first, wherever
+        // it was found.
+        let at = |u: &Update| bases.iter().position(|b| b.identity().name == u.name);
+        updates.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| b.version.cmp(&a.version)));
+    }
     let packages = snapshot
         .packages(chosen)?
         .into_iter()

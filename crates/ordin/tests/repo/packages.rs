@@ -313,7 +313,7 @@ fn packages_come_from_a_directory_or_a_repository() {
 
 /// Packs `pkgs/app-uLEVEL.ordin`, update `level` on `pkgs/app.ordin`, and
 /// signs it as alice; returns its identity.
-fn app_update(d: &Path, level: u32) -> String {
+pub(super) fn app_update(d: &Path, level: u32) -> String {
     let root = d.join("trees").join(format!("app-u{level}"));
     fs::create_dir_all(root.join("usr/share/app")).unwrap();
     fs::write(
@@ -376,8 +376,8 @@ fn a_repositorys_updates_are_reported_and_never_installed_as_whole_packages() {
         assert_eq!(
             v["updates"],
             serde_json::json!([
-                {"name": "app", "package": two, "version": "1.0-1+u2"},
-                {"name": "app", "package": one, "version": "1.0-1+u1"},
+                {"from_updates_repository": false, "name": "app", "package": two, "version": "1.0-1+u2"},
+                {"from_updates_repository": false, "name": "app", "package": one, "version": "1.0-1+u1"},
             ])
         );
         let locked: Vec<&str> = v["lock"]["packages"]

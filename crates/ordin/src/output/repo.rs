@@ -6,13 +6,17 @@
 //! (ORD-310), `ordin repo push` (ORD-321), and `ordin repo root`,
 //! `targets`, `sign` and `apply` (ORD-311) print.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use ordin_core::json::{self, Value};
 use ordin_repo::grants::Grants;
-use ordin_repo::{Contents, Count, Draft, PassedOver, Signers, Stale, Swept};
+use ordin_repo::{Checked, Contents, Count, Draft, PassedOver, RootPin, Signers, Stale, Swept};
 
 use super::{count, int, object, show, text};
 use crate::repo::{
-    AppliedDrafts, Cleaned, Copied, Done, Drafted, Granted, Made, SignedDraft, Verified,
+    AppliedDrafts, Cleaned, Copied, Done, Drafted, Granted, Made, SignedDraft, UpdatesVerified,
+    Verified,
 };
 
 /// `ordin repo init`'s result as text.
@@ -347,11 +351,27 @@ pub fn gc_json(c: &Cleaned) -> String {
 /// `ordin repo verify`'s result as text.
 #[must_use]
 pub fn verify_text(v: &Verified) -> String {
-    let c = &v.checked;
+    let mut lines = vec![show::safe(&format!(
+        "verified repository {}",
+        v.repository.display()
+    ))];
+    lines.extend(checked_lines(&v.root, &v.checked, v.state.as_deref()));
+    if let Some(u) = &v.updates {
+        lines.push(show::safe(&format!(
+            "verified updates repository {}",
+            u.url
+        )));
+        lines.extend(checked_lines(&u.root, &u.checked, u.state.as_deref()));
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// The lines saying what was checked of one repository.
+fn checked_lines(root: &RootPin, c: &Checked, state: Option<&Path>) -> Vec<String> {
     let n = |x: u64| usize::try_from(x).unwrap_or(usize::MAX);
     let mut lines = vec![
-        show::safe(&format!("verified repository {}", v.repository.display())),
-        format!("root {}", v.root),
+        format!("root {root}"),
         format!(
             "snapshot {}: {} checked, under {}",
             c.snapshot,
@@ -364,7 +384,14 @@ pub fn verify_text(v: &Verified) -> String {
         ),
         format!("timestamp expires {}", c.timestamp_expires),
     ];
-    if c.updates > 0 {
+    if c.on_other_bases > 0 {
+        lines.push(format!(
+            "{}: {} on a base the repository holds, {} on one this snapshot holds",
+            count(n(c.updates), "update package"),
+            n(c.on_other_bases),
+            n(c.updates.saturating_sub(c.on_other_bases))
+        ));
+    } else if c.updates > 0 {
         lines.push(format!(
             "{}, each on a base the snapshot holds",
             count(n(c.updates), "update package")
@@ -379,14 +406,13 @@ pub fn verify_text(v: &Verified) -> String {
             count(n(d.trees), "tree")
         ));
     }
-    if let Some(state) = &v.state {
+    if let Some(state) = state {
         lines.push(show::safe(&format!(
             "trusted state kept in {}",
             state.display()
         )));
     }
-    lines.push(String::new());
-    lines.join("\n")
+    lines
 }
 
 /// The roles whose metadata had expired, as JSON.
@@ -404,7 +430,22 @@ pub(crate) fn passed_over_json(passed_over: &[PassedOver]) -> Value {
 /// `ordin repo verify`'s result as JSON.
 #[must_use]
 pub fn verify_json(v: &Verified) -> String {
-    let c = &v.checked;
+    let mut all = checked_json(&v.root, &v.checked, v.state.as_deref());
+    all.insert("repository".to_owned(), text(v.repository.display()));
+    let updates = v.updates.as_ref().map_or(Value::Null, updates_json);
+    all.insert("updates_repository".to_owned(), updates);
+    json::canonical(&Value::Object(all))
+}
+
+/// What was checked of the updates repository, as JSON.
+fn updates_json(u: &UpdatesVerified) -> Value {
+    let mut all = checked_json(&u.root, &u.checked, u.state.as_deref());
+    all.insert("url".to_owned(), text(&u.url));
+    Value::Object(all)
+}
+
+/// What was checked of one repository, as JSON's members.
+fn checked_json(root: &RootPin, c: &Checked, state: Option<&Path>) -> BTreeMap<String, Value> {
     let contents = c.contents.map_or(Value::Null, |d| {
         object([
             ("bytes", int(d.bytes)),
@@ -413,20 +454,17 @@ pub fn verify_json(v: &Verified) -> String {
             ("trees", int(d.trees)),
         ])
     });
-    json::canonical(&object([
+    let members = [
         ("contents", contents),
         ("namespaces", int(c.namespaces as u64)),
+        ("on_other_bases", int(c.on_other_bases)),
         ("packages", int(c.packages)),
         ("passed_over", passed_over_json(&c.passed_over)),
-        ("repository", text(v.repository.display())),
-        ("root", text(v.root)),
+        ("root", text(root)),
         ("snapshot", text(&c.snapshot)),
         ("stale", stale_json(&c.stale)),
         ("updates", int(c.updates)),
-        (
-            "state",
-            v.state.as_ref().map_or(Value::Null, |s| text(s.display())),
-        ),
+        ("state", state.map_or(Value::Null, |s| text(s.display()))),
         ("timestamp_expires", text(c.timestamp_expires)),
         (
             "versions",
@@ -437,7 +475,11 @@ pub fn verify_json(v: &Verified) -> String {
                 ("timestamp", int(c.versions.timestamp)),
             ]),
         ),
-    ]))
+    ];
+    members
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect()
 }
 
 /// What `draft` says, one line each, each made safe to show: its role,
@@ -657,10 +699,12 @@ mod tests {
                 stale,
                 packages: 1,
                 updates: 0,
+                on_other_bases: 0,
                 namespaces: 2,
                 contents: None,
                 passed_over: Vec::new(),
             },
+            updates: None,
         }
     }
 
@@ -785,7 +829,7 @@ mod tests {
         assert_eq!(
             verify_json(&v),
             format!(
-                r#"{{"contents":null,"namespaces":2,"packages":1,"passed_over":[],"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","updates":0,"versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
+                r#"{{"contents":null,"namespaces":2,"on_other_bases":0,"packages":1,"passed_over":[],"repository":"repo","root":"{}","snapshot":"20261209T120000Z","stale":[{{"expired":"2026-12-01T00:00:00Z","role":"timestamp"}}],"state":"/var/lib/ordin/trust","timestamp_expires":"2026-12-16T12:00:00Z","updates":0,"updates_repository":null,"versions":{{"root":2,"snapshot":4,"targets":3,"timestamp":5}}}}"#,
                 RootPin::of(b"root")
             )
         );

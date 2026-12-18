@@ -50,7 +50,10 @@ pub use ordin_tuf::{
 };
 pub use ordin_tuf::{Freshness, RootPin, Stale, Versions};
 pub use output::{Created, Kind, Listed, Output};
-pub use publish::{Count, GrantsSet, Initialized, Outcome, Published, init, publish, set_grants};
+pub use publish::{
+    Count, GrantsSet, Initialized, Outcome, Published, init, publish, publish_with_bases,
+    set_grants,
+};
 pub use push::{Pushed, Target, check_target, push};
 pub use remote::PassedOver;
 pub use served::{MAX_OBJECT, MAX_SERVED_PATH, Served};

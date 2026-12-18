@@ -3776,6 +3776,8 @@ mod publish {
     /// with the online keys (ORD-311).
     /// Pushing to an OCI registry, and reading from one (ORD-321).
     mod registry;
+    /// Updates in one repository on bases in another (ORD-341).
+    mod split;
 
     mod drafts {
         use super::*;
