@@ -40,7 +40,7 @@ mod etc;
 mod query;
 
 pub use etc::{EtcEntry, EtcKind, EtcPlan, Owners, STAGING, initial_etc, write_etc, write_etc_at};
-pub use query::{owners, read_lock};
+pub use query::{Installed, Listed, Status, installed, owners, read_lock, status};
 
 /// The mount point the image is composed for.
 const USR: &str = "/usr";
@@ -70,6 +70,18 @@ pub enum Error {
     /// The store couldn't give a manifest, tree or file.
     #[error(transparent)]
     Store(#[from] ordin_store::Error),
+    /// Part of what is installed can't be read.
+    #[error("{what}")]
+    Reading {
+        /// What was being read.
+        what: String,
+        /// Why it couldn't be.
+        #[source]
+        source: Box<Error>,
+    },
+    /// No generation is current.
+    #[error("no generation is current: nothing is installed")]
+    NothingCurrent,
     /// A manifest in the store isn't one.
     #[error("the manifest of {package} ({digest}): {why}")]
     Manifest {

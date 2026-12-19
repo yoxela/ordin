@@ -12,14 +12,14 @@ use ordin_tree::{Capabilities, Dir, Entry, File, Symlink, file_digests};
 use super::*;
 
 pub(crate) struct Setup {
-    _dir: tempfile::TempDir,
+    pub(crate) dir: tempfile::TempDir,
     pub(crate) store: Store,
 }
 
 pub(crate) fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::create(&dir.path().join("store"), Verity::WhereSupported).unwrap();
-    Setup { _dir: dir, store }
+    Setup { dir, store }
 }
 
 pub(crate) fn account(name: &str) -> Account {

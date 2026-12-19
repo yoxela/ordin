@@ -15,5 +15,22 @@ layer = 3
 name = "ordind"
 path = "src/main.rs"
 
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ordin-api = { path = "../ordin-api" }
+ordin-compose = { path = "../ordin-compose" }
+ordin-store = { path = "../ordin-store" }
+rustix = { workspace = true, features = ["net", "process", "rand"] }
+tokio = { workspace = true, features = ["rt", "net", "signal", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+ordin-core = { path = "../ordin-core" }
+ordin-plan = { path = "../ordin-plan" }
+serde_json.workspace = true
+tempfile.workspace = true
+
 [lints]
 workspace = true

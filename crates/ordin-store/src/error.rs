@@ -61,6 +61,9 @@ pub enum Error {
     /// Whatever wrote the content failed.
     #[error("writing the content failed: {0}")]
     Content(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The caller stopped a collection before it removed anything.
+    #[error("cancelled before anything was removed")]
+    Cancelled,
 }
 
 impl Error {

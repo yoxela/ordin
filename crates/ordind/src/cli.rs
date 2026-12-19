@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+//! The command line. systemd writes it, from `ordind.service`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::Parser;
+
+use crate::server::Config;
+
+/// The Ordin daemon. systemd starts it, through ordind.socket, with the
+/// listening socket as standard input.
+#[derive(Debug, Parser)]
+#[command(name = "ordind", version, about)]
+pub struct Cli {
+    /// The root of the system to serve.
+    #[arg(long, value_name = "DIR", default_value = "/")]
+    pub root: PathBuf,
+    /// Exit after this many seconds without a connection, a running job or
+    /// a finished one still remembered.
+    #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+    pub idle: u32,
+    /// Remember finished jobs for this many seconds.
+    #[arg(long, value_name = "SECONDS", default_value_t = 600)]
+    pub keep_jobs: u32,
+}
+
+impl Cli {
+    /// What the server is to do.
+    pub fn config(&self) -> Config {
+        Config {
+            root: self.root.clone(),
+            idle: Duration::from_secs(self.idle.into()),
+            keep_jobs: Duration::from_secs(self.keep_jobs.into()),
+            // Root, or in tests the user they run as, who can do no more
+            // through the daemon than without it.
+            me: rustix::process::geteuid().as_raw(),
+            limits: crate::limits::Limits::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_the_systems_root_and_ten_minutes() {
+        let c = Cli::parse_from(["ordind"]).config();
+        assert_eq!(c.root, PathBuf::from("/"));
+        assert_eq!(c.idle, Duration::from_secs(30));
+        assert_eq!(c.keep_jobs, Duration::from_secs(600));
+        assert_eq!(c.me, rustix::process::geteuid().as_raw());
+        let c =
+            Cli::parse_from(["ordind", "--root", "/x", "--idle", "1", "--keep-jobs", "2"]).config();
+        assert_eq!(c.root, PathBuf::from("/x"));
+        assert_eq!(
+            (c.idle, c.keep_jobs),
+            (Duration::from_secs(1), Duration::from_secs(2))
+        );
+    }
+}

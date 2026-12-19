@@ -238,6 +238,23 @@ impl Store {
         self.lock(FlockOperation::LockExclusive)
     }
 
+    /// Takes the store's lock exclusive if nobody holds it; `None` if
+    /// someone does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lock file can't be opened or locked.
+    pub fn try_lock_exclusive(&self) -> Result<Option<Locked>, Error> {
+        let fd = self
+            .open_lock()
+            .map_err(|e| Error::io("opening the store's lock", e))?;
+        match sys::flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Some(Locked { _fd: fd })),
+            Err(Errno::WOULDBLOCK) => Ok(None),
+            Err(e) => Err(Error::io("taking the store's lock", e)),
+        }
+    }
+
     /// Takes the store's lock exclusive, waiting while anyone holds it,
     /// and returns the store under it.
     ///

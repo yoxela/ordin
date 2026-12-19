@@ -102,7 +102,11 @@ fn installed(args: &ShowArgs) -> Result<String> {
         .and_then(|n| n.parse().ok())
         .ok_or_else(|| anyhow!("{} isn't a package name", args.file.display()))?;
     let store = query::open(root)?;
-    let (generation, _, lock) = query::generation(&store, args.generation)?;
+    let ordin_compose::Installed {
+        number: generation,
+        lock,
+        ..
+    } = ordin_compose::installed(&store, args.generation)?;
     let package = lock
         .packages
         .iter()

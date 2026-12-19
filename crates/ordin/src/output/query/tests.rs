@@ -3,12 +3,12 @@
 
 use std::path::PathBuf;
 
+use ordin_compose::Listed;
 use ordin_core::{Algorithm, Arch, Digest};
 use ordin_plan::{Lock, Policy};
 use ordin_store::RefName;
 
 use super::*;
-use crate::query::Listed;
 
 fn digest(n: u8) -> Digest {
     Digest::new(Algorithm::Blake3, [n; 32])
@@ -17,41 +17,43 @@ fn digest(n: u8) -> Digest {
 fn status() -> Status {
     Status {
         root: PathBuf::from("/mnt/\u{1b}x"),
-        refs: vec![
-            (RefName::Current, Some(2)),
-            (RefName::Staged, None),
-            (RefName::Committed, Some(2)),
-            (RefName::Booted, Some(1)),
-        ],
-        generations: vec![
-            Listed {
-                number: 1,
-                record: digest(1),
-                parent: None,
-                lock: digest(2),
-                request: vec!["app".to_owned(), "lib >= 1".to_owned()],
-                packages: 1,
-                image: Some(Digest::new(Algorithm::Sha256, [3; 32])),
-            },
-            Listed {
-                number: 2,
-                record: digest(4),
-                parent: Some(1),
-                lock: digest(5),
-                request: Vec::new(),
-                packages: 0,
-                image: None,
-            },
-            Listed {
-                number: 3,
-                record: digest(6),
-                parent: Some(2),
-                lock: digest(5),
-                request: Vec::new(),
-                packages: 2,
-                image: None,
-            },
-        ],
+        system: ordin_compose::Status {
+            refs: vec![
+                (RefName::Current, Some(2)),
+                (RefName::Staged, None),
+                (RefName::Committed, Some(2)),
+                (RefName::Booted, Some(1)),
+            ],
+            generations: vec![
+                Listed {
+                    number: 1,
+                    record: digest(1),
+                    parent: None,
+                    lock: digest(2),
+                    request: vec!["app".to_owned(), "lib >= 1".to_owned()],
+                    packages: 1,
+                    image: Some(Digest::new(Algorithm::Sha256, [3; 32])),
+                },
+                Listed {
+                    number: 2,
+                    record: digest(4),
+                    parent: Some(1),
+                    lock: digest(5),
+                    request: Vec::new(),
+                    packages: 0,
+                    image: None,
+                },
+                Listed {
+                    number: 3,
+                    record: digest(6),
+                    parent: Some(2),
+                    lock: digest(5),
+                    request: Vec::new(),
+                    packages: 2,
+                    image: None,
+                },
+            ],
+        },
     }
 }
 

@@ -9,18 +9,10 @@ use ordin_plan::Package;
 use super::{count, int, object, show, text};
 use crate::query::{Listing, Owned, Status};
 
-/// The refs that point at generation `n`, by name.
-fn refs_of(s: &Status, n: u64) -> Vec<&'static str> {
-    s.refs
-        .iter()
-        .filter(|(_, at)| *at == Some(n))
-        .map(|(name, _)| name.as_str())
-        .collect()
-}
-
 /// `ordin status`'s result as text.
 #[must_use]
-pub fn status_text(s: &Status) -> String {
+pub fn status_text(status: &Status) -> String {
+    let s = &status.system;
     let refs: Vec<String> = s
         .refs
         .iter()
@@ -30,12 +22,12 @@ pub fn status_text(s: &Status) -> String {
         })
         .collect();
     let mut lines = vec![
-        show::safe(&format!("system {}", s.root.display())),
+        show::safe(&format!("system {}", status.root.display())),
         format!("refs: {}", refs.join(", ")),
         format!("{}:", count(s.generations.len(), "generation")),
     ];
     for g in &s.generations {
-        let named = refs_of(s, g.number);
+        let named = s.refs_of(g.number);
         let mut line = format!("  {}", g.number);
         if !named.is_empty() {
             line.push_str(&format!(" ({})", named.join(", ")));
@@ -61,7 +53,8 @@ pub fn status_text(s: &Status) -> String {
 
 /// `ordin status`'s result as JSON.
 #[must_use]
-pub fn status_json(s: &Status) -> String {
+pub fn status_json(status: &Status) -> String {
+    let s = &status.system;
     let refs = s
         .refs
         .iter()
@@ -80,7 +73,7 @@ pub fn status_json(s: &Status) -> String {
                 ("record", text(g.record)),
                 (
                     "refs",
-                    Value::Array(refs_of(s, g.number).into_iter().map(text).collect()),
+                    Value::Array(s.refs_of(g.number).into_iter().map(text).collect()),
                 ),
                 (
                     "request",
@@ -92,7 +85,7 @@ pub fn status_json(s: &Status) -> String {
     json::canonical(&object([
         ("generations", Value::Array(generations)),
         ("refs", Value::Object(refs)),
-        ("root", text(s.root.display())),
+        ("root", text(status.root.display())),
     ]))
 }
 

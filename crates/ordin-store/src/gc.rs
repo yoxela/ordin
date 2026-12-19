@@ -25,6 +25,7 @@
 
 use std::collections::BTreeSet;
 use std::os::fd::OwnedFd;
+use std::time::Duration;
 
 use ordin_core::{Algorithm, Digest};
 use ordin_manifest::Manifest;
@@ -58,6 +59,22 @@ pub struct Collected {
     /// How many bytes those file and metadata objects held.
     pub bytes: u64,
 }
+
+/// How far a collection has got, as [`Store::collect_with`] says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Someone else holds the store's lock.
+    Waiting,
+    /// Reading what the kept generations refer to.
+    Marking,
+    /// About to remove. Only said once, and never in a dry run; from here
+    /// the collection runs to its end.
+    Removing,
+}
+
+/// How long [`Store::collect_with`] waits before it tries the store's lock
+/// again.
+const LOCK_RETRY: Duration = Duration::from_millis(100);
 
 /// What every kept generation refers to.
 #[derive(Default)]
@@ -131,6 +148,44 @@ impl Store {
     /// interrupted collection would.
     pub fn collect(&self, keep: usize, dry_run: bool) -> Result<Collected, Error> {
         let _locked = self.lock_exclusive()?;
+        self.collect_locked(keep, dry_run, &mut |_| true)
+    }
+
+    /// Collects as [`collect`](Self::collect) does, telling `go_on` how far
+    /// it has got. As soon as `go_on` returns false the collection stops,
+    /// having removed nothing: it is asked again and again while the store's lock
+    /// is waited for, before each generation is read, and once before the
+    /// first removal.
+    ///
+    /// # Errors
+    ///
+    /// As for [`collect`](Self::collect), and [`Error::Cancelled`] if
+    /// `go_on` stopped it.
+    pub fn collect_with(
+        &self,
+        keep: usize,
+        dry_run: bool,
+        go_on: &mut dyn FnMut(Stage) -> bool,
+    ) -> Result<Collected, Error> {
+        let _locked = loop {
+            if let Some(locked) = self.try_lock_exclusive()? {
+                break locked;
+            }
+            if !go_on(Stage::Waiting) {
+                return Err(Error::Cancelled);
+            }
+            std::thread::sleep(LOCK_RETRY);
+        };
+        self.collect_locked(keep, dry_run, go_on)
+    }
+
+    /// Collects, under the store's lock.
+    fn collect_locked(
+        &self,
+        keep: usize,
+        dry_run: bool,
+        go_on: &mut dyn FnMut(Stage) -> bool,
+    ) -> Result<Collected, Error> {
         let all = self.generations()?;
         let mut kept: BTreeSet<u64> = all.iter().rev().take(keep).copied().collect();
         for name in RefName::ALL {
@@ -138,13 +193,16 @@ impl Store {
                 kept.insert(r.generation);
             }
         }
-        let marked = self.mark(&kept)?;
+        let marked = self.mark(&kept, go_on)?;
         let mut collected = Collected {
             kept: kept.iter().copied().collect(),
             removed: all.iter().filter(|n| !kept.contains(n)).copied().collect(),
             ..Collected::default()
         };
         if !dry_run {
+            if !go_on(Stage::Removing) {
+                return Err(Error::Cancelled);
+            }
             self.finish_dead()?;
             for n in &collected.removed {
                 self.remove_generation(*n)?;
@@ -164,9 +222,16 @@ impl Store {
     }
 
     /// Everything the generations in `kept` refer to.
-    fn mark(&self, kept: &BTreeSet<u64>) -> Result<Marked, Error> {
+    fn mark(
+        &self,
+        kept: &BTreeSet<u64>,
+        go_on: &mut dyn FnMut(Stage) -> bool,
+    ) -> Result<Marked, Error> {
         let mut marked = Marked::default();
         for n in kept {
+            if !go_on(Stage::Marking) {
+                return Err(Error::Cancelled);
+            }
             let (record, _) = self.generation(*n)?;
             if !marked.meta.insert(record.lock) {
                 continue;

@@ -307,3 +307,91 @@ fn object_names_are_two_and_sixty_two_hex_digits() {
         );
     }
 }
+
+/// Everything `collect_with` says, with the answer `f` gives to each.
+fn told(
+    s: &Setup,
+    dry_run: bool,
+    f: impl Fn(Stage) -> bool,
+) -> (Vec<Stage>, Result<Collected, Error>) {
+    let mut said = Vec::new();
+    let result = s.store.collect_with(1, dry_run, &mut |stage| {
+        said.push(stage);
+        assert!(said.len() < 20, "it goes on and on");
+        f(stage)
+    });
+    (said, result)
+}
+
+#[test]
+fn a_collection_says_how_far_it_has_got() {
+    let s = setup();
+    three(&s);
+    // 1 is kept by the ref and 3 by the count, so two are read.
+    s.store.set_ref(RefName::Current, 1).unwrap();
+    let (said, dry) = told(&s, true, |_| true);
+    assert_eq!(said, [Stage::Marking, Stage::Marking]);
+    let (said, done) = told(&s, false, |_| true);
+    assert_eq!(said, [Stage::Marking, Stage::Marking, Stage::Removing]);
+    let done = done.unwrap();
+    assert_eq!(done, dry.unwrap());
+    assert_eq!(done.removed, [2]);
+    assert_eq!(s.store.generations().unwrap(), [1, 3]);
+}
+
+#[test]
+fn a_collection_stopped_in_time_removes_nothing() {
+    let s = setup();
+    three(&s);
+    // Left by an interrupted collection: the first thing a removal takes.
+    fs::create_dir(s.path.join("generations/.dead-9")).unwrap();
+    let before = tree_listing(&s.path);
+    for (stop, calls) in [(Stage::Marking, 1), (Stage::Removing, 2)] {
+        let (said, result) = told(&s, false, |stage| stage != stop);
+        assert!(matches!(result, Err(Error::Cancelled)), "{stop:?}");
+        assert_eq!(said.len(), calls, "{stop:?}");
+        assert_eq!(said.last(), Some(&stop));
+        assert_eq!(tree_listing(&s.path), before, "{stop:?}");
+    }
+    // The lock was let go each time.
+    assert_eq!(s.store.collect(1, false).unwrap().removed, [1, 2]);
+}
+
+#[test]
+fn a_collection_waits_for_the_lock_and_can_stop_waiting() {
+    let s = setup();
+    three(&s);
+    let held = s.store.lock_shared().unwrap();
+    assert!(s.store.try_lock_exclusive().unwrap().is_none());
+    let (said, result) = told(&s, false, |_| false);
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(said, [Stage::Waiting]);
+    assert_eq!(s.store.generations().unwrap(), [1, 2, 3]);
+    // Once the lock is let go, it goes on.
+    let mut held = Some(held);
+    let mut said = Vec::new();
+    let done = s
+        .store
+        .collect_with(1, false, &mut |stage| {
+            said.push(stage);
+            assert!(said.len() < 20, "it goes on and on");
+            if said.len() == 2 {
+                held = None;
+            }
+            true
+        })
+        .unwrap();
+    assert_eq!(
+        said,
+        [
+            Stage::Waiting,
+            Stage::Waiting,
+            Stage::Marking,
+            Stage::Removing
+        ]
+    );
+    assert_eq!(done.removed, [1, 2]);
+    assert!(s.store.try_lock_exclusive().unwrap().is_some());
+    fs::remove_file(s.path.join(crate::LOCK)).unwrap();
+    assert!(s.store.try_lock_exclusive().is_err());
+}
