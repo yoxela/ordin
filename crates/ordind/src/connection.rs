@@ -14,15 +14,17 @@ use std::io;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use ordin_api::{
     Call, ErrorKind, Gc, Job, JobId, Jobs, MAX_REQUEST, Request, RpcError, State, Version,
     error_line, reply_line, update_line,
 };
+use ordin_polkit::{Answer, Error as PolkitError, Question, Subject};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::limits::Caller;
 use crate::server::Shared;
@@ -65,6 +67,13 @@ struct Connection<'a> {
     ended: bool,
     /// The running job the client follows.
     following: Option<watch::Receiver<Job>>,
+}
+
+/// Why a person is no longer waited for.
+enum Unanswered {
+    Leave,
+    Left,
+    Late,
 }
 
 enum Event {
@@ -261,7 +270,7 @@ impl Connection<'_> {
                 }
                 Err(e) => Err(e),
             },
-            Call::Gc(params) => match self.gc(&call, params) {
+            Call::Gc(params) => match self.gc(&call, params).await {
                 Ok((job, started)) => {
                     self.follow(job, &started).await?;
                     reply_line(&id, &started)
@@ -301,23 +310,151 @@ impl Connection<'_> {
         tokio::task::spawn_blocking(read).await.map_err(stopped)?
     }
 
-    /// Whether the caller may ask for `call`, which changes the system.
-    fn allowed(&self, call: &Call) -> Result<(), RpcError> {
-        if self.caller.admin || !call.changes() {
+    /// Whether the caller may ask for `call`. Root may, and is never kept
+    /// waiting for polkit; everyone else needs a yes from it if the call
+    /// changes the system. Whatever isn't one is a no.
+    async fn allowed(&mut self, call: &Call) -> Result<(), RpcError> {
+        let Some(action) = call.action() else {
+            return Ok(());
+        };
+        if self.caller.admin {
             return Ok(());
         }
         let method = call.method();
-        self.shared.refused(self.caller, method);
-        Err(RpcError::new(
-            ErrorKind::Forbidden,
-            format!("only root may call {method}"),
-        ))
+        let decided = self.decide(call, action).await;
+        match &decided {
+            Ok(()) => tracing::info!(
+                uid = self.caller.uid,
+                pid = self.caller.pid,
+                "polkit allows {method}"
+            ),
+            // It names the method.
+            Err(e) => self.shared.refused(self.caller, &e.message),
+        }
+        decided
+    }
+
+    /// What polkit says of `call`, which needs `action`.
+    async fn decide(&mut self, call: &Call, action: &str) -> Result<(), RpcError> {
+        let method = call.method();
+        let shared = self.shared;
+        let polkit = &shared.config.polkit;
+        let unknown = |e: String| {
+            RpcError::new(
+                ErrorKind::Forbidden,
+                format!("only root may call {method} now: {e}"),
+            )
+        };
+        let who = Subject::of(&self.stream)
+            .map_err(|e| unknown(format!("the kernel doesn't say who is asking: {e}")))?;
+        let details = system::details(call);
+        let details: Vec<(&str, &str)> = details.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let mut question = Question {
+            action,
+            details: &details,
+            prompt: false,
+        };
+
+        // Without a prompt first, so that nobody types a password to then
+        // hear that another change is running.
+        let stopping = || RpcError::new(ErrorKind::Stopping, "the daemon is stopping; ask again");
+        let mut leave = self.leave.clone();
+        let turn = shared.questions.acquire().await.map_err(|_| stopping())?;
+        let left = async { drop(leave.wait_for(|leave| *leave).await) };
+        let mut answer = match polkit.ask(&who, &question, left).await {
+            Ok(answer) => answer,
+            Err(PolkitError::TakenBack) => return Err(stopping()),
+            Err(e) => return Err(unknown(e.to_string())),
+        };
+        drop(turn);
+
+        let needed = |why: &str| {
+            RpcError::new(
+                ErrorKind::AuthorizationRequired,
+                format!("{method} needs a password{why}"),
+            )
+        };
+        if answer == Answer::NeedsPassword && call.interactive() {
+            if let Some(busy) = shared.jobs.busy() {
+                return Err(busy);
+            }
+            let _prompt = shared
+                .prompts
+                .take(self.caller.uid)
+                .ok_or_else(|| needed(", and another request of yours is waiting for one"))?;
+            question.prompt = true;
+            let mut why = Unanswered::Late;
+            let given_up = async { why = self.unanswered(shared.config.limits.prompt).await };
+            answer = match polkit.ask(&who, &question, given_up).await {
+                Ok(answer) => answer,
+                Err(PolkitError::TakenBack) => {
+                    return Err(match why {
+                        Unanswered::Leave => stopping(),
+                        Unanswered::Left => needed(", and the client stopped waiting for it"),
+                        Unanswered::Late => needed(", and nobody gave it in time"),
+                    });
+                }
+                Err(e) => return Err(unknown(e.to_string())),
+            };
+        }
+        match answer {
+            Answer::Yes => Ok(()),
+            Answer::No => Err(RpcError::new(
+                ErrorKind::Forbidden,
+                format!("polkit doesn't let you call {method}"),
+            )),
+            Answer::Dismissed => Err(RpcError::new(
+                ErrorKind::Forbidden,
+                format!("{method} needs a password, and the prompt was dismissed"),
+            )),
+            Answer::NeedsPassword if call.interactive() => {
+                Err(needed(", and no polkit agent is there to ask for it"))
+            }
+            Answer::NeedsPassword => Err(needed(
+                ": ask again with \"interactive\" if someone is there to give it",
+            )),
+        }
+    }
+
+    /// Waits until there is no point in waiting for a person: for `limit`,
+    /// or until the client leaves or the daemon stops. A client that says
+    /// it will send no more has left. What it does send waits its turn.
+    async fn unanswered(&mut self, limit: Duration) -> Unanswered {
+        let (stream, input, ended) = (&mut self.stream, &mut self.input, &mut self.ended);
+        let mut leave = pin!(self.leave.wait_for(|leave| *leave));
+        let mut late = pin!(sleep(limit));
+        poll_fn(|cx| {
+            if leave.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Unanswered::Leave);
+            }
+            // Beyond a whole request, the rest waits in the socket.
+            while !*ended && input.len() <= MAX_REQUEST {
+                let mut chunk = [0; CHUNK];
+                let mut chunk = ReadBuf::new(&mut chunk);
+                match Pin::new(&mut *stream).poll_read(cx, &mut chunk) {
+                    Poll::Ready(Ok(())) if !chunk.filled().is_empty() => {
+                        input.extend_from_slice(chunk.filled());
+                    }
+                    Poll::Ready(_) => *ended = true,
+                    Poll::Pending => break,
+                }
+            }
+            if *ended {
+                return Poll::Ready(Unanswered::Left);
+            }
+            late.as_mut().poll(cx).map(|()| Unanswered::Late)
+        })
+        .await
     }
 
     /// Starts a collection. Returns its job, and how that was before any
     /// work began: the work may be over before the client is answered.
-    fn gc(&self, call: &Call, params: Gc) -> Result<(watch::Receiver<Job>, Job), RpcError> {
-        self.allowed(call)?;
+    async fn gc(
+        &mut self,
+        call: &Call,
+        params: Gc,
+    ) -> Result<(watch::Receiver<Job>, Job), RpcError> {
+        self.allowed(call).await?;
         let mut id = [0; 16];
         rustix::rand::getrandom(&mut id, rustix::rand::GetRandomFlags::empty())
             .ok()

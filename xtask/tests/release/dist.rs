@@ -471,19 +471,25 @@ fn the_real_programs_get_notices_for_what_they_link() {
             assert!(names.contains(&linked), "{target}: {linked} in {names:?}");
         }
         // Proc-macros, what only they use, build-only and other systems'
-        // crates aren't in the binaries.
+        // crates aren't in the binaries. (syn and quote are no example:
+        // zvariant_utils depends on them as a library, so they get a notice
+        // although the programs use none of their code.)
         for absent in [
             "clap_derive",
             "thiserror-impl",
             "serde_derive",
-            "syn",
-            "quote",
+            "heck",
+            "proc-macro-crate",
             "cc",
-            "windows-sys",
-            "r-efi",
             "proptest",
             "insta",
         ] {
+            assert!(!names.contains(&absent), "{target}: {absent} in {names:?}");
+            // It is left out, not merely gone from the workspace.
+            let known = meta.packages.iter().any(|p| p.name.as_str() == absent);
+            assert!(known, "{target}: nothing uses {absent}");
+        }
+        for absent in ["windows-sys", "r-efi"] {
             assert!(!names.contains(&absent), "{target}: {absent} in {names:?}");
         }
         let zstd_sys = found.iter().find(|n| n.name == "zstd-sys").unwrap();

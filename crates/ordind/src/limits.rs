@@ -3,7 +3,7 @@
 
 //! What keeps one user from using up the daemon: anyone may connect.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,11 @@ pub struct Limits {
     /// How many reads of the system run at once for root, and as many for
     /// everyone else.
     pub reads: usize,
+    /// How many questions polkit is asked at once. Those that wait for a
+    /// person don't count: each user has at most one.
+    pub questions: usize,
+    /// How long a person has to give a password.
+    pub prompt: Duration,
     /// How long a connection may ask nothing, unless it follows a job.
     pub quiet: Duration,
     /// How long a request may take to arrive once it has begun.
@@ -34,6 +39,8 @@ impl Default for Limits {
             each: 8,
             admins: 16,
             reads: 4,
+            questions: 4,
+            prompt: Duration::from_secs(120),
             quiet: Duration::from_secs(60),
             request: Duration::from_secs(10),
             reply: Duration::from_secs(30),
@@ -130,6 +137,41 @@ impl Drop for Slot {
     }
 }
 
+/// The users who are being asked for a password, once each: nobody can
+/// cover a screen with prompts, or leave many waiting.
+#[derive(Debug, Default)]
+pub struct Prompts(Mutex<BTreeSet<u32>>);
+
+impl Prompts {
+    /// Leave to ask `uid`, or `None` if they are being asked already. They
+    /// can be asked again once it is dropped.
+    pub fn take(self: &Arc<Self>, uid: u32) -> Option<Prompt> {
+        let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.insert(uid).then(|| Prompt {
+            prompts: Arc::clone(self),
+            uid,
+        })
+    }
+}
+
+/// Leave to ask a user for a password, from [`Prompts`].
+#[derive(Debug)]
+pub struct Prompt {
+    prompts: Arc<Prompts>,
+    uid: u32,
+}
+
+impl Drop for Prompt {
+    fn drop(&mut self) {
+        let mut asked = self
+            .prompts
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        asked.remove(&self.uid);
+    }
+}
+
 /// How often refusals are logged, so that nobody can fill the journal with
 /// them and push out what matters.
 const LOG_EVERY: Duration = Duration::from_secs(1);
@@ -204,6 +246,19 @@ mod tests {
         assert!(slots.take(caller(1000), &limits).is_none());
         drop(again);
         assert_eq!(slots.open(), 1);
+    }
+
+    #[test]
+    fn a_user_is_asked_for_one_password_at_a_time() {
+        let prompts = Arc::new(Prompts::default());
+        let first = prompts.take(1000).unwrap();
+        assert!(prompts.take(1000).is_none());
+        // A refusal doesn't end the first one's turn, nor hold up another.
+        assert!(prompts.take(1000).is_none());
+        let _other = prompts.take(1001).unwrap();
+        drop(first);
+        assert!(prompts.take(1000).is_some());
+        assert!(prompts.take(1001).is_none());
     }
 
     #[test]

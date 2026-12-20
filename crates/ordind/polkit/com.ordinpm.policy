@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN" "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 The Ordin Authors -->
+<!--
+  What ordind asks polkit before it changes the system for anyone but root:
+  one action for each method that does (ordin-api's Call::action). Installed
+  in /usr/share/polkit-1/actions.
+
+  Each needs an administrator's password, every time. A system that wants
+  something else says so in a rule of its own; ordin-api's API.md has an
+  example.
+-->
+<policyconfig>
+  <vendor>Ordin</vendor>
+  <vendor_url>https://github.com/yoxela/ordin</vendor_url>
+
+  <action id="com.ordinpm.gc">
+    <description>Remove old generations of the system</description>
+    <message>Authentication is required to remove old generations of the system, keeping the newest $(keep)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

@@ -20,6 +20,7 @@ anyhow.workspace = true
 clap.workspace = true
 ordin-api = { path = "../ordin-api" }
 ordin-compose = { path = "../ordin-compose" }
+ordin-polkit = { path = "../ordin-polkit" }
 ordin-store = { path = "../ordin-store" }
 rustix = { workspace = true, features = ["net", "process", "rand"] }
 tokio = { workspace = true, features = ["rt", "net", "signal", "sync", "time"] }
@@ -27,10 +28,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+futures-core.workspace = true
 ordin-core = { path = "../ordin-core" }
 ordin-plan = { path = "../ordin-plan" }
 serde_json.workspace = true
 tempfile.workspace = true
+zbus = { workspace = true, features = ["bus-impl"] }
 
 [lints]
 workspace = true

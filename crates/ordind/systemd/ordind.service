@@ -19,8 +19,8 @@ StandardError=journal
 TimeoutStopSec=5min
 UMask=0022
 
-# The daemon is root, so it gets only what it uses: the store, and its
-# socket. Stories that need more (helpers, boot entries, /etc, switching)
+# The daemon is root, so it gets only what it uses: the store, its socket,
+# and the system bus, to ask polkit (a Unix socket, so it needs no network). Stories that need more (helpers, boot entries, /etc, switching)
 # open it here, each with its reason.
 #
 # RestrictSUIDSGID= is left out on purpose: systemd then makes openat2(2)

@@ -25,7 +25,7 @@ pub enum ErrorKind {
     InvalidParams,
     /// The daemon failed in a way it shouldn't.
     Internal,
-    /// The caller may not do this.
+    /// The caller may not do this, or whether they may isn't known.
     Forbidden,
     /// Another change is running; the error names its job.
     Busy,
@@ -43,11 +43,13 @@ pub enum ErrorKind {
     TooManyConnections,
     /// The daemon is stopping, and starts nothing new.
     Stopping,
+    /// The caller may do this only once a password is given, and none was.
+    AuthorizationRequired,
 }
 
 impl ErrorKind {
     /// Every kind.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Parse,
         Self::InvalidRequest,
         Self::MethodNotFound,
@@ -62,6 +64,7 @@ impl ErrorKind {
         Self::TooLarge,
         Self::TooManyConnections,
         Self::Stopping,
+        Self::AuthorizationRequired,
     ];
 
     /// Its code: JSON-RPC's own for the first five, Ordin's from 1 up.
@@ -82,6 +85,7 @@ impl ErrorKind {
             Self::TooLarge => 7,
             Self::TooManyConnections => 8,
             Self::Stopping => 9,
+            Self::AuthorizationRequired => 10,
         }
     }
 
@@ -103,6 +107,7 @@ impl ErrorKind {
             Self::TooLarge => "too_large",
             Self::TooManyConnections => "too_many_connections",
             Self::Stopping => "stopping",
+            Self::AuthorizationRequired => "authorization_required",
         }
     }
 }

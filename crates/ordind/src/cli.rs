@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
+use ordin_polkit::Polkit;
 
 use crate::server::Config;
 
@@ -38,6 +39,7 @@ impl Cli {
             // through the daemon than without it.
             me: rustix::process::geteuid().as_raw(),
             limits: crate::limits::Limits::default(),
+            polkit: Polkit::system(),
         }
     }
 }

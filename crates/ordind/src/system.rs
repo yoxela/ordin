@@ -7,7 +7,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use ordin_api::{Collected, ErrorKind, Gc, Generation, JobResult, Package, Packages, RpcError};
+use ordin_api::{
+    Call, Collected, ErrorKind, Gc, Generation, JobResult, Package, Packages, RpcError,
+};
 use ordin_compose::{installed, status as read_status};
 use ordin_store::{DEFAULT_KEEP, Error, Stage, Store, Verity};
 
@@ -103,11 +105,33 @@ pub fn list(root: &Path, generation: Option<u64>) -> Result<Packages, RpcError> 
     })
 }
 
+/// How many of the newest generations a collection keeps.
+fn keep(params: Gc) -> usize {
+    params
+        .keep
+        .map_or(DEFAULT_KEEP, |n| usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+/// What polkit is told of a call, for the system's rules to decide by:
+/// what it would do, with defaults filled in.
+pub fn details(call: &Call) -> Vec<(&'static str, String)> {
+    match call {
+        Call::Gc(params) => vec![
+            ("keep", keep(*params).to_string()),
+            ("dry_run", params.dry_run.to_string()),
+        ],
+        Call::Version
+        | Call::Status
+        | Call::List(_)
+        | Call::JobList
+        | Call::JobWatch(_)
+        | Call::JobCancel(_) => Vec::new(),
+    }
+}
+
 /// `v1.gc`'s job, from start to end.
 pub fn gc(root: &Path, params: Gc, running: Running) {
-    let keep = params
-        .keep
-        .map_or(DEFAULT_KEEP, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    let keep = keep(params);
     let collected = open(root).and_then(|store| {
         let mut go_on = |stage| match stage {
             Stage::Waiting => running.stage("waiting", true),

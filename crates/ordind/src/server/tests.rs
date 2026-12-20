@@ -20,6 +20,8 @@ use tokio::sync::oneshot;
 
 use super::*;
 
+mod polkit;
+
 /// Long enough that only a hang reaches it.
 const HANG: Duration = Duration::from_secs(10);
 
@@ -63,6 +65,8 @@ fn config(root: &Path) -> Config {
         keep_jobs: HANG,
         me: me(),
         limits: Limits::default(),
+        // Nobody is there to ask.
+        polkit: Polkit::at("unix:path=/nonexistent/bus", HANG),
     }
 }
 
@@ -478,7 +482,10 @@ fn only_an_admin_may_change_anything() {
             (&e["code"], &e["data"]["kind"]),
             (&json!(1), &json!("forbidden"))
         );
-        assert_eq!(e["message"], "only root may call v1.gc");
+        // There is no polkit to say otherwise.
+        let message = e["message"].as_str().unwrap();
+        let start = "only root may call v1.gc now: the system bus can't be reached: ";
+        assert!(message.starts_with(start), "{message}");
     }
     assert_eq!(c.result("v1.job.list", &json!({}))["jobs"], json!([]));
     assert_eq!(c.result("v1.status", &json!({}))["refs"]["current"], 3);
@@ -670,6 +677,8 @@ fn refusals_are_logged_with_who_was_refused() {
         config: config(Path::new("/")),
         jobs: Jobs::new(HANG),
         reads: [Semaphore::new(1), Semaphore::new(1)],
+        questions: Semaphore::new(1),
+        prompts: Arc::default(),
         refusals: Refusals::default(),
         slots: Arc::default(),
     };

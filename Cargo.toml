@@ -125,6 +125,12 @@ hyper = { version = "1.13.0", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 tokio-rustls = { version = "0.26.6", default-features = false }
 
+# Asking polkit (ORD-411), behind ordin-polkit: D-Bus on tokio, and the
+# caller's pidfd from SO_PEERPIDFD, which rustix has no call for. Only
+# nix's socket options are used.
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+nix = { version = "0.31.3", default-features = false, features = ["socket"] }
+
 # Logging: libraries say what happened with tracing, and a program that
 # runs for long (the site cache, ORD-330) writes it to standard error with
 # tracing-subscriber's plain formatter. Already in the tree through hyper.
