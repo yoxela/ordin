@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! `cargo xtask dist`: builds the release binaries for every target and
-//! packs them into deterministic archives, with a `SHA256SUMS` file.
+//! packs them into deterministic archives, with the daemon's API schema
+//! and a `SHA256SUMS` file.
 //!
 //! It runs inside the pinned build container, where
 //! `scripts/release/build.sh` sets the linkers, path remapping and
@@ -42,6 +43,15 @@ pub const PROGRAMS: &[(&str, &str)] = &[
 /// The checksum file published with the archives.
 pub const SUMS: &str = "SHA256SUMS";
 
+/// The daemon's API as a JSON Schema (ORD-412), in the repository.
+pub const API_SCHEMA: &str = "crates/ordin-api/schema.json";
+
+/// The API schema's name in a release.
+#[must_use]
+pub fn api_schema_name(version: &str) -> String {
+    format!("ordin-api-{version}.schema.json")
+}
+
 /// The archive name for one target.
 #[must_use]
 pub fn archive_name(version: &str, target: &str) -> String {
@@ -53,6 +63,7 @@ pub fn archive_name(version: &str, target: &str) -> String {
 pub fn release_files(version: &str) -> Vec<String> {
     let mut files: Vec<String> = TARGETS.iter().map(|t| archive_name(version, t)).collect();
     files.push(SUMS.to_owned());
+    files.push(api_schema_name(version));
     files.sort();
     files
 }
@@ -380,8 +391,8 @@ fn sysroot(exec: &dyn Exec, root: &Path) -> Result<PathBuf, Error> {
     Ok(PathBuf::from(out.stdout_text()))
 }
 
-/// Requires a notice file that is copied whole to be a regular file.
-fn notice_file(path: PathBuf, what: &str) -> Result<PathBuf, Error> {
+/// Requires a file that is copied whole to be a regular file.
+fn whole_file(path: PathBuf, what: &str) -> Result<PathBuf, Error> {
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => Ok(path),
         _ => Err(Error::check(format!(
@@ -398,7 +409,7 @@ fn third_party(
     root: &Path,
     version: &str,
 ) -> Result<BTreeMap<String, ThirdParty>, Error> {
-    let rust = notice_file(
+    let rust = whole_file(
         sysroot(exec, root)?.join(RUST_LIBRARY),
         "the toolchain's notice for Rust's standard library",
     )?;
@@ -416,13 +427,13 @@ fn third_party(
         if notices::is_musl(target) {
             files.push((
                 "musl-COPYRIGHT".to_owned(),
-                notice_file(root.join(MUSL), "musl's notice")?,
+                whole_file(root.join(MUSL), "musl's notice")?,
             ));
         }
         let mut derived = Vec::new();
         for (name, path) in notices::derived(&meta)? {
             let what = format!("{name} in {THIRD_PARTY}/");
-            files.push((name.clone(), notice_file(path, &what)?));
+            files.push((name.clone(), whole_file(path, &what)?));
             derived.push(name);
         }
         all.insert(
@@ -467,6 +478,7 @@ pub fn run(
     version::check_tag(tag, &version)?;
     let mtime = source_date_epoch(source_date_epoch_var)?;
     let third_party = third_party(exec, manifest, root, &version)?;
+    let schema = whole_file(root.join(API_SCHEMA), "the API's schema")?;
     fs::create_dir(out).map_err(|e| Error::io(out, &e))?;
     let target_dir = meta.target_directory.as_std_path();
     for target in TARGETS {
@@ -490,6 +502,12 @@ pub fn run(
         sums.insert(name, sha256_file(&path)?);
         written.push(path);
     }
+    let name = api_schema_name(&version);
+    let path = out.join(&name);
+    let bytes = fs::read(&schema).map_err(|e| Error::io(&schema, &e))?;
+    fs::write(&path, bytes).map_err(|e| Error::io(&path, &e))?;
+    sums.insert(name, sha256_file(&path)?);
+    written.push(path);
     let sums_path = out.join(SUMS);
     fs::write(&sums_path, format_sums(&sums)).map_err(|e| Error::io(&sums_path, &e))?;
     written.push(sums_path);
@@ -518,6 +536,7 @@ mod tests {
                 "ordin-0.1.0-aarch64-unknown-linux-musl.tar.gz",
                 "ordin-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
                 "ordin-0.1.0-x86_64-unknown-linux-musl.tar.gz",
+                "ordin-api-0.1.0.schema.json",
             ]
         );
     }

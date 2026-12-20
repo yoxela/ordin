@@ -133,7 +133,7 @@ fn a_matching_draft_is_signed_uploaded_and_published() {
         "{log}"
     );
     assert!(
-        log.contains("Upload the 5 signatures and publish v0.1.0? [y/N]"),
+        log.contains("Upload the 6 signatures and publish v0.1.0? [y/N]"),
         "{log}"
     );
     assert!(log.contains("published v0.1.0"), "{log}");
@@ -145,7 +145,7 @@ fn a_matching_draft_is_signed_uploaded_and_published() {
         .into_iter()
         .filter(|a| a[0] == "attestation")
         .collect::<Vec<_>>();
-    assert_eq!(attestations.len(), 5);
+    assert_eq!(attestations.len(), 6);
     assert_eq!(
         attestations[0][3..],
         [

@@ -48,6 +48,14 @@ impl Workspace {
         fs::write(root.join("README.md"), "# Ordin\n")?;
         fs::create_dir_all(root.join("release/notices"))?;
         fs::write(root.join(notices::MUSL), "musl notice\n")?;
+        let api = root.join("crates/ordin-api");
+        fs::create_dir_all(api.join("src"))?;
+        fs::write(
+            api.join("Cargo.toml"),
+            "[package]\nname = \"ordin-api\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        fs::write(api.join("src/lib.rs"), "")?;
+        fs::write(root.join(dist::API_SCHEMA), "{\"schema\": 1}\n")?;
         Ok(Self { dir })
     }
 
@@ -123,6 +131,8 @@ fn dist_builds_every_target_and_packs_deterministic_archives() {
         .collect();
     assert_eq!(names, dist::release_files("0.1.0"));
     check_sums(&ws.root().join("out")).unwrap();
+    let schema = fs::read_to_string(ws.root().join("out/ordin-api-0.1.0.schema.json"));
+    assert_eq!(schema.unwrap(), "{\"schema\": 1}\n");
 
     let builds = fake.calls_to("cargo");
     assert_eq!(builds.len(), TARGETS.len());
@@ -262,6 +272,23 @@ fn a_missing_source_date_epoch_builds_nothing() {
     let e = ws.dist(&fake, "v0.1.0", None, "out").unwrap_err();
     assert!(e.to_string().contains("SOURCE_DATE_EPOCH isn't set"), "{e}");
     assert!(fake.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_schema_that_isnt_a_regular_file_builds_nothing() {
+    let ws = Workspace::new("").unwrap();
+    let fake = ws.fake();
+    let schema = ws.root().join(dist::API_SCHEMA);
+    fs::remove_file(&schema).unwrap();
+    for link in [false, true] {
+        if link {
+            std::os::unix::fs::symlink(ws.root().join("README.md"), &schema).unwrap();
+        }
+        let e = ws.dist(&fake, "v0.1.0", Some("1"), "out").unwrap_err();
+        assert!(e.to_string().contains("the API's schema"), "{e}");
+        assert!(fake.calls_to("cargo").is_empty());
+        assert!(!ws.root().join("out").exists());
+    }
 }
 
 /// A crate outside the workspace, as a path dependency: third-party

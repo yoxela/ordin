@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// `v1.version`'s result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Version {
     /// The daemon's version.
     pub version: String,
@@ -21,6 +22,7 @@ pub struct Version {
 
 /// `v1.status`'s result: what `ordin status --json` prints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Status {
     /// Every generation, in order.
     pub generations: Vec<Generation>,
@@ -33,10 +35,13 @@ pub struct Status {
 
 /// A generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Generation {
     /// Its `/usr` image's fs-verity digest, once it has one.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest_or_null"))]
     pub image: Option<Digest>,
     /// Its lock's identity.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
     pub lock: Digest,
     /// Its number.
     pub number: u64,
@@ -45,6 +50,7 @@ pub struct Generation {
     /// The number of the generation it was made from.
     pub parent: Option<u64>,
     /// Its record's identity.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
     pub record: Digest,
     /// The refs that point at it.
     pub refs: Vec<String>,
@@ -54,6 +60,7 @@ pub struct Generation {
 
 /// `v1.list`'s result: what `ordin list --json` prints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Packages {
     /// The generation read.
     pub generation: u64,
@@ -65,14 +72,19 @@ pub struct Packages {
 
 /// An installed package.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Package {
     /// What it runs on.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::arch"))]
     pub arch: Arch,
     /// The facets installed.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::facets"))]
     pub facets: Vec<Facet>,
     /// Its identity: the digest of its manifest.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
     pub manifest: Digest,
     /// Its name.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::name"))]
     pub name: PackageName,
     /// Its version, as text.
     pub version: String,
@@ -81,6 +93,7 @@ pub struct Package {
 /// What a collection removed, or would remove: what `ordin gc --json`
 /// prints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Collected {
     /// How many bytes the removed objects held.
     pub bytes: u64,
@@ -165,6 +178,7 @@ impl<'de> Deserialize<'de> for JobId {
 
 /// Whether a job is still running, and how it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// It is running.
@@ -179,14 +193,21 @@ pub enum State {
 
 /// What a finished job did, under the name of what it was.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum JobResult {
     /// A collection.
     Gc(Collected),
+    /// Something this version doesn't know, as the daemon sent it. The
+    /// daemon itself never makes one.
+    #[serde(untagged)]
+    #[cfg_attr(test, schemars(skip))]
+    Other(serde_json::Map<String, serde_json::Value>),
 }
 
 /// A job: a change that runs on its own once asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Job {
     /// Its ID.
     pub job: JobId,
@@ -210,6 +231,7 @@ pub struct Job {
 
 /// `v1.job.list`'s result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Jobs {
     /// The jobs the caller may see, oldest first.
     pub jobs: Vec<Job>,

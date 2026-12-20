@@ -14,15 +14,16 @@
 #[cfg(test)]
 mod live {
     use std::fs;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use ordin_api::SOCKET;
+    use ordin_api::{
+        Client, ClientError, ErrorKind, Gc, JobId, JobResult, List, RpcError, SOCKET, State,
+    };
     use ordin_core::Arch;
     use ordin_plan::{Lock, Policy};
     use ordin_store::{RefName, Store, Verity};
@@ -144,44 +145,18 @@ mod live {
         store
     }
 
-    struct Client(BufReader<UnixStream>);
-
-    impl Client {
-        fn connect() -> Self {
-            let stream = UnixStream::connect(SOCKET).unwrap();
-            stream.set_read_timeout(Some(HANG)).unwrap();
-            Self(BufReader::new(stream))
+    /// What the daemon refused with.
+    fn refused<T: std::fmt::Debug>(r: Result<T, ClientError>) -> RpcError {
+        match r {
+            Err(ClientError::Refused(e)) => e,
+            other => panic!("{other:?}"),
         }
+    }
 
-        fn next(&mut self) -> Value {
-            let mut line = String::new();
-            self.0.read_line(&mut line).unwrap();
-            serde_json::from_str(&line).unwrap()
-        }
-
-        fn call(&mut self, method: &str, params: &Value) -> Value {
-            let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-            self.0
-                .get_mut()
-                .write_all(format!("{request}\n").as_bytes())
-                .unwrap();
-            self.next()
-        }
-
-        /// The job followed, once it has ended.
-        fn end(&mut self) -> Value {
-            loop {
-                let update = self.next();
-                if update["params"]["state"] != "running" {
-                    return update["params"].clone();
-                }
-            }
-        }
-
-        fn result(&mut self, method: &str, params: &Value) -> Value {
-            let v = self.call(method, params);
-            assert_eq!(v.get("error"), None, "{method}");
-            v["result"].clone()
+    fn a_gc(dry_run: bool) -> Gc {
+        Gc {
+            dry_run,
+            ..Gc::default()
         }
     }
 
@@ -204,35 +179,40 @@ mod live {
             // administrator's password.
             Ok("ordinary") => {
                 assert_eq!(rustix::process::geteuid().as_raw(), NOBODY);
-                let mut c = Client::connect();
-                let status = c.call("v1.status", &json!({}));
-                assert_eq!(status["result"]["refs"]["current"], 3, "{status}");
-                let refused = c.call("v1.gc", &json!({"dry_run": true}));
-                let kind = &refused["error"]["data"]["kind"];
-                assert_eq!(kind, "authorization_required", "{refused}");
+                let mut c = Client::connect().unwrap();
+                let status = c.status().unwrap();
+                assert_eq!(status.refs["current"], Some(3), "{status:?}");
+                let e = refused(c.gc(a_gc(true)));
+                assert_eq!(e.kind(), Some(ErrorKind::AuthorizationRequired), "{e}");
                 // There is no agent here to ask for it.
-                let refused = c.call("v1.gc", &json!({"interactive": true}));
-                let message = refused["error"]["message"].as_str().unwrap();
-                assert!(message.ends_with("no polkit agent is there to ask for it"));
-                let jobs = c.call("v1.job.list", &json!({}));
-                assert_eq!(jobs["result"]["jobs"], json!([]), "{jobs}");
+                let e = refused(c.gc(Gc {
+                    interactive: true,
+                    ..Gc::default()
+                }));
+                let why = "no polkit agent is there to ask for it";
+                assert!(e.message.ends_with(why), "{e}");
+                assert_eq!(c.jobs().unwrap(), []);
             }
             // Says what comes of a dry run, and of a collection.
             Ok("collects") => {
                 for dry_run in [true, false] {
-                    let mut c = Client::connect();
-                    let v = c.call("v1.gc", &json!({"dry_run": dry_run}));
-                    if v.get("error").is_some() {
-                        println!("says {}", v["error"]);
-                    } else {
-                        println!("says {}", c.end()["state"]);
+                    let mut c = Client::connect().unwrap();
+                    match c.gc(a_gc(dry_run)) {
+                        Ok(job) => println!("says {:?}", c.follow(job.job, |_| {}).unwrap().state),
+                        Err(ClientError::Refused(e)) => println!("says {}: {e}", e.data.kind),
+                        Err(e) => panic!("{e}"),
                     }
                 }
             }
             // Starts a job, says so, and is killed.
             Ok("killed") => {
-                let job = Client::connect().call("v1.gc", &json!({"keep": 1}));
-                println!("job {}", job["result"]["job"].as_str().unwrap());
+                let keep = Some(1);
+                let mut c = Client::connect().unwrap();
+                let job = c.gc(Gc {
+                    keep,
+                    ..Gc::default()
+                });
+                println!("job {}", job.unwrap().job);
                 std::thread::sleep(HANG);
             }
             _ => {}
@@ -253,7 +233,7 @@ mod live {
     /// polkit's rules decide what an ordinary user may do, and without
     /// polkit they may do nothing, while root still may.
     fn polkit_decides() {
-        let refused = |said: &str, kind: &str| said.contains(&format!("\"kind\":\"{kind}\""));
+        let refused = |said: &str, kind: &str| said.starts_with(&format!("{kind}: "));
         let [dry, real] = collects();
         for said in [dry, real] {
             assert!(refused(&said, "authorization_required"), "{said}");
@@ -270,7 +250,7 @@ mod live {
         within("the rule never worked", || {
             let [dry, real] = collects();
             assert!(refused(&real, "authorization_required"), "{real}");
-            dry == "\"done\""
+            dry == "Done"
         });
         fs::remove_file(RULE).unwrap();
         within("the rule never went", || {
@@ -282,9 +262,9 @@ mod live {
             assert!(refused(&said, "forbidden"), "{said}");
             assert!(said.contains("polkit failed: "), "{said}");
         }
-        let mut c = Client::connect();
-        c.result("v1.gc", &json!({"dry_run": true}));
-        assert_eq!(c.end()["state"], "done");
+        let mut c = Client::connect().unwrap();
+        let job = c.gc(a_gc(true)).unwrap().job;
+        assert_eq!(c.follow(job, |_| {}).unwrap().state, State::Done);
         systemctl(&["unmask", "--runtime", "polkit.service"]);
     }
 
@@ -313,8 +293,8 @@ mod live {
         assert_eq!(systemctl(&["is-active", "ordind.service"]), "inactive");
 
         // The first client starts it, and gets its answer.
-        let mut c = Client::connect();
-        let status = c.result("v1.status", &json!({}));
+        let mut c = Client::connect().unwrap();
+        let status = c.status().unwrap();
         assert_eq!(systemctl(&["is-active", "ordind.service"]), "active");
         let first = pid();
         let proc = fs::read_to_string(format!("/proc/{first}/status")).unwrap();
@@ -323,15 +303,16 @@ mod live {
         }
         // It says what the CLI says.
         let ordin = std::env::var("ORDIN_TEST_LIVE_ORDIN").unwrap();
-        for (method, command) in [("v1.status", "status"), ("v1.list", "list")] {
+        let list = c.list(List::default()).unwrap();
+        for (daemon, command) in [(json!(status), "status"), (json!(list), "list")] {
             let o = Command::new(&ordin)
                 .args([command, "--root", "/", "--json"])
                 .output()
                 .unwrap();
             let cli: Value = serde_json::from_slice(&o.stdout).unwrap();
-            assert_eq!(c.result(method, &json!({})), cli, "{method}");
+            assert_eq!(daemon, cli, "{command}");
         }
-        assert_eq!(status["generations"].as_array().unwrap().len(), 3);
+        assert_eq!(status.generations.len(), 3);
 
         let o = client("ordinary", NOBODY).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
@@ -342,28 +323,31 @@ mod live {
         // A job whose client is killed goes on, and another follows it.
         let held = store.lock_shared().unwrap();
         let mut killed = client("killed", 0).stdout(Stdio::piped()).spawn().unwrap();
-        let job = BufReader::new(killed.stdout.take().unwrap())
+        let job: JobId = BufReader::new(killed.stdout.take().unwrap())
             .lines()
             .map(Result::unwrap)
-            .find_map(|l| l.split_once("job ").map(|(_, id)| id.to_owned()))
+            .find_map(|l| l.split_once("job ").map(|(_, id)| id.parse().unwrap()))
             .unwrap();
         killed.kill().unwrap();
         killed.wait().unwrap();
-        let now = c.call("v1.job.watch", &json!({"job": job}));
-        assert_eq!(now["result"]["state"], "running", "{now}");
-        let second = c.call("v1.gc", &json!({}));
-        // An update of the job may come first.
-        let second = if second.get("method").is_some() {
-            c.next()
-        } else {
-            second
+        let mut held = Some(held);
+        let end = c.follow(job, |now| {
+            if held.is_none() || now.stage.as_deref() != Some("waiting") {
+                return;
+            }
+            // It can't end while the store is held.
+            let e = refused(Client::connect().unwrap().gc(Gc::default()));
+            assert_eq!((e.kind(), e.data.job), (Some(ErrorKind::Busy), Some(job)));
+            assert_eq!(store.generations().unwrap(), [1, 2, 3]);
+            held = None;
+        });
+        let end = end.unwrap();
+        assert!(held.is_none(), "it never waited for the store");
+        assert_eq!(end.state, State::Done, "{end:?}");
+        let Some(JobResult::Gc(gc)) = end.result else {
+            panic!("{end:?}");
         };
-        assert_eq!(second["error"]["data"]["job"], json!(job), "{second}");
-        assert_eq!(store.generations().unwrap(), [1, 2, 3]);
-        drop(held);
-        let end = c.end();
-        assert_eq!(end["state"], "done", "{end}");
-        assert_eq!(end["result"]["gc"]["removed"], json!([1, 2]));
+        assert_eq!(gc.removed, [1, 2]);
         // So its sandbox lets it do its work.
         assert_eq!(store.generations().unwrap(), [3]);
 
@@ -375,9 +359,7 @@ mod live {
             "success"
         );
         assert_eq!(systemctl(&["is-active", "ordind.socket"]), "active");
-        let mut c = Client::connect();
-        let jobs = c.call("v1.job.list", &json!({}));
-        assert_eq!(jobs["result"]["jobs"], json!([]), "{jobs}");
+        assert_eq!(Client::connect().unwrap().jobs().unwrap(), []);
         assert_ne!(pid(), first);
         assert_ne!(pid(), 0);
     }

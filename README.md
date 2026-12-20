@@ -12,7 +12,7 @@ The design is complete and development is starting. Nothing is usable yet.
 
 ## Releases
 
-Each release has one archive per target, a `SHA256SUMS` file, and an SSH signature (`.sig`) for every file.
+Each release has one archive per target, the [daemon's API](crates/ordin-api/API.md) as a JSON Schema (`ordin-api-<version>.schema.json`, in releases after 0.1.1), a `SHA256SUMS` file, and an SSH signature (`.sig`) for every file.
 
 | Target | Runs on |
 | --- | --- |

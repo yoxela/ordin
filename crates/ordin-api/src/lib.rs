@@ -11,14 +11,20 @@
 //! - [`reply_line`], [`error_line`] and [`update_line`] write what the
 //!   daemon sends. The types in them ignore fields they don't know when
 //!   read, so a daemon may add some.
-//!
-//! This crate does no I/O.
+//! - [`Client`] is the reference client. It alone does I/O, and it blocks.
+//!   [`Message`] is how it reads what the daemon sends.
 
+mod client;
 mod error;
+mod message;
 mod request;
+#[cfg(test)]
+mod schema;
 mod types;
 
+pub use client::{Client, ClientError};
 pub use error::{ErrorData, ErrorKind, RpcError};
+pub use message::{Message, NotAMessage};
 pub use request::{Call, Gc, Id, List, MAX_ID, Named, Refused, Request};
 pub use types::{
     Collected, Generation, Job, JobId, JobResult, Jobs, NotAJobId, Package, Packages, State,

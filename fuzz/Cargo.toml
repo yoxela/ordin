@@ -229,6 +229,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "api_message_parse"
+path = "fuzz_targets/api_message_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "api_request_parse"
 path = "fuzz_targets/api_request_parse.rs"
 test = false

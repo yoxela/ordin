@@ -13,6 +13,13 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-412: a client for `ordind`, and a JSON Schema of its API.
+  - `ordin-api`: `Client` makes typed calls and follows a job to its end. If the connection is lost it picks the job up again, and it says so if a restarted daemon no longer knows the job. It never sends a call twice. Answers have a size and time limit. It blocks, and needs nothing but the standard library.
+  - `ordin-api`: `Message`, how a client reads the daemon's lines; `RpcError::kind`; and `JobResult::Other`, so that a client can still list jobs whose results it doesn't know.
+  - `crates/ordin-api/schema.json` describes every request, answer, error and update, for clients in other languages. It is made from the Rust types, and a test fails if the two differ. Each release has it as `ordin-api-<version>.schema.json`, in `SHA256SUMS` and signed like the other files.
+  - `schemars`, used only by `ordin-api`'s tests: nothing that ships links it.
+  - Fuzz target `api_message_parse`. CI's live test asks the daemon through the new client.
+
 - ORD-411: polkit decides what users other than root may change through `ordind`. Each method that changes the system has an action (`com.ordinpm.gc`), in `crates/ordind/polkit/com.ordinpm.policy`. By default it needs an administrator's password every time; a system's own rule can decide otherwise, by what would be done (`keep`, `dry_run`). `API.md` has an example.
   - The caller is named to polkit by user and pidfd, both from the kernel, so another process that later gets the same number can't stand in for them. It needs polkit 124.
   - Only a plain yes allows anything. If polkit is missing, slow or makes no sense, everyone but root is refused. Root is never asked about.
