@@ -114,6 +114,7 @@ impl ErrorKind {
 
 /// An error, as a reply carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[error("{message}")]
 pub struct RpcError {
     /// Its kind's code.
@@ -126,6 +127,7 @@ pub struct RpcError {
 
 /// What a program can tell from an error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ErrorData {
     /// Its kind's name.
     pub kind: String,
@@ -135,6 +137,14 @@ pub struct ErrorData {
 }
 
 impl RpcError {
+    /// Its kind; `None` if it is one this version doesn't know.
+    #[must_use]
+    pub fn kind(&self) -> Option<ErrorKind> {
+        ErrorKind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == self.data.kind)
+    }
+
     /// An error of `kind`, its message cut short if it is very long.
     #[must_use]
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {

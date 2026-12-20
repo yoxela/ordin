@@ -16,6 +16,9 @@ publish = false
 # `proptest.workspace = true` or `insta.workspace = true`.
 proptest = "1.12.0"
 insta = "1.49.0"
+# Tests only (ORD-412): the API's JSON Schema, made from ordin-api's types
+# and compared with the committed one. Nothing that ships links it.
+schemars = "1.2.3"
 
 # Typed errors in library crates (CLAUDE.md: libraries use thiserror, only
 # binaries use anyhow).

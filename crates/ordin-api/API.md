@@ -5,6 +5,16 @@
 
 `ordind` answers JSON-RPC 2.0 over the Unix stream socket `/run/ordin/ordind.sock`. The `ordin-api` crate is its reference in Rust. This document is for clients in other languages.
 
+[`schema.json`](schema.json) describes every message as a JSON Schema (2020-12). Each release has it as `ordin-api-<version>.schema.json`. Its root takes any line on the socket, and its `$defs` hold the parts:
+
+| Definition | What it describes |
+| --- | --- |
+| `Request`, `Reply`, `Failure`, `Update` | The four kinds of message |
+| `v1.status.params`, `v1.status.result` | A method's parameters and its result; every method has both |
+| `Job`, `Status`, `Packages`, `Error` and others | The types they share |
+
+It describes the daemon of its own release. A newer one may send more, so don't refuse a message only because the schema doesn't know a field, a kind of error or a kind of job result. The schema can't say everything: a text ID's limit is 128 bytes, not characters.
+
 Until the first release that says otherwise, version 1 may still change.
 
 ## Messages

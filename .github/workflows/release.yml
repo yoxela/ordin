@@ -3,8 +3,8 @@
 
 # Release builds (ORD-004). A signed v* tag on main builds every target in
 # the pinned container (scripts/release/build.sh) and creates a DRAFT
-# release with the archives, SHA256SUMS and build provenance. Nothing is
-# published here: the maintainer runs `make release-sign TAG=...`, which
+# release with the archives, the API's schema, SHA256SUMS and build
+# provenance. Nothing is published here: the maintainer runs `make release-sign TAG=...`, which
 # rebuilds the tag, requires every file to match byte for byte, signs the
 # files and publishes the release.
 name: Release

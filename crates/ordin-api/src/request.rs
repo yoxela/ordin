@@ -14,35 +14,44 @@ use crate::{ErrorKind, JobId, MAX_REQUEST, RpcError};
 /// The longest text ID, in bytes.
 pub const MAX_ID: usize = 128;
 
+/// The largest integer every JSON reader keeps exactly, 2^53-1.
+#[cfg(test)]
+const MAX_NUMBER: i64 = 9_007_199_254_740_991;
+
 /// The most JSON values one request may hold.
 const MAX_VALUES: usize = 1024;
 
 /// A request's ID, chosen by the client and repeated in the reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Id {
     /// An integer within ±(2^53-1).
-    Number(i64),
-    /// A text of at most [`MAX_ID`] bytes.
-    Text(String),
+    Number(#[cfg_attr(test, schemars(range(min = -MAX_NUMBER, max = MAX_NUMBER)))] i64),
+    /// A text of at most 128 bytes.
+    Text(#[cfg_attr(test, schemars(length(max = 128)))] String),
 }
 
 /// `v1.list`'s parameters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct List {
     /// The generation to list; the current one if it isn't given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(range(max = MAX_NUMBER)))]
     pub generation: Option<u64>,
 }
 
 /// `v1.gc`'s parameters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Gc {
     /// How many of the newest generations to keep, besides those the refs
     /// name; the daemon's default if it isn't given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(range(max = u32::MAX)))]
     pub keep: Option<u32>,
     /// Only say what would be removed.
     #[serde(default)]
@@ -54,6 +63,7 @@ pub struct Gc {
 
 /// The parameters of a method about one job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Named {
     /// The job.
@@ -62,8 +72,9 @@ pub struct Named {
 
 /// The parameters of a method that has none.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-struct Nothing {}
+pub(crate) struct Nothing {}
 
 /// A method, with its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

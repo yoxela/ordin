@@ -1,0 +1,1041 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT OR Apache-2.0. SPDX-FileCopyrightText: 2026 The Ordin Authors. Made from ordin-api's types; API.md beside it says what they mean.",
+  "$defs": {
+    "Collected": {
+      "description": "What a collection removed, or would remove: what `ordin gc --json`\nprints.",
+      "properties": {
+        "bytes": {
+          "description": "How many bytes the removed objects held.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dry_run": {
+          "description": "Whether it was a dry run, which removes nothing.",
+          "type": "boolean"
+        },
+        "files": {
+          "description": "How many file objects were removed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "description": "The generations kept.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "meta": {
+          "description": "How many metadata objects were removed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "description": "The generations removed.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bytes",
+        "dry_run",
+        "files",
+        "kept",
+        "meta",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "Error": {
+      "description": "An error, as a reply carries it.",
+      "oneOf": [
+        {
+          "properties": {
+            "code": {
+              "const": -32700
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "parse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": -32600
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "invalid_request"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": -32601
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "method_not_found"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": -32602
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "invalid_params"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": -32603
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "internal"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 1
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "forbidden"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 2
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "busy"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 3
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "no_such_job"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 4
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "not_cancellable"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 5
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "no_such_generation"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 6
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "failed"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 7
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "too_large"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 8
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "too_many_connections"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 9
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "stopping"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 10
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "authorization_required"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "code": {
+          "description": "Its kind's code.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "data": {
+          "$ref": "#/$defs/ErrorData",
+          "description": "The same for programs."
+        },
+        "message": {
+          "description": "What went wrong, for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "data"
+      ],
+      "type": "object"
+    },
+    "ErrorData": {
+      "description": "What a program can tell from an error.",
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `busy`, the job that is running."
+        },
+        "kind": {
+          "description": "Its kind's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Failure": {
+      "description": "Why a request is refused. The ID is null if the request was too broken to have one, or the connection itself is refused.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/Error"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "jsonrpc": {
+          "const": "2.0"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "error"
+      ],
+      "type": "object"
+    },
+    "Generation": {
+      "description": "A generation.",
+      "properties": {
+        "image": {
+          "description": "Its `/usr` image's fs-verity digest, once it has one.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lock": {
+          "description": "Its lock's identity.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "number": {
+          "description": "Its number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packages": {
+          "description": "How many packages it installs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parent": {
+          "description": "The number of the generation it was made from.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "record": {
+          "description": "Its record's identity.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "refs": {
+          "description": "The refs that point at it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "request": {
+          "description": "What its lock was resolved for.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "image",
+        "lock",
+        "number",
+        "packages",
+        "parent",
+        "record",
+        "refs",
+        "request"
+      ],
+      "type": "object"
+    },
+    "Id": {
+      "anyOf": [
+        {
+          "description": "An integer within ±(2^53-1).",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        {
+          "description": "A text of at most 128 bytes.",
+          "maxLength": 128,
+          "type": "string"
+        }
+      ],
+      "description": "A request's ID, chosen by the client and repeated in the reply."
+    },
+    "Job": {
+      "description": "A job: a change that runs on its own once asked for.",
+      "properties": {
+        "cancellable": {
+          "description": "Whether it can still be cancelled.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why it failed, if it did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job": {
+          "$ref": "#/$defs/JobId",
+          "description": "Its ID."
+        },
+        "method": {
+          "description": "The method that started it.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "The numeric user ID of who started it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it did, if it is done."
+        },
+        "stage": {
+          "description": "While it runs, what it is doing: for a collection `starting`,\n`waiting` (for the store's lock), `reading` or `removing`. For\npeople: more may be added.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/State",
+          "description": "Whether it is still running."
+        }
+      },
+      "required": [
+        "job",
+        "method",
+        "owner",
+        "state",
+        "stage",
+        "cancellable",
+        "result",
+        "error"
+      ],
+      "type": "object"
+    },
+    "JobId": {
+      "description": "A job's ID.",
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "JobResult": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "A collection.",
+          "properties": {
+            "gc": {
+              "$ref": "#/$defs/Collected"
+            }
+          },
+          "required": [
+            "gc"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a finished job did, under the name of what it was."
+    },
+    "Jobs": {
+      "description": "`v1.job.list`'s result.",
+      "properties": {
+        "jobs": {
+          "description": "The jobs the caller may see, oldest first.",
+          "items": {
+            "$ref": "#/$defs/Job"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "jobs"
+      ],
+      "type": "object"
+    },
+    "Package": {
+      "description": "An installed package.",
+      "properties": {
+        "arch": {
+          "description": "What it runs on.",
+          "enum": [
+            "x86_64",
+            "aarch64",
+            "noarch"
+          ]
+        },
+        "facets": {
+          "description": "The facets installed.",
+          "items": {
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9-]*(:[A-Za-z0-9_@.+-]+)?$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "manifest": {
+          "description": "Its identity: the digest of its manifest.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name.",
+          "pattern": "^[a-z0-9][a-z0-9+.-]{1,127}$",
+          "type": "string"
+        },
+        "version": {
+          "description": "Its version, as text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "arch",
+        "facets",
+        "manifest",
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Packages": {
+      "description": "`v1.list`'s result: what `ordin list --json` prints.",
+      "properties": {
+        "generation": {
+          "description": "The generation read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packages": {
+          "description": "The packages it installs.",
+          "items": {
+            "$ref": "#/$defs/Package"
+          },
+          "type": "array"
+        },
+        "root": {
+          "description": "The system's root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "generation",
+        "packages",
+        "root"
+      ],
+      "type": "object"
+    },
+    "Reply": {
+      "description": "The answer to the request with the same ID. Its result is the definition named after the request's method, such as `v1.status.result`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/v1.version.result"
+            },
+            {
+              "$ref": "#/$defs/v1.status.result"
+            },
+            {
+              "$ref": "#/$defs/v1.list.result"
+            },
+            {
+              "$ref": "#/$defs/v1.gc.result"
+            },
+            {
+              "$ref": "#/$defs/v1.job.list.result"
+            },
+            {
+              "$ref": "#/$defs/v1.job.watch.result"
+            },
+            {
+              "$ref": "#/$defs/v1.job.cancel.result"
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "description": "What a client sends: one of these on each line.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "v1.version"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.version.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "v1.status"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.status.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "v1.list"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.list.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "v1.gc"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.gc.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "v1.job.list"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.job.list.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "v1.job.watch"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.job.watch.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "v1.job.cancel"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.job.cancel.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "State": {
+      "description": "Whether a job is still running, and how it ended.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "It is running.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "It did what was asked; `result` says what.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It failed; `error` says why.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "It was cancelled before it changed anything.",
+          "type": "string"
+        }
+      ]
+    },
+    "Status": {
+      "description": "`v1.status`'s result: what `ordin status --json` prints.",
+      "properties": {
+        "generations": {
+          "description": "Every generation, in order.",
+          "items": {
+            "$ref": "#/$defs/Generation"
+          },
+          "type": "array"
+        },
+        "refs": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "description": "Every ref (`current`, `staged`, `committed`, `booted`), and the\ngeneration it points at.",
+          "type": "object"
+        },
+        "root": {
+          "description": "The system's root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "generations",
+        "refs",
+        "root"
+      ],
+      "type": "object"
+    },
+    "Update": {
+      "description": "How a job is now. It answers no request.",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "v1.job.update"
+        },
+        "params": {
+          "$ref": "#/$defs/Job"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    "Version": {
+      "description": "`v1.version`'s result.",
+      "properties": {
+        "methods": {
+          "description": "Every method it has.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "The daemon's version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "methods"
+      ],
+      "type": "object"
+    },
+    "v1.gc.params": {
+      "additionalProperties": false,
+      "description": "`v1.gc`'s parameters.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "Only say what would be removed.",
+          "type": "boolean"
+        },
+        "interactive": {
+          "default": false,
+          "description": "Whether a person is there who can be asked for a password.",
+          "type": "boolean"
+        },
+        "keep": {
+          "description": "How many of the newest generations to keep, besides those the refs\nname; the daemon's default if it isn't given.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "v1.gc.result": {
+      "$ref": "#/$defs/Job"
+    },
+    "v1.job.cancel.params": {
+      "additionalProperties": false,
+      "description": "The parameters of a method about one job.",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobId",
+          "description": "The job."
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
+    "v1.job.cancel.result": {
+      "$ref": "#/$defs/Job"
+    },
+    "v1.job.list.params": {
+      "additionalProperties": false,
+      "description": "The parameters of a method that has none.",
+      "type": "object"
+    },
+    "v1.job.list.result": {
+      "$ref": "#/$defs/Jobs"
+    },
+    "v1.job.watch.params": {
+      "additionalProperties": false,
+      "description": "The parameters of a method about one job.",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobId",
+          "description": "The job."
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
+    "v1.job.watch.result": {
+      "$ref": "#/$defs/Job"
+    },
+    "v1.list.params": {
+      "additionalProperties": false,
+      "description": "`v1.list`'s parameters.",
+      "properties": {
+        "generation": {
+          "description": "The generation to list; the current one if it isn't given.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "v1.list.result": {
+      "$ref": "#/$defs/Packages"
+    },
+    "v1.status.params": {
+      "additionalProperties": false,
+      "description": "The parameters of a method that has none.",
+      "type": "object"
+    },
+    "v1.status.result": {
+      "$ref": "#/$defs/Status"
+    },
+    "v1.version.params": {
+      "additionalProperties": false,
+      "description": "The parameters of a method that has none.",
+      "type": "object"
+    },
+    "v1.version.result": {
+      "$ref": "#/$defs/Version"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Request"
+    },
+    {
+      "$ref": "#/$defs/Reply"
+    },
+    {
+      "$ref": "#/$defs/Failure"
+    },
+    {
+      "$ref": "#/$defs/Update"
+    }
+  ],
+  "description": "Any line on the daemon's socket. Clients must ignore fields and notifications that aren't here: a newer daemon may send some, and may have more kinds of error and of job result.",
+  "title": "The Ordin daemon's API, version 1"
+}

@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 
+mod client;
 mod polkit;
 
 /// Long enough that only a hang reaches it.

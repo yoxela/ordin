@@ -359,6 +359,95 @@ fn a_newer_daemon_may_add_fields() {
 }
 
 #[test]
+fn a_newer_daemon_may_have_results_and_errors_of_other_kinds() {
+    let mut v = serde_json::to_value(job()).unwrap();
+    v["result"] = json!({"apply": {"generation": 4}});
+    let read: Job = serde_json::from_value(v.clone()).unwrap();
+    assert!(matches!(&read.result, Some(JobResult::Other(o)) if o.contains_key("apply")));
+    assert_eq!(serde_json::to_value(read).unwrap(), v);
+    for kind in ErrorKind::ALL {
+        assert_eq!(RpcError::new(kind, "").kind(), Some(kind));
+    }
+    let mut e = RpcError::new(ErrorKind::Failed, "");
+    e.data.kind = "later".to_owned();
+    assert_eq!(e.kind(), None);
+}
+
+#[test]
+fn what_the_daemon_writes_reads_back() {
+    let read = |line: &str| Message::parse(line.trim_end().as_bytes()).unwrap();
+    let id = Id::Number(3);
+    let line = reply_line(&id, &Jobs { jobs: vec![job()] }).unwrap();
+    let result = json!({"jobs": [job()]});
+    assert_eq!(read(&line), Message::Reply { id, result });
+    assert_eq!(
+        read(&update_line(&job()).unwrap()),
+        Message::Update(Box::new(job()))
+    );
+    for id in [None, Some(Id::Text("x".to_owned()))] {
+        let error = RpcError::busy(job_id());
+        let line = error_line(id.as_ref(), &error);
+        assert_eq!(read(&line), Message::Failure { id, error });
+    }
+    // A notification of a newer daemon's, and fields of its own.
+    let later = r#"{"jsonrpc":"2.0","method":"v1.later","params":[1.5],"x":1}"#;
+    assert_eq!(read(later), Message::Unknown);
+}
+
+#[test]
+fn a_line_that_isnt_a_message_is_refused_and_says_why() {
+    let neither = "neither a reply, an error nor a notification";
+    let error = r#"{"code":6,"message":"m","data":{"kind":"failed"}}"#;
+    for (line, why) in [
+        (String::new(), "EOF"),
+        ("[]".to_owned(), "invalid"),
+        ("{}".to_owned(), "missing field `jsonrpc`"),
+        (
+            r#"{"jsonrpc":"1.0","id":1,"result":1}"#.to_owned(),
+            "isn't JSON-RPC 2.0",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"id":1,"result":1}"#.to_owned(),
+            "duplicate field `id`",
+        ),
+        (r#"{"jsonrpc":"2.0","id":1}"#.to_owned(), neither),
+        (r#"{"jsonrpc":"2.0","result":1}"#.to_owned(), neither),
+        (
+            format!(r#"{{"jsonrpc":"2.0","id":1,"result":1,"error":{error}}}"#),
+            neither,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":"v1.job.update"}"#.to_owned(),
+            neither,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"v1.later","result":1}"#.to_owned(),
+            neither,
+        ),
+        (
+            format!(r#"{{"jsonrpc":"2.0","method":"v1.later","error":{error}}}"#),
+            neither,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"v1.job.update"}"#.to_owned(),
+            "v1.job.update: ",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"v1.job.update","params":{}}"#.to_owned(),
+            "v1.job.update: missing field",
+        ),
+    ] {
+        let e = Message::parse(line.as_bytes()).unwrap_err().to_string();
+        assert!(e.contains(why), "{line}: {e}");
+    }
+    let line = r#"{"jsonrpc":"2.0","id":1,"result":1}"#;
+    let long = |n: usize| line.to_owned() + &" ".repeat(n - line.len());
+    assert!(Message::parse(long(MAX_REPLY).as_bytes()).is_ok());
+    let e = Message::parse(long(MAX_REPLY + 1).as_bytes()).unwrap_err();
+    assert_eq!(e.to_string(), "a message is at most 4194304 bytes");
+}
+
+#[test]
 fn a_job_id_is_32_lowercase_hex_digits() {
     let mut bytes = [0; 16];
     for (i, b) in (0..).zip(&mut bytes) {
@@ -391,6 +480,11 @@ proptest! {
         if let Err(r) = Request::parse(&line) {
             prop_assert!(!error_line(r.id.as_ref(), &r.error).is_empty());
         }
+    }
+
+    #[test]
+    fn any_bytes_are_a_message_or_refused(line in prop::collection::vec(any::<u8>(), 0..200)) {
+        let _ = Message::parse(&line);
     }
 
     #[test]
