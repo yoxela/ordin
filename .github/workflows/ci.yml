@@ -211,6 +211,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/image"
           sudo env ORDIN_TEST_IMAGE_DIR="$RUNNER_TEMP/image" ORDIN_TEST_IMAGE_REQUIRED=1 "$bin" \
             --exact image::as_root_an_image_mounts_and_verifies_until_an_object_is_altered --nocapture
+      # ORD-410: the daemon under systemd, from the units it ships with,
+      # asked by root and by an ordinary user. The test installs them on
+      # this machine, which is made for the run, and takes them away again.
+      - name: Run the daemon under systemd
+        run: |
+          set -euo pipefail
+          systemctl --version | head -n 1
+          cargo build --locked -p ordin
+          bin=$(cargo test --locked -p ordind --test live --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "live") | .executable')
+          sudo env ORDIN_TEST_LIVE_REQUIRED=1 \
+            ORDIN_TEST_LIVE_ORDIN="$GITHUB_WORKSPACE/target/debug/ordin" "$bin" --nocapture
 
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with

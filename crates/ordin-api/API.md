@@ -1,0 +1,114 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- SPDX-FileCopyrightText: 2026 The Ordin Authors -->
+
+# The Ordin daemon's API, version 1
+
+`ordind` answers JSON-RPC 2.0 over the Unix stream socket `/run/ordin/ordind.sock`. The `ordin-api` crate is its reference in Rust. This document is for clients in other languages.
+
+Until the first release that says otherwise, version 1 may still change.
+
+## Messages
+
+Each message is one JSON object on one line, in UTF-8, ended by a newline (`\n`).
+
+```
+→ {"jsonrpc":"2.0","id":1,"method":"v1.list","params":{"generation":4}}
+← {"jsonrpc":"2.0","id":1,"result":{"generation":4,"packages":[],"root":"/"}}
+```
+
+A request has exactly these fields:
+
+| Field | Value |
+| --- | --- |
+| `jsonrpc` | `"2.0"` |
+| `id` | An integer within ±(2^53-1), or a text of at most 128 bytes. The reply repeats it. |
+| `method` | A method's name |
+| `params` | An object. It can be left out if the method needs no parameter. |
+
+The daemon is stricter than JSON-RPC 2.0:
+
+- **Every request needs an `id`.** A notification from a client is refused, because its sender would never learn that it failed.
+- **No batches.** Send one request per line. Many can be sent without waiting; they are answered one at a time, in order.
+- **No unknown fields, no repeated keys, and no numbers with a fraction or exponent.** A misspelt parameter is an error, not ignored.
+
+The daemon sends two kinds of message: replies, which have an `id`, and updates, which have a `method` and no `id`. An update can arrive between any two replies. **Ignore fields you don't know:** the daemon may add some without changing the version.
+
+## Who may call what
+
+The kernel tells the daemon which user connected. Anyone may call the methods that read. Only root may call the methods that change the system. A job can be seen and cancelled by the user who started it, and by root.
+
+## Methods
+
+| Method | Parameters | Result | Who |
+| --- | --- | --- | --- |
+| `v1.version` | None | `version`, and `methods`, every method's name | Anyone |
+| `v1.status` | None | What `ordin status --json` prints | Anyone |
+| `v1.list` | `generation`, optional: the current one if left out | What `ordin list --json` prints | Anyone |
+| `v1.gc` | `keep`, optional: how many of the newest generations to keep, besides those a ref names (3 if left out). `dry_run`, optional: only say what would be removed. | A job | Root |
+| `v1.job.list` | None | `jobs`: every job the caller may see, oldest first | Anyone |
+| `v1.job.watch` | `job` | The job | Its owner, or root |
+| `v1.job.cancel` | `job` | The job | Its owner, or root |
+
+## Jobs
+
+A change runs as a job. The method that starts one answers at once with the job, always `running`, and the connection then gets an update each time it changes, until it ends:
+
+```
+→ {"jsonrpc":"2.0","id":2,"method":"v1.gc","params":{}}
+← {"jsonrpc":"2.0","id":2,"result":{"job":"5f…","state":"running",…}}
+← {"jsonrpc":"2.0","method":"v1.job.update","params":{"job":"5f…","state":"running","stage":"reading",…}}
+← {"jsonrpc":"2.0","method":"v1.job.update","params":{"job":"5f…","state":"done","result":{"gc":{…}},…}}
+```
+
+| Field | Value |
+| --- | --- |
+| `job` | Its ID: 32 lowercase hex digits, never used again |
+| `method` | The method that started it |
+| `owner` | The numeric user ID of who started it |
+| `state` | `running`, `done`, `failed` or `cancelled` |
+| `stage` | What it is doing while it runs, for people. For `v1.gc`: `starting`, `waiting` (for another program to let go of the store), `reading`, `removing`, or `cancelling`. Otherwise null. |
+| `cancellable` | Whether it can still be cancelled |
+| `result` | If `done`, what it did, under a name for what it was. For `v1.gc`, `gc` holds what `ordin gc --json` prints. Otherwise null. |
+| `error` | If `failed`, why. Otherwise null. |
+
+- **An update has the whole job, not what changed.** Stages that pass quickly may not be sent, but the end always is, if the reply said `running`. `v1.job.watch` on a job that has ended answers with how it ended, and no update follows.
+- **A job doesn't need its client.** If the connection is lost, the job goes on. Connect again and call `v1.job.watch`; `v1.job.list` finds the job if its ID was lost too.
+- **One job runs at a time.** Another change is refused with `busy`, which names the running job. It isn't queued: it would meet a system other than the one its caller saw.
+- **Cancelling works until the job starts to change things.** A cancelled job has changed nothing. `v1.job.cancel` answers before the job has ended. Wait for its end, because a job that only reads may be `done` before it notices.
+- **Finished jobs are remembered for 10 minutes,** the last 32 of them, in memory. A daemon that restarts has forgotten them.
+
+## Errors
+
+`error.code` and `error.data.kind` say the same, for programs. `error.message` is for people, and may change.
+
+| Code | Kind | Meaning |
+| --- | --- | --- |
+| -32700 | `parse` | The line isn't strict JSON |
+| -32600 | `invalid_request` | The line isn't a request, or is too long |
+| -32601 | `method_not_found` | There is no such method |
+| -32602 | `invalid_params` | The method doesn't take these parameters |
+| -32603 | `internal` | The daemon failed in a way it shouldn't |
+| 1 | `forbidden` | The caller may not do this |
+| 2 | `busy` | Another change is running; `error.data.job` is its ID |
+| 3 | `no_such_job` | There is no such job, or it is someone else's |
+| 4 | `not_cancellable` | The job has begun to change things, or has ended |
+| 5 | `no_such_generation` | There is no such generation, or none is current |
+| 6 | `failed` | The system couldn't be read |
+| 7 | `too_large` | The reply would be longer than a line may be |
+| 8 | `too_many_connections` | Too many connections, in all or from this user |
+| 9 | `stopping` | The daemon is stopping; connect again |
+
+`id` is null if the request was too broken to have one, and for `too_many_connections`, which is sent before any request is read.
+
+## Limits
+
+| What | Limit | If passed |
+| --- | --- | --- |
+| A request | 64 KiB, 1,024 JSON values | Refused. One too long also ends the connection. |
+| A message from the daemon | 4 MiB | `too_large` |
+| Connections | 8 for each user and 48 in all; root has 16 of its own | `too_many_connections`, then closed |
+| Time between requests | 60 seconds, unless the connection follows a running job | Closed |
+| Time for a request to arrive | 10 seconds from its first byte | Closed |
+| Time for the client to read a message | 30 seconds | Closed |
+
+The daemon exits when nobody needs it, and systemd starts it again for the next connection. A client notices nothing.

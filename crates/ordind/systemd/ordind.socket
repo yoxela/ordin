@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+[Unit]
+Description=Ordin package manager API
+
+[Socket]
+ListenStream=/run/ordin/ordind.sock
+# Anyone may connect and read. The daemon asks the kernel who each caller
+# is, and only root may change anything.
+SocketMode=0666
+DirectoryMode=0755
+Accept=no
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

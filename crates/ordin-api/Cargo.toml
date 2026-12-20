@@ -11,5 +11,14 @@ publish.workspace = true
 [package.metadata.ordin]
 layer = 2
 
+[dependencies]
+ordin-core = { path = "../ordin-core" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

@@ -18,6 +18,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
+ordin-api = { path = "../crates/ordin-api" }
 ordin-archive = { path = "../crates/ordin-archive" }
 ordin-cache = { path = "../crates/ordin-cache" }
 ordin-composefs = { path = "../crates/ordin-composefs" }
@@ -223,6 +224,13 @@ bench = false
 [[bin]]
 name = "pkcs11_parse"
 path = "fuzz_targets/pkcs11_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_request_parse"
+path = "fuzz_targets/api_request_parse.rs"
 test = false
 doc = false
 bench = false

@@ -19,8 +19,8 @@
 //! followed.
 
 use ordin_core::{Digest, PackageName};
-use ordin_plan::Lock;
-use ordin_store::Store;
+use ordin_plan::{Generation, Lock};
+use ordin_store::{RefName, Store};
 use ordin_tree::TreePath;
 
 use crate::etc::{gives, own, within};
@@ -39,6 +39,159 @@ pub fn read_lock(store: &Store, digest: &Digest) -> Result<Lock, Error> {
         why: e.to_string(),
     })?;
     Ok(lock)
+}
+
+/// Says what was being read when `e` happened.
+fn reading<E: Into<Error>>(what: impl Into<String>) -> impl FnOnce(E) -> Error {
+    |e| Error::Reading {
+        what: what.into(),
+        source: Box::new(e.into()),
+    }
+}
+
+/// A generation, as a system's status lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// Its number.
+    pub number: u64,
+    /// Its record's identity.
+    pub record: Digest,
+    /// Its parent's number.
+    pub parent: Option<u64>,
+    /// Its lock's identity.
+    pub lock: Digest,
+    /// What its lock was resolved for.
+    pub request: Vec<String>,
+    /// How many packages it installs.
+    pub packages: usize,
+    /// Its `/usr` image's fs-verity digest.
+    pub image: Option<Digest>,
+}
+
+/// A system's refs and generations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    /// Every ref, and the generation it points at.
+    pub refs: Vec<(RefName, Option<u64>)>,
+    /// Every generation, in order.
+    pub generations: Vec<Listed>,
+}
+
+impl Status {
+    /// The refs that point at generation `number`, by name.
+    #[must_use]
+    pub fn refs_of(&self, number: u64) -> Vec<&'static str> {
+        self.refs
+            .iter()
+            .filter(|(_, at)| *at == Some(number))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+}
+
+/// The store's refs and generations.
+///
+/// # Errors
+///
+/// A ref, record or lock in the store can't be read or isn't what it
+/// should be.
+pub fn status(store: &Store) -> Result<Status, Error> {
+    let mut refs = Vec::new();
+    for name in RefName::ALL {
+        let at = store
+            .read_ref(name)
+            .map_err(reading(format!("reading refs/{}", name.as_str())))?;
+        refs.push((name, at.map(|(r, _)| r.generation)));
+    }
+    let numbers = generations(store)?;
+    Ok(Status {
+        refs,
+        generations: list(store, &numbers)?,
+    })
+}
+
+fn generations(store: &Store) -> Result<Vec<u64>, Error> {
+    store
+        .generations()
+        .map_err(reading("listing the generations"))
+}
+
+/// The generations `numbers`, without any a collection has removed since
+/// they were listed: it takes a generation out of the way before anything
+/// the generation needs, so one that can't be read and isn't listed any
+/// more is gone, not damaged.
+fn list(store: &Store, numbers: &[u64]) -> Result<Vec<Listed>, Error> {
+    let mut out = Vec::new();
+    for number in numbers {
+        match listed(store, *number) {
+            Ok(g) => out.push(g),
+            Err(e) if generations(store)?.contains(number) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+fn listed(store: &Store, number: u64) -> Result<Listed, Error> {
+    let (record, digest) = store
+        .generation(number)
+        .map_err(reading(format!("reading generation {number}")))?;
+    let lock = lock_of(store, number, &record)?;
+    Ok(Listed {
+        number,
+        record: digest,
+        parent: record.parent.map(|p| p.number),
+        lock: record.lock,
+        request: lock.request.iter().map(ToString::to_string).collect(),
+        packages: lock.packages.len(),
+        image: record.usr.map(|u| u.image),
+    })
+}
+
+fn lock_of(store: &Store, number: u64, record: &Generation) -> Result<Lock, Error> {
+    read_lock(store, &record.lock)
+        .map_err(reading(format!("reading the lock of generation {number}")))
+}
+
+/// A generation, and what it installs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// Its number.
+    pub number: u64,
+    /// Its record.
+    pub record: Generation,
+    /// Its lock.
+    pub lock: Lock,
+}
+
+/// Generation `number`, or the current one if it is `None`.
+///
+/// # Errors
+///
+/// There is no such generation, none is current, or its record or lock
+/// can't be read.
+pub fn installed(store: &Store, number: Option<u64>) -> Result<Installed, Error> {
+    let (number, record) = match number {
+        Some(n) => {
+            let (record, _) = store
+                .generation(n)
+                .map_err(reading(format!("reading generation {n}")))?;
+            (n, record)
+        }
+        None => {
+            let (r, record) = store
+                .read_ref(RefName::Current)
+                .map_err(reading("reading refs/current"))?
+                .ok_or(Error::NothingCurrent)?;
+            (r.generation, record)
+        }
+    };
+    let lock = lock_of(store, number, &record)?;
+    Ok(Installed {
+        number,
+        record,
+        lock,
+    })
 }
 
 /// For each of `paths`, the packages of `lock` it is from, in the lock's

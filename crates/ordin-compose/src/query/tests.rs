@@ -227,3 +227,97 @@ fn what_the_store_lacks_is_an_error() {
     lock.packages[0].manifest = Digest::blake3(b"no manifest");
     assert!(owners(&s.store, &lock, &paths(&["/usr/bin"])).is_err());
 }
+
+/// The messages of an error and its causes, outermost first.
+fn chain(e: &Error) -> Vec<String> {
+    let mut out = vec![e.to_string()];
+    let mut at: &dyn std::error::Error = e;
+    while let Some(next) = at.source() {
+        out.push(next.to_string());
+        at = next;
+    }
+    out
+}
+
+/// Two generations, the first with `fixture`'s packages and the second,
+/// made from it and current, with none.
+fn two(s: &crate::tests::Setup) -> Lock {
+    let first = fixture(s);
+    s.store.new_generation(&first, None, None).unwrap();
+    s.store.new_generation(&lock(&[]), Some(1), None).unwrap();
+    s.store.set_ref(RefName::Current, 2).unwrap();
+    s.store.set_ref(RefName::Booted, 1).unwrap();
+    first
+}
+
+#[test]
+fn a_status_has_every_ref_and_generation() {
+    let s = setup();
+    let first = two(&s);
+    let found = status(&s.store).unwrap();
+    assert_eq!(
+        found.refs,
+        [
+            (RefName::Current, Some(2)),
+            (RefName::Staged, None),
+            (RefName::Committed, None),
+            (RefName::Booted, Some(1)),
+        ]
+    );
+    let shown: Vec<_> = found
+        .generations
+        .iter()
+        .map(|g| (g.number, g.parent, g.packages))
+        .collect();
+    assert_eq!(shown, [(1, None, 3), (2, Some(1), 0)]);
+    let (record, digest) = s.store.generation(1).unwrap();
+    assert_eq!(found.generations[0].record, digest);
+    assert_eq!(found.generations[0].lock, record.lock);
+    assert_eq!(read_lock(&s.store, &record.lock).unwrap(), first);
+    assert_eq!(found.refs_of(2), ["current"]);
+    assert_eq!(found.refs_of(1), ["booted"]);
+    assert!(found.refs_of(3).is_empty());
+}
+
+#[test]
+fn a_generation_collected_meanwhile_is_left_out_and_a_damaged_one_is_not() {
+    let s = setup();
+    two(&s);
+    // Listed before a collection took 1 away; 7 was never there.
+    s.store.set_ref(RefName::Booted, 2).unwrap();
+    s.store.collect(1, false).unwrap();
+    let left: Vec<u64> = list(&s.store, &[1, 2, 7])
+        .unwrap()
+        .iter()
+        .map(|g| g.number)
+        .collect();
+    assert_eq!(left, [2]);
+    // One that is there and can't be read is an error.
+    let lock = s.store.generation(2).unwrap().0.lock;
+    let hex = lock.to_string().split_once(':').unwrap().1.to_owned();
+    let path = s
+        .dir
+        .path()
+        .join("store/objects/meta")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    std::fs::remove_file(path).unwrap();
+    let e = list(&s.store, &[2]).unwrap_err();
+    assert_eq!(chain(&e)[0], "reading generation 2");
+    assert!(chain(&e).len() > 1, "{:?}", chain(&e));
+}
+
+#[test]
+fn what_is_installed_is_the_generation_asked_for_or_the_current_one() {
+    let s = setup();
+    let e = installed(&s.store, None).unwrap_err();
+    assert!(matches!(e, Error::NothingCurrent));
+    let first = two(&s);
+    let current = installed(&s.store, None).unwrap();
+    assert_eq!((current.number, current.lock.packages.len()), (2, 0));
+    assert_eq!(current.record, s.store.generation(2).unwrap().0);
+    let one = installed(&s.store, Some(1)).unwrap();
+    assert_eq!((one.number, one.lock), (1, first));
+    let e = installed(&s.store, Some(9)).unwrap_err();
+    assert_eq!(chain(&e)[0], "reading generation 9");
+}

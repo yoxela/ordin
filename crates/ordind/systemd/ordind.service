@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+[Unit]
+Description=Ordin package manager daemon
+Requires=ordind.socket
+After=ordind.socket
+RequiresMountsFor=/var/lib/ordin
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/ordin/ordind
+# The listening socket is the daemon's standard input. Its output must then
+# be set too: it would otherwise follow the input, and go to the socket.
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+# A job that has begun to change the system is let finish.
+TimeoutStopSec=5min
+UMask=0022
+
+# The daemon is root, so it gets only what it uses: the store, and its
+# socket. Stories that need more (helpers, boot entries, /etc, switching)
+# open it here, each with its reason.
+#
+# RestrictSUIDSGID= is left out on purpose: systemd then makes openat2(2)
+# fail, and the store opens everything with it, so that no link can lead
+# out of its directories.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/ordin
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
