@@ -61,6 +61,11 @@ impl Inner {
         self.entries.iter().find(|e| e.ended.is_none())
     }
 
+    /// The refusal of another change, if a job is running.
+    fn busy(&self) -> Option<RpcError> {
+        self.running().map(|e| RpcError::busy(e.id))
+    }
+
     fn find(&mut self, id: JobId) -> Option<&mut Entry> {
         self.entries.iter_mut().find(|e| e.id == id)
     }
@@ -133,8 +138,8 @@ impl Jobs {
                 "the daemon is stopping; ask again",
             ));
         }
-        if let Some(running) = inner.running() {
-            return Err(RpcError::busy(running.id));
+        if let Some(busy) = inner.busy() {
+            return Err(busy);
         }
         inner.forget(Instant::now(), self.keep);
         let (job, follow) = watch::channel(Job {
@@ -160,6 +165,12 @@ impl Jobs {
             },
             follow,
         ))
+    }
+
+    /// The refusal a change would get now, if a job is running. It may be
+    /// another matter by the time the change is asked for.
+    pub fn busy(&self) -> Option<RpcError> {
+        self.lock().busy()
     }
 
     /// The jobs `caller` may see, oldest first.

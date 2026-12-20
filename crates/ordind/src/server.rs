@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use ordin_api::{ErrorKind, RpcError, error_line};
+use ordin_polkit::Polkit;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, watch};
@@ -20,7 +21,7 @@ use tokio::time::timeout;
 
 use crate::connection;
 use crate::jobs::Jobs;
-use crate::limits::{Caller, Limits, Refusals, Slots};
+use crate::limits::{Caller, Limits, Prompts, Refusals, Slots};
 
 /// What the server is to do.
 #[derive(Clone, Debug)]
@@ -35,6 +36,8 @@ pub struct Config {
     pub me: u32,
     /// Its limits.
     pub limits: Limits,
+    /// Who says what callers other than root may change.
+    pub polkit: Polkit,
 }
 
 /// What every connection shares.
@@ -46,6 +49,10 @@ pub struct Shared {
     pub jobs: Arc<Jobs>,
     /// Reads of the system for root, and for everyone else.
     pub reads: [Semaphore; 2],
+    /// Questions to polkit that it answers by itself.
+    pub questions: Semaphore,
+    /// Who is being asked for a password.
+    pub prompts: Arc<Prompts>,
     /// When a refusal was last logged.
     pub refusals: Refusals,
     slots: Arc<Slots>,
@@ -123,6 +130,8 @@ pub async fn serve(
     let shared = Arc::new(Shared {
         jobs: Jobs::new(config.keep_jobs),
         reads: [reads(), reads()],
+        questions: Semaphore::new(config.limits.questions),
+        prompts: Arc::default(),
         refusals: Refusals::default(),
         slots: Arc::default(),
         config,

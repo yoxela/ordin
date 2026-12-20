@@ -12,8 +12,9 @@
 //!
 //! The protocol is `ordin-api`'s, described in its `API.md`. Whoever
 //! connects is known by the kernel's word (`SO_PEERCRED`), never by what
-//! they say. Anyone may read; only root may change the system, until
-//! ORD-411 asks polkit.
+//! they say. Anyone may read. Root may change the system, and so may
+//! whoever polkit allows to (`ordin-polkit`, ORD-411), by the actions in
+//! `polkit/com.ordinpm.policy`.
 //!
 //! - `socket` takes the listening socket.
 //! - `server` accepts connections, within limits, and decides when to stop.

@@ -13,6 +13,14 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-411: polkit decides what users other than root may change through `ordind`. Each method that changes the system has an action (`com.ordinpm.gc`), in `crates/ordind/polkit/com.ordinpm.policy`. By default it needs an administrator's password every time; a system's own rule can decide otherwise, by what would be done (`keep`, `dry_run`). `API.md` has an example.
+  - The caller is named to polkit by user and pidfd, both from the kernel, so another process that later gets the same number can't stand in for them. It needs polkit 124.
+  - Only a plain yes allows anything. If polkit is missing, slow or makes no sense, everyone but root is refused. Root is never asked about.
+  - `v1.gc` takes `interactive`: a person is there who can be asked for a password. Without it, the new error `authorization_required` (10) says that one is needed. A prompt lasts two minutes at most, closes when the client leaves, and is the user's only one.
+  - New crate `ordin-polkit`, on `zbus` and `nix`. The daemon is on the system bus only while it asks. Its sandbox is unchanged.
+  - `ordin-api`: `Call::action` and `Call::ACTIONS` replace `Call::changes`; `Call::interactive`; `ErrorKind::AuthorizationRequired`. A test checks that the policy file has every action.
+  - CI's live test has the system's polkit refuse an ordinary user, allow what a rule says, and refuse again without polkit.
+
 - ORD-410: `ordind`, the daemon. It answers JSON-RPC 2.0 over `/run/ordin/ordind.sock`, one message per line, started by systemd when someone connects and gone once nobody needs it. The protocol is in `ordin-api`'s `API.md`.
   - Methods: `v1.version`, `v1.status`, `v1.list`, `v1.gc`, `v1.job.list`, `v1.job.watch` and `v1.job.cancel`. `v1.status`, `v1.list` and a finished `v1.gc` give what the CLI's `--json` does.
   - **Jobs:** `v1.gc` answers at once with a job, then sends updates until it ends. A job goes on if its client is lost, and can be followed again from another connection. One runs at a time: a second change is refused with the running job's ID. A job can be cancelled until it starts to change things. Finished jobs are remembered for 10 minutes.

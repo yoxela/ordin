@@ -47,6 +47,9 @@ pub struct Gc {
     /// Only say what would be removed.
     #[serde(default)]
     pub dry_run: bool,
+    /// Whether a person is there who can be asked for a password.
+    #[serde(default)]
+    pub interactive: bool,
 }
 
 /// The parameters of a method about one job.
@@ -107,13 +110,34 @@ impl Call {
         }
     }
 
-    /// Whether it changes the system, so that only an administrator may
-    /// ask for it and only one runs at a time. A dry run counts: it holds
-    /// the store's lock, and everyone else's changes wait for it.
+    /// Every polkit action there is.
+    pub const ACTIONS: [&'static str; 1] = ["com.ordinpm.gc"];
+
+    /// The polkit action that a caller other than root needs, if it changes
+    /// the system: only one such call runs at a time. A dry run counts: it
+    /// holds the store's lock, and everyone else's changes wait for it.
+    ///
+    /// Anyone may ask for a call that has none. Watching and cancelling a
+    /// job is for its owner and root, which no policy changes.
     #[must_use]
-    pub fn changes(&self) -> bool {
+    pub fn action(&self) -> Option<&'static str> {
         match self {
-            Self::Gc(_) => true,
+            Self::Gc(_) => Some("com.ordinpm.gc"),
+            Self::Version
+            | Self::Status
+            | Self::List(_)
+            | Self::JobList
+            | Self::JobWatch(_)
+            | Self::JobCancel(_) => None,
+        }
+    }
+
+    /// Whether the client says that a person is there who can be asked for
+    /// a password.
+    #[must_use]
+    pub fn interactive(&self) -> bool {
+        match self {
+            Self::Gc(p) => p.interactive,
             Self::Version
             | Self::Status
             | Self::List(_)

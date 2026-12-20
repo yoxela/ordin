@@ -214,10 +214,13 @@ jobs:
       # ORD-410: the daemon under systemd, from the units it ships with,
       # asked by root and by an ordinary user. The test installs them on
       # this machine, which is made for the run, and takes them away again.
+      # With the system's polkit, which decides what others than root may do.
       - name: Run the daemon under systemd
         run: |
           set -euo pipefail
+          sudo apt-get install -y -q --no-install-recommends polkitd
           systemctl --version | head -n 1
+          pkaction --version
           cargo build --locked -p ordin
           bin=$(cargo test --locked -p ordind --test live --no-run --message-format=json \
             | jq -r 'select(.executable != null and .target.name == "live") | .executable')

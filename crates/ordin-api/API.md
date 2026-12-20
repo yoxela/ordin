@@ -35,7 +35,33 @@ The daemon sends two kinds of message: replies, which have an `id`, and updates,
 
 ## Who may call what
 
-The kernel tells the daemon which user connected. Anyone may call the methods that read. Only root may call the methods that change the system. A job can be seen and cancelled by the user who started it, and by root.
+The kernel tells the daemon which user connected, and from which process. Anyone may call the methods that read. A job can be seen and cancelled by the user who started it, and by root.
+
+Root may call the methods that change the system. For anyone else the daemon asks polkit, which has an action for each of them:
+
+| Method | Action | Details a rule can look up |
+| --- | --- | --- |
+| `v1.gc` | `com.ordinpm.gc` | `keep`, a number, and `dry_run`, `true` or `false`: what would be done, with defaults filled in |
+
+By default each action needs an administrator's password, every time. Such a call is refused with `authorization_required`, unless it has `"interactive": true`: polkit then asks for the password through the agent in the caller's session.
+
+- **Send `interactive` only if a person is there,** and tell them that a prompt is open. They have two minutes.
+- **Keep the connection whole while you wait.** Closing it, or only its sending side, closes the prompt. Requests sent meanwhile are answered afterwards.
+- **A user has one prompt at a time.** A second is refused with `authorization_required`.
+- **If polkit isn't there, doesn't answer within 10 seconds or fails, the answer is `forbidden`,** and the message says why. Root isn't affected.
+
+A system's own rule can decide otherwise. This one, in a file such as `/etc/polkit-1/rules.d/50-ordin.rules`, lets members of the group `operators` see what a collection would remove, without a password:
+
+```js
+polkit.addRule(function(action, subject) {
+    if (action.id == "com.ordinpm.gc" && action.lookup("dry_run") == "true"
+        && subject.isInGroup("operators")) {
+        return polkit.Result.YES;
+    }
+});
+```
+
+Always look at `action.id` first: a rule without it decides about every action on the system.
 
 ## Methods
 
@@ -44,7 +70,7 @@ The kernel tells the daemon which user connected. Anyone may call the methods th
 | `v1.version` | None | `version`, and `methods`, every method's name | Anyone |
 | `v1.status` | None | What `ordin status --json` prints | Anyone |
 | `v1.list` | `generation`, optional: the current one if left out | What `ordin list --json` prints | Anyone |
-| `v1.gc` | `keep`, optional: how many of the newest generations to keep, besides those a ref names (3 if left out). `dry_run`, optional: only say what would be removed. | A job | Root |
+| `v1.gc` | `keep`, optional: how many of the newest generations to keep, besides those a ref names (3 if left out). `dry_run`, optional: only say what would be removed. `interactive`, optional: whether someone is there to give a password. | A job | Root, or whoever polkit allows |
 | `v1.job.list` | None | `jobs`: every job the caller may see, oldest first | Anyone |
 | `v1.job.watch` | `job` | The job | Its owner, or root |
 | `v1.job.cancel` | `job` | The job | Its owner, or root |
@@ -97,6 +123,7 @@ A change runs as a job. The method that starts one answers at once with the job,
 | 7 | `too_large` | The reply would be longer than a line may be |
 | 8 | `too_many_connections` | Too many connections, in all or from this user |
 | 9 | `stopping` | The daemon is stopping; connect again |
+| 10 | `authorization_required` | The caller may do this once a password is given, and none was: `interactive` wasn't sent, nobody answered in time, or there is no agent to ask with |
 
 `id` is null if the request was too broken to have one, and for `too_many_connections`, which is sent before any request is read.
 
@@ -110,5 +137,6 @@ A change runs as a job. The method that starts one answers at once with the job,
 | Time between requests | 60 seconds, unless the connection follows a running job | Closed |
 | Time for a request to arrive | 10 seconds from its first byte | Closed |
 | Time for the client to read a message | 30 seconds | Closed |
+| Time to give a password | 2 minutes | `authorization_required` |
 
 The daemon exits when nobody needs it, and systemd starts it again for the next connection. A client notices nothing.

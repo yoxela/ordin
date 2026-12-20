@@ -48,6 +48,15 @@ fn every_method_is_read_with_its_parameters() {
             Call::Gc(Gc {
                 keep: Some(0),
                 dry_run: true,
+                interactive: false,
+            }),
+        ),
+        (
+            "v1.gc",
+            json!({"interactive": true}),
+            Call::Gc(Gc {
+                interactive: true,
+                ..Gc::default()
             }),
         ),
         ("v1.job.list", json!({}), Call::JobList),
@@ -61,7 +70,11 @@ fn every_method_is_read_with_its_parameters() {
         assert_eq!(request.call, call);
         assert_eq!(call.method(), method);
         assert!(Call::METHODS.contains(&method));
-        assert_eq!(call.changes(), method == "v1.gc", "{method}");
+        // What changes the system needs an action, and the rest has none.
+        let action = (method == "v1.gc").then_some("com.ordinpm.gc");
+        assert_eq!(call.action(), action, "{method}");
+        assert!(action.is_none_or(|a| Call::ACTIONS.contains(&a)));
+        assert_eq!(call.interactive(), params == json!({"interactive": true}));
         // What a client writes reads back the same.
         let line = request.line().unwrap();
         assert_eq!(parse(line.trim_end()).unwrap(), request);
@@ -259,6 +272,7 @@ fn error_codes_and_names_are_fixed_and_distinct() {
             (7, "too_large"),
             (8, "too_many_connections"),
             (9, "stopping"),
+            (10, "authorization_required"),
         ]
     );
 }
@@ -389,9 +403,10 @@ proptest! {
     fn gc_requests_read_back(
         keep in any::<Option<u32>>(),
         dry_run in any::<bool>(),
+        interactive in any::<bool>(),
         id in "\\PC{0,30}",
     ) {
-        let r = Request { id: Id::Text(id), call: Call::Gc(Gc { keep, dry_run }) };
+        let r = Request { id: Id::Text(id), call: Call::Gc(Gc { keep, dry_run, interactive }) };
         let line = r.line().unwrap();
         prop_assert_eq!(Request::parse(line.trim_end_matches('\n').as_bytes()), Ok(r));
     }
