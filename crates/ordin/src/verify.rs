@@ -26,12 +26,7 @@ use ordin_store::{Store, Verification, Verity};
 use crate::cli::VerifyArgs;
 use crate::files;
 
-/// The exit code for a package that isn't intact.
-pub const CORRUPT: u8 = 3;
-/// The exit code for an intact package with no signature.
-pub const UNSIGNED: u8 = 4;
-/// The exit code for an intact package signed by no trusted key.
-pub const UNTRUSTED: u8 = 5;
+use crate::exit::{UNSIGNED, UNTRUSTED};
 
 /// What a check of an intact package concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

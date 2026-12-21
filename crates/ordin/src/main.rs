@@ -3,15 +3,12 @@
 
 //! The ordin command-line interface.
 //!
-//! Exit codes: 0 when the command did what it was asked, 1 when it
-//! couldn't (the error says why), and 2 when the command line itself is
-//! wrong. `ordin verify` adds 3 for a corrupt package, 4 for an intact one
-//! that isn't signed, and 5 for one signed by no trusted key. `ordin
-//! resolve`, `ordin install` and `ordin image` add 6 for a request that
-//! can't be met.
-//! `ordin owns` adds 7 when a path it is given is from no package.
+//! Exit codes are in the `exit` module, and listed in the README.
 
+mod agent;
 mod cli;
+mod daemon;
+mod exit;
 mod files;
 mod gc;
 mod image;
@@ -31,11 +28,12 @@ mod token;
 mod unpack;
 mod verify;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Command, KeyCommand, RepoCommand};
+use crate::cli::{Cli, Command, JobCommand, KeyCommand, RepoCommand};
 use crate::verify::Checked;
 
 fn main() -> ExitCode {
@@ -57,7 +55,7 @@ fn main() -> ExitCode {
                     output::print_error(&e);
                 }
                 if e.is::<pack::Usage>() {
-                    ExitCode::from(2)
+                    ExitCode::from(exit::USAGE)
                 } else {
                     ExitCode::FAILURE
                 }
@@ -83,7 +81,7 @@ fn main() -> ExitCode {
                         output::print(&output::store_text(&path, &found), &[]);
                     }
                     if found.damaged() {
-                        ExitCode::from(verify::CORRUPT)
+                        ExitCode::from(exit::CORRUPT)
                     } else {
                         ExitCode::SUCCESS
                     }
@@ -109,7 +107,7 @@ fn main() -> ExitCode {
                 } else {
                     output::print_error(&e);
                 }
-                ExitCode::from(verify::CORRUPT)
+                ExitCode::from(exit::CORRUPT)
             }
             Err(e) => fail(&e, args.json),
         },
@@ -128,7 +126,7 @@ fn main() -> ExitCode {
                 } else {
                     output::print_error(&e);
                 }
-                ExitCode::from(verify::CORRUPT)
+                ExitCode::from(exit::CORRUPT)
             }
             Err(e) => fail(&e, args.json),
         },
@@ -143,13 +141,48 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(&e, args.json),
         },
-        Command::Gc(args) => match gc::run(&args) {
-            Ok(collected) if args.json => {
-                output::print(&output::gc_json(&collected, args.dry_run), &[]);
+        Command::Gc(args) => {
+            let collected = match &args.root {
+                Some(root) => gc::run(root, args.keep, args.dry_run, Path::new("/")),
+                None => {
+                    let asker = daemon::Asker::here(args.no_ask_password, args.json);
+                    let dirs = ordin_image::DIRS.map(Path::new);
+                    daemon::gc(&args, asker, &dirs)
+                }
+            };
+            match collected {
+                Ok(collected) if args.json => {
+                    output::print(&output::gc_json(&collected), &[]);
+                    ExitCode::SUCCESS
+                }
+                Ok(collected) => {
+                    output::print(&output::gc_text(&collected), &[]);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e, args.json),
+            }
+        }
+        Command::Job(JobCommand::List(args)) => match daemon::list(&args) {
+            Ok(jobs) if args.json => {
+                output::print(&output::jobs_json(&jobs), &[]);
                 ExitCode::SUCCESS
             }
-            Ok(collected) => {
-                output::print(&output::gc_text(&collected, args.dry_run), &[]);
+            Ok(jobs) => {
+                output::print(&output::jobs_text(&jobs), &[]);
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Job(JobCommand::Watch(args)) => match daemon::watch(&args, !args.json) {
+            Ok(job) => {
+                shown(&job, args.json);
+                ExitCode::from(daemon::exit_code(&job))
+            }
+            Err(e) => fail(&e, args.json),
+        },
+        Command::Job(JobCommand::Cancel(args)) => match daemon::cancel(&args) {
+            Ok(job) => {
+                shown(&job, args.json);
                 ExitCode::SUCCESS
             }
             Err(e) => fail(&e, args.json),
@@ -168,7 +201,7 @@ fn main() -> ExitCode {
                         if !args.json {
                             output::print_unsolvable(why);
                         }
-                        ExitCode::from(resolve::UNSOLVABLE)
+                        ExitCode::from(exit::UNSOLVABLE)
                     }
                 }
             }
@@ -227,7 +260,7 @@ fn main() -> ExitCode {
                     output::print(&output::query::owns_text(&owned), &[]);
                 }
                 if owned.unowned() {
-                    ExitCode::from(query::UNOWNED)
+                    ExitCode::from(exit::UNOWNED)
                 } else {
                     ExitCode::SUCCESS
                 }
@@ -408,17 +441,27 @@ fn installed(outcome: &install::Outcome, json: bool) -> ExitCode {
             if !json {
                 output::print_unsolvable(why);
             }
-            ExitCode::from(resolve::UNSOLVABLE)
+            ExitCode::from(exit::UNSOLVABLE)
         }
     }
 }
 
-/// Prints an error, as JSON if asked, and fails.
+/// Prints a job, as JSON if asked.
+fn shown(job: &ordin_api::Job, json: bool) {
+    if json {
+        output::print(&output::job_json(job), &[]);
+    } else {
+        output::print(&output::job_text(job), &[]);
+    }
+}
+
+/// Prints an error, as JSON if asked, and fails with the code it gives
+/// (`exit::of`).
 fn fail(e: &anyhow::Error, json: bool) -> ExitCode {
     if json {
         output::print(&output::error_json(e), &[]);
     } else {
         output::print_error(e);
     }
-    ExitCode::FAILURE
+    ExitCode::from(exit::of(e))
 }

@@ -1761,6 +1761,7 @@ dependencies = [
  "clap",
  "insta",
  "jiff",
+ "ordin-api",
  "ordin-archive",
  "ordin-cache",
  "ordin-compose",

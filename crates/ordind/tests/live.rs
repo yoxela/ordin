@@ -8,8 +8,9 @@
 //! It installs the program and its units on the machine it runs on and
 //! needs root, so it runs only where `ORDIN_TEST_LIVE_REQUIRED` is set: in
 //! CI, on a machine made for the run. It refuses a machine that has an
-//! Ordin store, and stops polkit for a while. `ORDIN_TEST_LIVE_ORDIN` names the `ordin` program, whose
-//! answers the daemon's are compared with.
+//! Ordin store, and stops polkit for a while. `ORDIN_TEST_LIVE_ORDIN` names
+//! the `ordin` program, whose answers the daemon's are compared with, and
+//! which asks the daemon as people would.
 
 #[cfg(test)]
 mod live {
@@ -18,7 +19,7 @@ mod live {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
     use ordin_api::{
@@ -98,10 +99,12 @@ mod live {
         }
         let installed = Installed;
         fs::create_dir_all(PROGRAMS).unwrap();
+        let ordin = std::env::var("ORDIN_TEST_LIVE_ORDIN").unwrap();
         for (from, to) in [
             (Path::new(env!("CARGO_BIN_EXE_ordind")), "ordind"),
-            // The ordinary user may not be able to reach the original.
+            // The ordinary user may not be able to reach the originals.
             (&std::env::current_exe().unwrap(), "client"),
+            (Path::new(&ordin), "ordin"),
         ] {
             let to = format!("{PROGRAMS}/{to}");
             fs::copy(from, &to).unwrap();
@@ -169,6 +172,71 @@ mod live {
             .uid(uid)
             .gid(uid);
         c
+    }
+
+    /// The CLI, run by `uid`, with no terminal.
+    fn ordin(uid: u32, args: &[&str]) -> Output {
+        Command::new(format!("{PROGRAMS}/ordin"))
+            .args(args)
+            .current_dir("/")
+            .uid(uid)
+            .gid(uid)
+            .output()
+            .unwrap()
+    }
+
+    /// What the CLI printed as JSON, with the exit code it gave.
+    fn said(o: &Output) -> (Option<i32>, Value) {
+        let v = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| {
+            panic!(
+                "{e}: {}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        });
+        (o.status.code(), v)
+    }
+
+    /// Lists the jobs `uid` may see, which must all be theirs, and returns
+    /// the exit code.
+    fn only_theirs(uid: u32) -> Option<i32> {
+        let (code, v) = said(&ordin(uid, &["job", "list", "--json"]));
+        for job in v["jobs"].as_array().unwrap() {
+            assert_eq!(job["owner"], uid, "{v}");
+        }
+        code
+    }
+
+    /// The CLI asks the daemon as people would: what it may do, it does,
+    /// and what it may not, it is told, with exit codes to say so.
+    fn the_cli_asks() {
+        let (code, v) = said(&ordin(NOBODY, &["gc", "--dry-run", "--json"]));
+        assert_eq!(code, Some(8), "{v}");
+        assert!(
+            v["error"].as_str().unwrap().contains("needs a password"),
+            "{v}"
+        );
+        let o = ordin(NOBODY, &["gc", "--dry-run"]);
+        assert_eq!(o.status.code(), Some(8));
+        assert!(String::from_utf8_lossy(&o.stderr).starts_with("ordin: error: "));
+        assert_eq!(only_theirs(NOBODY), Some(0));
+        let (code, v) = said(&ordin(0, &["gc", "--dry-run", "--json"]));
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(
+            (&v["kept"], &v["removed"], &v["dry_run"]),
+            (&json!([1, 2, 3]), &json!([]), &json!(true))
+        );
+        let o = ordin(0, &["gc", "--dry-run"]);
+        assert_eq!(o.status.code(), Some(0));
+        let notes = String::from_utf8_lossy(&o.stderr);
+        assert!(notes.starts_with("ordin: job "), "{notes}");
+        // The running system's store is ordind's alone.
+        let (code, v) = said(&ordin(0, &["gc", "--root", "/", "--json"]));
+        assert_eq!(code, Some(1), "{v}");
+        assert!(
+            v["error"].as_str().unwrap().contains("running system's"),
+            "{v}"
+        );
     }
 
     /// What the copies of this test do; nothing in an ordinary run.
@@ -302,10 +370,10 @@ mod live {
             assert!(proc.contains(line), "{line}: {proc}");
         }
         // It says what the CLI says.
-        let ordin = std::env::var("ORDIN_TEST_LIVE_ORDIN").unwrap();
+        let program = format!("{PROGRAMS}/ordin");
         let list = c.list(List::default()).unwrap();
         for (daemon, command) in [(json!(status), "status"), (json!(list), "list")] {
-            let o = Command::new(&ordin)
+            let o = Command::new(&program)
                 .args([command, "--root", "/", "--json"])
                 .output()
                 .unwrap();
@@ -318,6 +386,7 @@ mod live {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
 
         polkit_decides();
+        the_cli_asks();
         assert_eq!(store.generations().unwrap(), [1, 2, 3]);
 
         // A job whose client is killed goes on, and another follows it.
@@ -338,6 +407,24 @@ mod live {
             // It can't end while the store is held.
             let e = refused(Client::connect().unwrap().gc(Gc::default()));
             assert_eq!((e.kind(), e.data.job), (Some(ErrorKind::Busy), Some(job)));
+            // The CLI is told so too, and sees the job.
+            let (code, v) = said(&ordin(0, &["gc", "--json"]));
+            assert_eq!(code, Some(9), "{v}");
+            let (code, v) = said(&ordin(0, &["job", "list", "--json"]));
+            assert_eq!(code, Some(0), "{v}");
+            let listed = v["jobs"].as_array().unwrap();
+            let it = listed.iter().find(|j| j["job"] == job.to_string());
+            assert_eq!(it.map(|j| &j["stage"]), Some(&json!("waiting")), "{v}");
+            // Not theirs to see, or to cancel: the daemon doesn't say
+            // whether it is there.
+            assert_eq!(only_theirs(NOBODY), Some(0));
+            let id = job.to_string();
+            let (code, v) = said(&ordin(NOBODY, &["job", "cancel", &id, "--json"]));
+            assert_eq!(code, Some(1), "{v}");
+            assert!(
+                v["error"].as_str().unwrap().ends_with("or it isn't yours"),
+                "{v}"
+            );
             assert_eq!(store.generations().unwrap(), [1, 2, 3]);
             held = None;
         });
@@ -362,5 +449,11 @@ mod live {
         assert_eq!(Client::connect().unwrap().jobs().unwrap(), []);
         assert_ne!(pid(), first);
         assert_ne!(pid(), 0);
+
+        // Without its socket, the daemon can't be reached.
+        systemctl(&["stop", "ordind.socket", "ordind.service"]);
+        let (code, v) = said(&ordin(0, &["gc", "--json"]));
+        assert_eq!(code, Some(10), "{v}");
+        assert_eq!(store.generations().unwrap(), [3]);
     }
 }
