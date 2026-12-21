@@ -20,8 +20,7 @@ use crate::cli::LintArgs;
 use crate::verify::is_corruption;
 use crate::{files, recipe};
 
-/// The exit code when warnings remain.
-pub const WARNINGS: u8 = 4;
+use crate::exit::WARNINGS;
 
 /// A package linted.
 #[derive(Debug)]

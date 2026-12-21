@@ -13,6 +13,12 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-413: the CLI asks the daemon for every change to the running system.
+  - `ordin gc` asks `ordind` to collect, as a job, follows the job to its end and prints what it did, as before. Its ID and each stage it reaches are said on standard error, except with `--json`; a job goes on if `ordin` is stopped. `--root DIR` still collects in another system's store without the daemon, but refuses the running system's root and store, even through a symbolic link or bind mount. `--keep` is passed on only if given, so the daemon's default applies.
+  - `ordin job list`, `ordin job watch ID` and `ordin job cancel ID`, each with `--json`, and `--socket PATH` for the daemon's socket.
+  - At a terminal, someone other than root is asked for a password through polkit's text agent, `pkttyagent`, which `ordin` starts as `systemctl` does: found only in the system's own directories, never on `PATH`, taken only if nobody but root or the caller could have changed it, run with an empty environment, and stopped when the call is answered. `--no-ask-password` asks nobody.
+  - Exit codes 8 (refused), 9 (busy with another change), 10 (the daemon can't be reached) and 11 (the job was cancelled). Every exit code is in one table in the CLI's README, which a test keeps in step with the code.
+
 - ORD-412: a client for `ordind`, and a JSON Schema of its API.
   - `ordin-api`: `Client` makes typed calls and follows a job to its end. If the connection is lost it picks the job up again, and it says so if a restarted daemon no longer knows the job. It never sends a call twice. Answers have a size and time limit. It blocks, and needs nothing but the standard library.
   - `ordin-api`: `Message`, how a client reads the daemon's lines; `RpcError::kind`; and `JobResult::Other`, so that a client can still list jobs whose results it doesn't know.

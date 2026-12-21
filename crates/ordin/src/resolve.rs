@@ -32,9 +32,6 @@ use crate::cli::{RequestArgs, ResolveArgs};
 use crate::repo;
 use crate::verify::{trusted_key, trusted_root};
 
-/// The exit code for a request that can't be met.
-pub const UNSOLVABLE: u8 = 6;
-
 /// Where packages were taken from, and what was found there.
 #[derive(Debug)]
 pub enum Origin {

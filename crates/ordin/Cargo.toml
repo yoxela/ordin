@@ -19,6 +19,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
+ordin-api = { path = "../ordin-api" }
 ordin-archive = { path = "../ordin-archive" }
 ordin-compose = { path = "../ordin-compose" }
 ordin-keyless = { path = "../ordin-keyless" }
@@ -39,6 +40,7 @@ ordin-store = { path = "../ordin-store" }
 ordin-tree = { path = "../ordin-tree" }
 ordin-version = { path = "../ordin-version" }
 rustix = { workspace = true, features = ["process", "termios"] }
+serde_json.workspace = true
 tempfile.workspace = true
 zeroize.workspace = true
 

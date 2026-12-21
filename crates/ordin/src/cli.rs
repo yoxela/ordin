@@ -40,8 +40,12 @@ pub enum Command {
     Lint(LintArgs),
     /// Write a package's files to a new directory, without root.
     Unpack(UnpackArgs),
-    /// Remove old generations, and the objects nothing kept refers to.
+    /// Remove old generations, and the objects nothing kept refers to:
+    /// ordind does it, as a job, unless --root names another system.
     Gc(GcArgs),
+    /// List, follow or cancel the daemon's jobs.
+    #[command(subcommand)]
+    Job(JobCommand),
     /// Work out what a request installs, from a directory of packages.
     Resolve(Box<ResolveArgs>),
     /// Install a first generation into an empty root, from a directory of
@@ -606,16 +610,71 @@ pub struct UnpackArgs {
 /// `ordin gc`.
 #[derive(Debug, Args)]
 pub struct GcArgs {
-    /// The system's root; its store is DIR/var/lib/ordin.
-    #[arg(long, value_name = "DIR", default_value = "/")]
-    pub root: PathBuf,
+    /// Collect in the store of another system's root, DIR/var/lib/ordin,
+    /// such as one an installer is making, without the daemon. Without
+    /// it, ordind collects in this system's store; the running system's
+    /// own root and store are refused here.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["socket", "no_ask_password"])]
+    pub root: Option<PathBuf>,
     /// How many of the newest generations to keep, besides every one a
-    /// ref (current, staged, committed, booted) names.
-    #[arg(long, value_name = "N", default_value_t = ordin_store::DEFAULT_KEEP)]
-    pub keep: usize,
+    /// ref (current, staged, committed, booted) names [default: 3].
+    #[arg(long, value_name = "N")]
+    pub keep: Option<u32>,
     /// Say what would be removed, and remove nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Never ask for a password, even at a terminal.
+    #[arg(long)]
+    pub no_ask_password: bool,
+    /// The daemon's socket.
+    #[command(flatten)]
+    pub daemon: DaemonArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Where the daemon is.
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    /// The daemon's socket.
+    #[arg(long, value_name = "PATH", default_value = ordin_api::SOCKET)]
+    pub socket: PathBuf,
+}
+
+/// `ordin job`.
+#[derive(Debug, Subcommand)]
+pub enum JobCommand {
+    /// List the daemon's jobs that you may see: yours, or every one for
+    /// root, oldest first.
+    List(JobListArgs),
+    /// Follow a job to its end, and say how it ended.
+    Watch(JobArgs),
+    /// Ask a job to stop, if it hasn't changed anything yet. It may still
+    /// be running when this returns: `ordin job watch` says how it ends.
+    Cancel(JobArgs),
+}
+
+/// `ordin job list`.
+#[derive(Debug, Args)]
+pub struct JobListArgs {
+    /// The daemon's socket.
+    #[command(flatten)]
+    pub daemon: DaemonArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ordin job watch` and `ordin job cancel`.
+#[derive(Debug, Args)]
+pub struct JobArgs {
+    /// The job's ID, as `ordin job list` shows it.
+    #[arg(value_name = "ID")]
+    pub job: ordin_api::JobId,
+    /// The daemon's socket.
+    #[command(flatten)]
+    pub daemon: DaemonArgs,
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,

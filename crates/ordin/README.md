@@ -160,13 +160,31 @@ Writes a package's files to a new directory, without root, to see exactly what i
 - **The sidecar,** `DIR.ordin-meta.json` beside `DIR`, records them all: each unpacked facet's tree exactly, in `ordin-tree`'s format, as canonical JSON: `{"facets": {NAME: TREE, ...}, "ordin-unpack": 1, "package": "blake3:..."}`. `ordin-unpack` is the sidecar's format version.
 - **It prints** what it wrote: the facets, and how many directories, files (with their size), symlinks and hard links. With `--json`: `dirs`, `facets`, `file`, `files`, `hard_links`, `meta` (the sidecar), `package`, `size`, `symlinks` and `to`.
 
+## `ordin gc` and `ordin job`
+
+`ordin gc` asks `ordind` to collect garbage in the system's store, as a job, and follows the job to its end; `--keep N` and `--dry-run` are passed on. Nothing on the running system is changed by the CLI itself: the daemon does it, after polkit has said yes (`ordin-api`'s `API.md`). A job doesn't need its client, so stopping `ordin` doesn't stop the job. The job's ID is said first on standard error, with each stage it reaches, and `ordin job watch ID` follows it again.
+
+- **Passwords.** At a terminal, the daemon may have polkit ask for an administrator's password. For someone other than root, `ordin` starts polkit's text agent, `pkttyagent`, for the time it asks, as `systemctl` does. It is looked for only in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, never on `PATH`, and taken only if nobody but root or the caller could have changed it. Without a terminal, or with `--no-ask-password`, nobody is asked, and what needs a password is refused.
+- **Another root.** `ordin gc --root DIR` collects in `DIR/var/lib/ordin` itself, without the daemon, for a system that isn't running, such as one an installer is making. The running system's root and store are refused, even through a symbolic link or a bind mount.
+- **`--socket PATH`** names the daemon's socket, `/run/ordin/ordind.sock` by default.
+
+`ordin job list` lists the jobs the caller may see (all of them, for root), `ordin job watch ID` follows one to its end and says how it ended, and `ordin job cancel ID` asks one to stop if it hasn't changed anything yet. With `--json`, each prints the job, or the jobs, as the API describes them.
+
 ## Exit codes
+
+Every command uses these, and each keeps its meaning once released. Scripts that need more than an exit code should use the API rather than the CLI's output.
 
 | Code | Meaning |
 | --- | --- |
 | 0 | The command did what it was asked |
-| 1 | It couldn't; the error says why |
+| 1 | It couldn't; the error says why. For a job, it failed |
 | 2 | The command line is wrong |
-| 3 | `ordin verify` and `ordin lint`: the package is corrupt |
+| 3 | `ordin verify` and `ordin lint`: the package is corrupt. `ordin verify --root`: the store is damaged |
 | 4 | `ordin verify`: the package is intact but not signed. `ordin lint`: warnings are left after the recipe's allows |
 | 5 | `ordin verify`: the package is signed, but by no key given with `--trust` |
+| 6 | `ordin resolve`, `ordin install` and `ordin image`: the request can't be met |
+| 7 | `ordin owns`: a path is from no package |
+| 8 | The daemon refused: polkit, or the daemon itself, didn't allow it |
+| 9 | The daemon is busy with another change |
+| 10 | The daemon can't be reached, or is stopping or has too many connections |
+| 11 | The job was cancelled before it changed anything |

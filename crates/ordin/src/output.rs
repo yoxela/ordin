@@ -35,7 +35,8 @@ use crate::resolve::{OfRepository, Origin, Outcome, Resolution};
 use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
 use crate::verify::{Report as Verification, Signer, Verdict};
-use ordin_store::{Collected, Finding as StoreFinding, Problem, Verification as StoreCheck};
+use ordin_api::{Collected, Job, State};
+use ordin_store::{Finding as StoreFinding, Problem, Verification as StoreCheck};
 
 fn text(s: impl ToString) -> Value {
     Value::Str(s.to_string())
@@ -296,9 +297,18 @@ fn numbers(ns: &[u64]) -> String {
     }
 }
 
+/// `n` objects of a kind, as a collection counts them.
+fn objects(n: u64, kind: &str) -> String {
+    if n == 1 {
+        format!("1 {kind} object")
+    } else {
+        format!("{n} {kind} objects")
+    }
+}
+
 /// `ordin gc`'s result for people.
-pub fn gc_text(c: &Collected, dry_run: bool) -> String {
-    let verb = if dry_run { "would remove" } else { "removed" };
+pub fn gc_text(c: &Collected) -> String {
+    let verb = if c.dry_run { "would remove" } else { "removed" };
     format!(
         "kept generations: {}
 {verb} generations: {}
@@ -306,23 +316,130 @@ pub fn gc_text(c: &Collected, dry_run: bool) -> String {
 ",
         numbers(&c.kept),
         numbers(&c.removed),
-        count(c.files, "file object"),
-        count(c.meta, "metadata object"),
+        objects(c.files, "file"),
+        objects(c.meta, "metadata"),
         show::size(c.bytes)
     )
 }
 
 /// `ordin gc`'s result as JSON.
-pub fn gc_json(c: &Collected, dry_run: bool) -> String {
+pub fn gc_json(c: &Collected) -> String {
+    json::canonical(&gc_value(c))
+}
+
+fn gc_value(c: &Collected) -> Value {
     let list = |ns: &[u64]| Value::Array(ns.iter().map(|n| int(*n)).collect());
-    json::canonical(&object([
+    object([
         ("bytes", int(c.bytes)),
-        ("dry_run", Value::Bool(dry_run)),
-        ("files", int(c.files as u64)),
+        ("dry_run", Value::Bool(c.dry_run)),
+        ("files", int(c.files)),
         ("kept", list(&c.kept)),
-        ("meta", int(c.meta as u64)),
+        ("meta", int(c.meta)),
         ("removed", list(&c.removed)),
-    ]))
+    ])
+}
+
+/// A job's stage, for people. The daemon may name stages this version
+/// doesn't know; those are shown as they are, made safe for a terminal
+/// when printed.
+pub fn stage(stage: &str) -> &str {
+    match stage {
+        "starting" => "starting",
+        "waiting" => "waiting for the store's lock",
+        "reading" => "reading what the kept generations refer to",
+        "removing" => "removing",
+        other => other,
+    }
+}
+
+fn state(s: State) -> &'static str {
+    match s {
+        State::Running => "running",
+        State::Done => "done",
+        State::Failed => "failed",
+        State::Cancelled => "cancelled",
+    }
+}
+
+/// A job in one line: its ID, method, owner and state.
+fn job_line(j: &Job) -> String {
+    let mut line = format!(
+        "{} {} by user {}: {}",
+        j.job,
+        j.method,
+        j.owner,
+        state(j.state)
+    );
+    if let Some(now) = &j.stage {
+        line.push_str(&format!(" ({})", stage(now)));
+    }
+    if j.cancellable {
+        line.push_str(", cancellable");
+    }
+    show::safe(&line)
+}
+
+/// `ordin job watch`'s and `ordin job cancel`'s result for people: the
+/// job, and what it did or why it failed.
+pub fn job_text(j: &Job) -> String {
+    let mut out = format!("job {}\n", job_line(j));
+    match &j.result {
+        Some(ordin_api::JobResult::Gc(c)) => out.push_str(&gc_text(c)),
+        Some(ordin_api::JobResult::Other(_)) => {
+            out.push_str("its result is of a kind this version of ordin doesn't know\n");
+        }
+        None => {}
+    }
+    if let Some(e) = &j.error {
+        out.push_str(&show::safe(&format!("error: {e}")));
+        out.push('\n');
+    }
+    out
+}
+
+/// `ordin job list`'s result for people.
+pub fn jobs_text(jobs: &[Job]) -> String {
+    if jobs.is_empty() {
+        return "no jobs\n".to_owned();
+    }
+    jobs.iter().map(|j| format!("{}\n", job_line(j))).collect()
+}
+
+/// A job as JSON, as the daemon describes it: a result of a kind this
+/// version doesn't know is kept as it came.
+fn job_value(j: &Job) -> Value {
+    let opt_text = |t: &Option<String>| t.as_ref().map_or(Value::Null, text);
+    let result = match &j.result {
+        Some(ordin_api::JobResult::Gc(c)) => object([("gc", gc_value(c))]),
+        Some(ordin_api::JobResult::Other(other)) => serde_json::to_string(other)
+            .ok()
+            .and_then(|t| json::parse(&t).ok())
+            .unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    object([
+        ("cancellable", Value::Bool(j.cancellable)),
+        ("error", opt_text(&j.error)),
+        ("job", text(j.job)),
+        ("method", text(&j.method)),
+        ("owner", int(j.owner.into())),
+        ("result", result),
+        ("stage", opt_text(&j.stage)),
+        ("state", text(state(j.state))),
+    ])
+}
+
+/// `ordin job watch`'s and `ordin job cancel`'s result as JSON.
+pub fn job_json(j: &Job) -> String {
+    json::canonical(&job_value(j))
+}
+
+/// `ordin job list`'s result as JSON.
+pub fn jobs_json(jobs: &[Job]) -> String {
+    json::canonical(&object([(
+        "jobs",
+        Value::Array(jobs.iter().map(job_value).collect()),
+    )]))
 }
 
 /// A finding's line: what it is about, what is wrong, and the
@@ -996,6 +1113,18 @@ pub fn print(result: &str, warnings: &[String]) {
         let _ = err.write_all(warning_line(w).as_bytes());
     }
     let _ = std::io::stdout().lock().write_all(result.as_bytes());
+}
+
+/// The line a note is printed as, made safe for a terminal.
+fn note_line(note: &str) -> String {
+    format!("ordin: {}\n", show::safe(note))
+}
+
+/// Prints a note on what is happening on standard error.
+pub fn print_note(note: &str) {
+    let _ = std::io::stderr()
+        .lock()
+        .write_all(note_line(note).as_bytes());
 }
 
 /// Prints an error on standard error.

@@ -22,9 +22,6 @@ use ordin_tree::TreePath;
 
 use crate::cli::{ListArgs, OwnsArgs, StatusArgs};
 
-/// The exit code for `ordin owns` when a path is from no package.
-pub const UNOWNED: u8 = 7;
-
 /// Opens the store of the system at `root`, to read.
 pub(crate) fn open(root: &Path) -> Result<Store> {
     let path = root.join(crate::gc::STORE);
