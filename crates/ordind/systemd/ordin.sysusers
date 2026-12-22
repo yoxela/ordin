@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 The Ordin Authors
+#
+# The user ordind's helpers run as (ORD-420), installed as
+# /usr/lib/sysusers.d/ordin.conf. A system user with no home and no login:
+# it owns no file of Ordin's, and holds nothing but what it is handed.
+u ordin-helper - "Ordin's sandboxed helpers" / /usr/sbin/nologin

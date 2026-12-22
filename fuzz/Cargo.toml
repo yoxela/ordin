@@ -25,6 +25,7 @@ ordin-composefs = { path = "../crates/ordin-composefs" }
 ordin-core = { path = "../crates/ordin-core" }
 ordin-depexpr = { path = "../crates/ordin-depexpr" }
 ordin-fetch = { path = "../crates/ordin-fetch" }
+ordin-helper-api = { path = "../crates/ordin-helper-api" }
 ordin-manifest = { path = "../crates/ordin-manifest" }
 ordin-pack = { path = "../crates/ordin-pack" }
 ordin-pkcs11 = { path = "../crates/ordin-pkcs11" }
@@ -35,6 +36,7 @@ ordin-sign = { path = "../crates/ordin-sign" }
 ordin-solve = { path = "../crates/ordin-solve" }
 ordin-tree = { path = "../crates/ordin-tree" }
 ordin-version = { path = "../crates/ordin-version" }
+serde_json = "1.0.154"
 zstd = { version = "0.14.4", default-features = false }
 
 [[bin]]
@@ -238,6 +240,13 @@ bench = false
 [[bin]]
 name = "api_request_parse"
 path = "fuzz_targets/api_request_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "helper_frame_parse"
+path = "fuzz_targets/helper_frame_parse.rs"
 test = false
 doc = false
 bench = false

@@ -344,6 +344,43 @@ mod live {
         }
     }
 
+    /// The helpers' user (ORD-420), as `systemd-sysusers` makes it from the
+    /// file installed beside the units, in a root of its own, so that the
+    /// machine's users stay as they are.
+    #[test]
+    fn the_helpers_user_is_made_from_its_file() {
+        if std::env::var_os("ORDIN_TEST_LIVE_REQUIRED").is_none() {
+            eprintln!("skipped: ORDIN_TEST_LIVE_REQUIRED isn't set");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let conf = root.path().join("usr/lib/sysusers.d/ordin.conf");
+        fs::create_dir_all(conf.parent().unwrap()).unwrap();
+        fs::write(&conf, include_str!("../systemd/ordin.sysusers")).unwrap();
+        let o = Command::new("systemd-sysusers")
+            .arg(format!("--root={}", root.path().display()))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let passwd = fs::read_to_string(root.path().join("etc/passwd")).unwrap();
+        let line = passwd
+            .lines()
+            .find(|l| l.starts_with("ordin-helper:"))
+            .unwrap();
+        let fields: Vec<&str> = line.split(':').collect();
+        let uid: u32 = fields[2].parse().unwrap();
+        let gid: u32 = fields[3].parse().unwrap();
+        // A system user, never root, with nowhere to log in to.
+        assert!(uid != 0 && uid < 1000, "{line}");
+        assert!(gid != 0, "{line}");
+        assert_eq!(fields[5..], ["/", "/usr/sbin/nologin"], "{line}");
+        let group = fs::read_to_string(root.path().join("etc/group")).unwrap();
+        assert!(
+            group.lines().any(|l| l == format!("ordin-helper:x:{gid}:")),
+            "{group}"
+        );
+    }
+
     #[test]
     fn it_serves_root_and_others_under_systemd() {
         if std::env::var_os("ORDIN_TEST_LIVE_REQUIRED").is_none() {

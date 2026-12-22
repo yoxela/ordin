@@ -1,0 +1,9 @@
+# ordin-helper-api
+
+How `ordind` starts its sandboxed helpers, and talks to them (ORD-420). Layer 1 (infrastructure), licensed GPL-3.0-or-later.
+
+`ordind` starts `ordin-helper --role NAME` as the `ordin-helper` user, with one end of a Unix socket pair as its standard input. The first message names the role, how the helper is to be confined and how much it may use, and carries the descriptors it is handed. The helper confines itself with `ordin-sandbox` before it reads anything else, then says it is ready, and the role's own messages follow.
+
+Each message is a frame: four bytes giving the length, big-endian, then that many bytes of JSON. Descriptors travel with a frame's first byte, as `SCM_RIGHTS`. Whatever a helper sends is untrusted: a frame is refused past its size limit, a message with a field that isn't known is refused, and so are descriptors that weren't asked for.
+
+The roles themselves come with the stories that use them: solve and fetch with plans (ORD-430), unpack with apply (ORD-431), the `/etc` merge with ORD-530, and payload identification with ORD-841.
