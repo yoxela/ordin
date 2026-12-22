@@ -11,6 +11,26 @@ publish.workspace = true
 [package.metadata.ordin]
 layer = 1
 
+[dependencies]
+landlock.workspace = true
+libc.workspace = true
+# unshare(2) through a safe call: rustix deprecated its own, which would
+# need unsafe code. Already in the workspace, for ordin-polkit.
+nix = { workspace = true, features = ["sched"] }
+rustix = { workspace = true, features = ["mount", "process", "thread"] }
+seccompiler.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The tests confine processes they start, one for each case, so they need a
+# main of their own: a test harness runs tests on threads, and a process
+# with more than one thread can't make a user namespace.
+[[test]]
+name = "confine"
+harness = false
+
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

@@ -15,5 +15,8 @@ layer = 3
 name = "ordin-helper"
 path = "src/main.rs"
 
+[dependencies]
+ordin-helper-api = { path = "../ordin-helper-api" }
+
 [lints]
 workspace = true

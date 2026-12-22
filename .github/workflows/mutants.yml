@@ -79,6 +79,10 @@ jobs:
           test -f "$module"
           command -v softhsm2-util
           echo "ORDIN_TEST_SOFTHSM=$module" >> "$GITHUB_ENV"
+      # The sandbox's tests fail, never skip, where it can be entered
+      # (ORD-420): Ubuntu's AppArmor otherwise refuses user namespaces.
+      - name: Allow the sandbox
+        run: scripts/ci/sandbox.sh
       - name: Diff the pull request against its base
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

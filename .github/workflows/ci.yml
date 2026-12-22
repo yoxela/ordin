@@ -70,7 +70,7 @@ jobs:
         run: |
           shellcheck --version
           shellcheck release/in-container.sh scripts/release/build.sh \
-            scripts/registry/test.sh scripts/ci/apt-install.sh
+            scripts/registry/test.sh scripts/ci/apt-install.sh scripts/ci/sandbox.sh
 
   check:
     name: clippy, build and test (${{ matrix.arch }})
@@ -108,6 +108,9 @@ jobs:
           test -f "$module"
           command -v softhsm2-util
           echo "ORDIN_TEST_SOFTHSM=$module" >> "$GITHUB_ENV"
+      # The helpers' sandbox (ORD-420): its tests fail, never skip, here.
+      - name: Allow the sandbox
+        run: scripts/ci/sandbox.sh
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build
@@ -226,6 +229,22 @@ jobs:
             | jq -r 'select(.executable != null and .target.name == "live") | .executable')
           sudo env ORDIN_TEST_LIVE_REQUIRED=1 \
             ORDIN_TEST_LIVE_ORDIN="$GITHUB_WORKSPACE/target/debug/ordin" "$bin" --nocapture
+      # ORD-420: helpers started by root, as ordind starts them: as nobody,
+      # with no other groups, a credential reaching them only as a
+      # descriptor; and the sandbox refusing root itself. A helper's program
+      # must be one its user can run, so each test is installed outside the
+      # runner's home first.
+      - name: Allow the sandbox
+        run: scripts/ci/sandbox.sh
+      - name: Start helpers as root
+        run: |
+          set -euo pipefail
+          for test in ordin-helper-api:helpers ordin-sandbox:confine; do
+            bin=$(cargo test --locked -p "${test%%:*}" --test "${test#*:}" --no-run --message-format=json \
+              | jq -r --arg t "${test#*:}" 'select(.executable != null and .target.name == $t) | .executable')
+            sudo install -D -m 0755 "$bin" "/usr/local/libexec/ordin-test/${test#*:}"
+            (cd / && sudo env ORDIN_TEST_SANDBOX_REQUIRED=1 "/usr/local/libexec/ordin-test/${test#*:}")
+          done
 
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with

@@ -134,6 +134,15 @@ tokio-rustls = { version = "0.26.6", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 nix = { version = "0.31.3", default-features = false, features = ["socket"] }
 
+# The helpers' sandbox (ORD-420), behind ordin-sandbox: Landlock for what
+# files and ports a helper may use, and a seccomp filter of the system
+# calls it may make, both through safe calls. seccompiler without its JSON
+# front end. libc only for system-call and flag numbers. Already in the
+# tree: libc and enumflags2, landlock's own dependency.
+landlock = "0.4.8"
+seccompiler = { version = "0.5.0", default-features = false }
+libc = "0.2.191"
+
 # Logging: libraries say what happened with tracing, and a program that
 # runs for long (the site cache, ORD-330) writes it to standard error with
 # tracing-subscriber's plain formatter. Already in the tree through hyper.

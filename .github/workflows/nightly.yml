@@ -203,6 +203,10 @@ jobs:
           test -f "$module"
           command -v softhsm2-util
           echo "ORDIN_TEST_SOFTHSM=$module" >> "$GITHUB_ENV"
+      # The sandbox's tests fail, never skip, where it can be entered
+      # (ORD-420): Ubuntu's AppArmor otherwise refuses user namespaces.
+      - name: Allow the sandbox
+        run: scripts/ci/sandbox.sh
       # Report only: 0, 2 (missed) and 3 (timeouts) are results, anything
       # else is a failure to run.
       - name: Test this shard's mutants
@@ -283,6 +287,10 @@ jobs:
           test -f "$module"
           command -v softhsm2-util
           echo "ORDIN_TEST_SOFTHSM=$module" >> "$GITHUB_ENV"
+      # The sandbox's tests fail, never skip, where it can be entered
+      # (ORD-420): Ubuntu's AppArmor otherwise refuses user namespaces.
+      - name: Allow the sandbox
+        run: scripts/ci/sandbox.sh
       - name: Measure branch coverage
         run: |
           cargo "+$NIGHTLY" llvm-cov --workspace --locked --branch --summary-only
