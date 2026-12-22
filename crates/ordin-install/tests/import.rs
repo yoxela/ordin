@@ -343,9 +343,13 @@ mod import {
             &signers(&trusted, &root),
         )
         .unwrap_err();
-        assert!(matches!(e, Error::Package(_)), "{e}");
-        assert!(e.to_string().starts_with("the package "), "{e}");
-        assert!(std::error::Error::source(&e).is_some());
+        // The message holds its cause, which isn't given again as its
+        // source: whatever prints the chain prints the cause once.
+        let Error::Package(cause) = &e else {
+            panic!("{e}")
+        };
+        assert_eq!(e.to_string(), format!("the package {cause}"));
+        assert!(std::error::Error::source(&e).is_none());
         assert!(files_under(&s.root.join("objects")).is_empty());
         assert!(!s.store.has_meta(&identity).unwrap());
     }

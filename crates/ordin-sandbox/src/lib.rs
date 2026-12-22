@@ -146,11 +146,14 @@ pub struct Profile<'a> {
 
 /// Why a process couldn't be confined. Nothing was left half done: a
 /// process that gets one of these must end.
+///
+/// Each message says the whole of what went wrong, its cause included, so
+/// none returns its cause again as [`source`](std::error::Error::source).
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The kernel's account of the process couldn't be read.
     #[error("reading /proc/self/status: {0}")]
-    Status(#[source] io::Error),
+    Status(io::Error),
     /// The kernel's account of the process didn't make sense.
     #[error("/proc/self/status can't be read: {0}")]
     StatusFormat(String),
@@ -167,13 +170,12 @@ pub enum Error {
     #[error("descriptor {0} is open, and wasn't expected")]
     Descriptor(RawFd),
     /// A step of confining failed.
-    #[error("{step}: {source}")]
+    #[error("{step}: {cause}")]
     Step {
         /// What was being done.
         step: &'static str,
         /// Why it failed.
-        #[source]
-        source: io::Error,
+        cause: io::Error,
     },
     /// Landlock refused, or isn't what Ordin needs.
     #[error("Landlock: {0}")]
@@ -184,7 +186,7 @@ pub enum Error {
 }
 
 fn step(step: &'static str) -> impl FnOnce(io::Error) -> Error {
-    move |source| Error::Step { step, source }
+    move |cause| Error::Step { step, cause }
 }
 
 fn errno(error: rustix::io::Errno) -> io::Error {

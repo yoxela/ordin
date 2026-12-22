@@ -58,13 +58,19 @@ pub enum ClientError {
     #[error("the connection to ordind failed: {0}")]
     Io(io::Error),
     /// What came isn't an answer. Whether the daemon did what was asked
-    /// isn't known.
+    /// isn't known. Its message holds its cause, which it doesn't also return as `source`.
     #[error("ordind's answer makes no sense: {0}")]
-    Nonsense(#[from] NotAMessage),
+    Nonsense(NotAMessage),
     /// The daemon restarted and no longer knows the job, so how it ended
     /// isn't known.
     #[error("ordind no longer knows job {0}: how it ended isn't known")]
     Forgotten(JobId),
+}
+
+impl From<NotAMessage> for ClientError {
+    fn from(e: NotAMessage) -> Self {
+        Self::Nonsense(e)
+    }
 }
 
 impl ClientError {

@@ -143,6 +143,8 @@ fn an_answer_that_makes_no_sense_closes_the_connection() {
         let e = c.version().unwrap_err();
         assert!(matches!(e, ClientError::Nonsense(_)), "{line}: {e:?}");
         assert!(e.to_string().contains(why), "{line}: {e}");
+        // The message holds the cause, which isn't given again as its source.
+        assert!(std::error::Error::source(&e).is_none(), "{line}");
         assert!(matches!(c.version(), Err(ClientError::Closed)), "{line}");
         fake.done();
     }

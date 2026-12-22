@@ -229,9 +229,11 @@ impl Store {
         fsverity: Box<dyn Fsverity>,
     ) -> Result<Self, Error> {
         check_dir(&root, what)?;
+        // Each message names the store: whoever opened it needn't.
         let open = |dir: &OwnedFd, name: &str, label: &str| -> Result<OwnedFd, Error> {
+            let label = format!("{what}/{label}");
             let fd = open_dir(dir, name).map_err(|e| Error::io(format!("opening {label}"), e))?;
-            check_dir(&fd, label)?;
+            check_dir(&fd, &label)?;
             Ok(fd)
         };
         let objects = open(&root, "objects", "objects/")?;

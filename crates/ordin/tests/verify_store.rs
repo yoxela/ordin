@@ -162,20 +162,20 @@ mod verify_store {
     #[test]
     fn a_store_that_isnt_there_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
+        // Said once, with its cause once.
+        let said = format!(
+            "opening the store {}: {}",
+            dir.path().join("var/lib/ordin").display(),
+            std::io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error())
+        );
         let o = verify(dir.path(), &["--json"]);
         assert_eq!(o.status.code(), Some(1));
-        assert!(
-            json(&o)["error"]
-                .as_str()
-                .unwrap()
-                .starts_with("opening the store ")
-        );
+        assert_eq!(json(&o)["error"], said);
         let o = verify(dir.path(), &[]);
         assert_eq!(o.status.code(), Some(1));
-        assert!(
-            String::from_utf8(o.stderr)
-                .unwrap()
-                .contains("ordin: error: opening the store")
+        assert_eq!(
+            String::from_utf8(o.stderr).unwrap(),
+            format!("ordin: error: {said}\n")
         );
         // Without --root, the store is /var/lib/ordin.
         if !Path::new("/var/lib/ordin").exists() {

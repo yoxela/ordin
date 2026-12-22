@@ -563,3 +563,16 @@ fn what_the_store_lacks_or_has_wrong_is_an_error() {
     .unwrap_err();
     assert!(matches!(e, Error::Store(_)), "{e}");
 }
+
+#[test]
+fn an_image_error_holds_its_cause_once() {
+    // Made from the image's error, as `?` makes it; its message holds the
+    // cause, which isn't given again as its source.
+    let e = Error::from(ordin_composefs::Error::BadPath("x".to_owned()));
+    assert!(matches!(e, Error::Image(_)), "{e}");
+    assert_eq!(
+        e.to_string(),
+        "the image: \"x\" isn't a valid path in an image"
+    );
+    assert!(std::error::Error::source(&e).is_none());
+}

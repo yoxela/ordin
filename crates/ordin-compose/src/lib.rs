@@ -150,9 +150,9 @@ pub enum Error {
         /// The name.
         name: String,
     },
-    /// The image can't hold the tree.
+    /// The image can't hold the tree. Its message holds its cause, which it doesn't also return as `source`.
     #[error("the image: {0}")]
-    Image(#[from] ordin_composefs::Error),
+    Image(ordin_composefs::Error),
     /// A config default isn't what its `config` entry says, or can't go
     /// into `/etc`.
     #[error("the config default {path} of {package} {why}")]
@@ -175,14 +175,20 @@ pub enum Error {
         "{0} is left from an earlier attempt to write /etc; check what it holds, and remove it"
     )]
     Staging(String),
-    /// Writing `/etc` failed.
-    #[error("{what}: {source}")]
+    /// Writing `/etc` failed. Its message holds its cause, which it doesn't also return as `source`.
+    #[error("{what}: {cause}")]
     Write {
         /// What was being done.
         what: String,
         /// Why it failed.
-        source: std::io::Error,
+        cause: std::io::Error,
     },
+}
+
+impl From<ordin_composefs::Error> for Error {
+    fn from(e: ordin_composefs::Error) -> Self {
+        Self::Image(e)
+    }
 }
 
 /// One path of the merged tree, and the package it was taken from.

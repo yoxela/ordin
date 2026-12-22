@@ -234,8 +234,8 @@ impl Store {
                         self.verify_image(n, &usr.image, &mut w)?;
                     }
                 }
-                Err(Error::Io { source, .. }) if source.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(Error::io(format!("reading generation {n}"), source));
+                Err(Error::Io { cause, .. }) if cause.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(Error::io(format!("reading generation {n}"), cause));
                 }
                 Err(e) => w.add(
                     Object::Generation(n),

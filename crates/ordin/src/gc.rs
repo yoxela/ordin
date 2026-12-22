@@ -30,9 +30,8 @@ pub fn run(root: &Path, keep: Option<u32>, dry_run: bool, system: &Path) -> Resu
     refuse_running(root, system)?;
     let path = root.join(STORE);
     // A collection removes objects; it never adds any, so it needs no
-    // fs-verity of its own.
-    let store = Store::open(&path, Verity::WhereSupported)
-        .with_context(|| format!("opening the store {}", path.display()))?;
+    // fs-verity of its own. Its errors name the store already.
+    let store = Store::open(&path, Verity::WhereSupported)?;
     let keep = match keep {
         Some(n) => usize::try_from(n).context("--keep")?,
         None => ordin_store::DEFAULT_KEEP,

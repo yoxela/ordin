@@ -285,15 +285,29 @@ fn what_cant_be_read_is_an_error_and_the_connection_goes_on() {
         let message = e["message"].as_str().unwrap();
         assert!(message.starts_with("reading refs/current: "), "{message}");
     }
+    // What went wrong is said once, its cause once: the store names
+    // itself, and gives its cause as part of its message, not again.
+    let missing = std::io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error());
+    let store = d.dir.path().join("var/lib/ordin");
     std::fs::rename(&refs, refs.with_extension("gone")).unwrap();
     for (method, params) in [
         ("v1.status", json!({})),
         ("v1.list", json!({"generation": 1})),
     ] {
         let e = c.error(method, &params);
-        let message = e["message"].as_str().unwrap();
-        assert!(message.starts_with("opening the store /"), "{message}");
+        assert_eq!(
+            e["message"],
+            format!("opening {}/refs/: {missing}", store.display()),
+            "{method}"
+        );
     }
+    std::fs::rename(&store, store.with_extension("gone")).unwrap();
+    let e = c.error("v1.status", &json!({}));
+    assert_eq!(
+        e["message"],
+        format!("opening the store {}: {missing}", store.display())
+    );
+    std::fs::rename(store.with_extension("gone"), &store).unwrap();
     c.send("nonsense\n");
     let v = c.next().unwrap();
     assert_eq!(

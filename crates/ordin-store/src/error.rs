@@ -6,16 +6,19 @@
 use std::io;
 
 /// A store operation that failed.
+///
+/// Each message says the whole of what went wrong, its cause included, so
+/// none returns its cause again as [`source`](std::error::Error::source):
+/// a caller that prints the chain would print the cause twice.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A system call failed.
-    #[error("{what}: {source}")]
+    #[error("{what}: {cause}")]
     Io {
         /// What was being done.
         what: String,
         /// Why it failed.
-        #[source]
-        source: io::Error,
+        cause: io::Error,
     },
     /// The store's directories could be changed by someone else, or the
     /// system isn't what the store relies on.
@@ -60,17 +63,17 @@ pub enum Error {
     },
     /// Whatever wrote the content failed.
     #[error("writing the content failed: {0}")]
-    Content(#[source] Box<dyn std::error::Error + Send + Sync>),
+    Content(Box<dyn std::error::Error + Send + Sync>),
     /// The caller stopped a collection before it removed anything.
     #[error("cancelled before anything was removed")]
     Cancelled,
 }
 
 impl Error {
-    pub(crate) fn io(what: impl Into<String>, source: impl Into<io::Error>) -> Self {
+    pub(crate) fn io(what: impl Into<String>, cause: impl Into<io::Error>) -> Self {
         Self::Io {
             what: what.into(),
-            source: source.into(),
+            cause: cause.into(),
         }
     }
 }

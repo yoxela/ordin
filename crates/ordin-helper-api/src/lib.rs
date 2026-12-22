@@ -70,7 +70,7 @@ pub enum Error {
         /// The last lines it wrote to its standard error.
         log: String,
     },
-    /// The system refused something.
+    /// The system refused something. Its message holds its cause, which it doesn't also return as `source`.
     #[error("{0}: {1}")]
-    Io(&'static str, #[source] io::Error),
+    Io(&'static str, io::Error),
 }

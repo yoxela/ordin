@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use ordin_api::{
     Call, Collected, ErrorKind, Gc, Generation, JobResult, Package, Packages, RpcError,
 };
@@ -19,11 +19,9 @@ use crate::jobs::{End, Running};
 const STORE: &str = "var/lib/ordin";
 
 /// Opens the store of the system at `root`. Nothing here adds an object,
-/// so it needs no fs-verity of its own.
+/// so it needs no fs-verity of its own. Its errors name the store already.
 fn open(root: &Path) -> Result<Store> {
-    let path = root.join(STORE);
-    Store::open(&path, Verity::WhereSupported)
-        .with_context(|| format!("opening the store {}", path.display()))
+    Ok(Store::open(&root.join(STORE), Verity::WhereSupported)?)
 }
 
 /// A count as the protocol has it.
