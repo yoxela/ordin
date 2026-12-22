@@ -228,6 +228,42 @@ pub fn enter(profile: &Profile<'_>) -> Result<(), Error> {
     seccomp(network)
 }
 
+/// Marks every descriptor above standard error close-on-exec, so that no
+/// program this process starts later inherits one it wasn't handed.
+///
+/// A confined process refuses any descriptor it wasn't told about (see
+/// [`enter`]), so whatever starts helpers calls this first: a descriptor
+/// it inherited without close-on-exec would otherwise reach every helper
+/// it starts, and every one would refuse to run. Standard input, output
+/// and error are left as they are. Descriptors opened afterwards are
+/// unaffected: Rust's own are close-on-exec already.
+///
+/// # Errors
+///
+/// Returns why the kernel refused; Linux has had the call since 5.11.
+pub fn close_on_exec_above_stdio() -> Result<(), Error> {
+    let first = libc::c_long::from(3_u32);
+    let last = libc::c_long::from(u32::MAX);
+    let flags = libc::c_long::from(libc::CLOSE_RANGE_CLOEXEC);
+    #[expect(
+        unsafe_code,
+        reason = "close_range with CLOSE_RANGE_CLOEXEC only sets a flag on descriptors: it \
+                  closes none, so no descriptor owned elsewhere in the process becomes invalid"
+    )]
+    // SAFETY: the call takes three integers and reads or writes no memory
+    // of this process. With CLOSE_RANGE_CLOEXEC it closes no descriptor,
+    // so every `OwnedFd`, `File` and `BorrowedFd` stays valid. It goes
+    // through `syscall` because musl has no `close_range` wrapper.
+    let result = unsafe { libc::syscall(libc::SYS_close_range, first, last, flags) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(step("marking descriptors close-on-exec")(
+            io::Error::last_os_error(),
+        ))
+    }
+}
+
 /// Refuses a process with more than one thread, root's IDs or capabilities.
 fn check_status() -> Result<(), Error> {
     let text = fs::read_to_string("/proc/self/status").map_err(Error::Status)?;

@@ -118,6 +118,44 @@ fn the_flags_each_step_uses() {
 }
 
 #[test]
+fn inherited_descriptors_are_made_close_on_exec_and_standard_ones_kept() {
+    use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+    // Two descriptors a program would inherit, as a runner may leave them.
+    let first = tempfile::tempfile().unwrap();
+    let second = tempfile::tempfile().unwrap();
+    for file in [&first, &second] {
+        fcntl_setfd(file, FdFlags::empty()).unwrap();
+        assert!(!fcntl_getfd(file).unwrap().contains(FdFlags::CLOEXEC));
+    }
+    let standard: Vec<FdFlags> = [
+        io::stdin().as_fd(),
+        io::stdout().as_fd(),
+        io::stderr().as_fd(),
+    ]
+    .into_iter()
+    .map(|fd| fcntl_getfd(fd).unwrap())
+    .collect();
+    close_on_exec_above_stdio().unwrap();
+    for file in [&first, &second] {
+        assert!(fcntl_getfd(file).unwrap().contains(FdFlags::CLOEXEC));
+    }
+    let after: Vec<FdFlags> = [
+        io::stdin().as_fd(),
+        io::stdout().as_fd(),
+        io::stderr().as_fd(),
+    ]
+    .into_iter()
+    .map(|fd| fcntl_getfd(fd).unwrap())
+    .collect();
+    assert_eq!(after, standard);
+    // Nothing was closed: both still read and write.
+    for mut file in [&first, &second] {
+        use std::io::Write as _;
+        file.write_all(b"still open").unwrap();
+    }
+}
+
+#[test]
 fn default_limits() {
     let limits = Limits::default();
     assert_eq!(limits.memory, 4 << 30);

@@ -369,6 +369,12 @@ mod cases {
     }
 
     pub(super) fn run() -> ExitCode {
+        // What ran these tests may have left descriptors that every probe
+        // would inherit, and refuse; nothing here is to be inherited.
+        must(
+            ordin_sandbox::close_on_exec_above_stdio(),
+            "marking inherited descriptors",
+        );
         let root = rustix::process::geteuid().is_root();
         if root {
             // Root's only case: a sandbox never takes root.

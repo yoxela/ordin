@@ -321,6 +321,12 @@ mod cases {
     }
 
     pub(super) fn run() -> ExitCode {
+        // What ran these tests may have left descriptors that every helper
+        // would inherit, and refuse, as ordind will make sure at its start.
+        must(
+            ordin_sandbox::close_on_exec_above_stdio(),
+            "marking inherited descriptors",
+        );
         let me = must(env::current_exe(), "finding this program");
         let root = rustix::process::geteuid().is_root();
         let mut launcher = Launcher::new(&me).time_limit(Duration::from_secs(30));
