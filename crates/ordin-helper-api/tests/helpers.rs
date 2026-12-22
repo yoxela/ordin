@@ -185,10 +185,12 @@ mod roles {
         Err("asked to fail".to_owned())
     }
 
+    /// Answers nothing, long past the case's time limit of 2 seconds, but
+    /// not for ever: a run that can't end it, because the test failed or
+    /// was killed, as cargo-mutants kills it, must not leave it running.
     pub(super) fn hang(_: &mut Session) -> Result<(), String> {
-        loop {
-            std::thread::sleep(Duration::from_secs(3600));
-        }
+        std::thread::sleep(Duration::from_secs(60));
+        Err("it was never ended".to_owned())
     }
 
     pub(super) fn forbidden(_: &mut Session) -> Result<(), String> {

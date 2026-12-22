@@ -7,6 +7,12 @@ use std::time::Instant;
 
 use super::*;
 
+/// What a fake agent runs once it has started: it waits to be made to go,
+/// but for no more than about 30 seconds. A test that fails, or is killed
+/// at a time limit, as cargo-mutants kills it, can't stop its fake, which
+/// must then end by itself rather than run for ever.
+const WAIT_TO_GO: &str = "i=0; while [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done";
+
 /// A program in `dir` that runs `script` with `/bin/sh`.
 ///
 /// `cp` writes it, in a process of its own: a test that writes a program
@@ -65,7 +71,7 @@ fn it_is_waited_for_and_asked_to_go() {
     // What it is given, and that it was asked to go.
     let script = format!(
         "trap 'echo term >> {s}; exit 0' TERM\necho \"$# $1 $2 $3 $(env | wc -l)\" > {s}.args\n\
-         exec 1>&-\nwhile :; do sleep 0.05; done",
+         exec 1>&-\n{WAIT_TO_GO}",
         s = said.display()
     );
     let path = program(dir.path(), "agent", &script, 0o755);
@@ -85,7 +91,7 @@ fn one_that_doesnt_register_in_time_is_made_to_go() {
     let started = dir.path().join("started");
     // It never closes its standard output, and ignores being asked.
     let script = format!(
-        "trap '' TERM\necho $$ > {}\nwhile :; do sleep 0.05; done",
+        "trap '' TERM\necho $$ > {}\n{WAIT_TO_GO}",
         started.display()
     );
     let path = program(dir.path(), "agent", &script, 0o755);

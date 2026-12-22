@@ -294,6 +294,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Fixed
 
+- Three test fakes could run for ever after a test that couldn't stop them. In `ordin`'s agent tests, two fake `pkttyagent` scripts, one of which ignores `SIGTERM`, looped until killed, and in `ordin-helper-api`'s helper tests the `hang` role slept an hour at a time without end. A mutant that broke `Agent`'s stop left six of the agents running for a day after a local mutation run. Each fake now ends by itself, the agents after about 30 seconds and `hang` after 60, still long after its test checks that it was ended, so a mutant that breaks the stop still fails the test.
 - A mutant of `ordin-repo cache serve` that ignores `SIGTERM` outlived its test when cargo-mutants killed the test at its timeout, and kept running. The tests now start the cache under `setpriv --pdeathsig KILL`, so the kernel kills it when the thread that started it ends, however that ends.
 - The nightly mutation run's shards ran out of time: by December 2026 a shard took 75 minutes or more, and on 15 and 16 December three and four of the eight were cancelled at their 90-minute limit. The limit is now 180 minutes.
 - The nightly mutation run failed on every shard, before testing a mutant: since its `TMPDIR` became `../mutants-tmp`, beside the checkout, `xtask`'s `dist` test compared the workspace root `cargo metadata` gives, with `..` resolved, with its temporary directory's path as given. The test now makes its workspace in the temporary directory resolved, so it passes under any `TMPDIR`.
