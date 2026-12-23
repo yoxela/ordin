@@ -68,6 +68,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "plan_parse"
+path = "fuzz_targets/plan_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "draft_parse"
 path = "fuzz_targets/draft_parse.rs"
 test = false

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Laws of the lock: any valid lock encodes to bytes that read back as the
-//! same lock with the same identity, and no bytes make the reader panic.
+//! Laws of the lock and the plan: any valid one encodes to bytes that read
+//! back as the same one with the same identity, and no bytes make either
+//! reader panic. A diff lists exactly the packages that differ.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ordin_core::{Algorithm, Arch, Digest, Facet};
 use ordin_depexpr::Expr;
 use ordin_plan::{
-    Choice, Chosen, Lock, Package, Policy, Reason, Snapshot, Soft, SoftKind, SoftResult,
+    Bound, Choice, Chosen, Lock, Package, Plan, Policy, Reason, Request, RoleVersions, Scope, Side,
+    Snapshot, Soft, SoftKind, SoftResult, Start, diff,
 };
 use proptest::prelude::*;
 
@@ -174,5 +176,114 @@ proptest! {
         if let Ok((_, digest)) = Lock::from_bytes(&bytes) {
             prop_assert_ne!(digest, lock.digest().unwrap());
         }
+    }
+}
+
+/// A plan from `old` to `new`, whose lock comes from the repository's
+/// snapshot.
+fn plan() -> impl Strategy<Value = Plan> {
+    (
+        lock(),
+        lock(),
+        1..=ordin_core::json::MAX_INT,
+        1u64..1000,
+        any::<bool>(),
+    )
+        .prop_map(|(old, mut new, expires, version, updates)| {
+            let snapshot = Snapshot {
+                name: "20261206T164012Z".to_owned(),
+                index: Digest::new(Algorithm::Sha256, [7; 32]),
+            };
+            new.snapshot = Some(snapshot.clone());
+            let bound = |url: &str| Bound {
+                url: url.to_owned(),
+                versions: RoleVersions {
+                    root: 1,
+                    targets: version,
+                    snapshot: version + 1,
+                    timestamp: version + 2,
+                },
+                snapshot: snapshot.clone(),
+            };
+            Plan {
+                request: Request::Update(new.packages.iter().map(|p| p.name.clone()).collect()),
+                scope: Scope::System,
+                from: Start {
+                    generation: version,
+                    digest: Digest::blake3(b"record"),
+                    lock: old.digest().unwrap_or_else(|_| unreachable!()),
+                },
+                changes: diff(&old, &new),
+                lock: new,
+                repository: bound("https://repo.example.org/"),
+                updates: updates.then(|| bound("oci://registry.example.org/updates")),
+                expires,
+            }
+        })
+}
+
+proptest! {
+    #[test]
+    fn a_plan_round_trips(plan in plan()) {
+        let bytes = plan.to_canonical_bytes().unwrap();
+        let (read, digest) = Plan::from_bytes(&bytes).unwrap();
+        prop_assert_eq!(&read, &plan);
+        prop_assert_eq!(digest, plan.digest().unwrap());
+        prop_assert_eq!(read.to_canonical_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn no_bytes_make_the_plan_reader_panic(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+        let _ = Plan::from_bytes(&bytes);
+    }
+
+    #[test]
+    fn a_changed_byte_is_refused_or_changes_a_plan(plan in plan(), at in any::<prop::sample::Index>(), byte in any::<u8>()) {
+        let mut bytes = plan.to_canonical_bytes().unwrap();
+        let i = at.index(bytes.len());
+        prop_assume!(bytes[i] != byte);
+        bytes[i] = byte;
+        if let Ok((_, digest)) = Plan::from_bytes(&bytes) {
+            prop_assert_ne!(digest, plan.digest().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_diff_lists_exactly_the_packages_that_differ(old in lock(), new in lock()) {
+        let sides = |lock: &Lock| -> BTreeMap<String, Side> {
+            lock.packages.iter().map(|p| (p.name.to_string(), Side::of(p))).collect()
+        };
+        let (before, after) = (sides(&old), sides(&new));
+        let changes = diff(&old, &new);
+        let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        let differ: Vec<&String> = names
+            .into_iter()
+            .filter(|n| before.get(*n) != after.get(*n))
+            .collect();
+        let listed: Vec<String> = changes.iter().map(|c| c.name.to_string()).collect();
+        prop_assert_eq!(listed.iter().collect::<Vec<_>>(), differ);
+        for c in &changes {
+            prop_assert_eq!(c.from.as_ref(), before.get(&c.name.to_string()));
+            prop_assert_eq!(c.to.as_ref(), after.get(&c.name.to_string()));
+        }
+        // The other way round, every change is the same one reversed.
+        let back = diff(&new, &old);
+        prop_assert_eq!(back.len(), changes.len());
+        for (b, c) in back.iter().zip(&changes) {
+            prop_assert_eq!(&b.name, &c.name);
+            prop_assert_eq!(&b.from, &c.to);
+            prop_assert_eq!(&b.to, &c.from);
+        }
+        prop_assert!(diff(&old, &old).is_empty());
+        // Applied to the old lock's packages, the changes give the new
+        // lock's.
+        let mut applied = before.clone();
+        for c in changes {
+            match c.to {
+                Some(side) => applied.insert(c.name.to_string(), side),
+                None => applied.remove(&c.name.to_string()),
+            };
+        }
+        prop_assert_eq!(applied, after);
     }
 }

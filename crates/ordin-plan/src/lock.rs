@@ -57,6 +57,30 @@ pub struct Snapshot {
     pub index: Digest,
 }
 
+/// Reads the snapshot `v`, at `path`: a lock's, or one a plan is bound
+/// to.
+pub(crate) fn decode_snapshot(v: &Value, path: &str) -> R<Snapshot> {
+    let mut e = Obj::new(v, path)?;
+    let (name, np) = e.req("name")?;
+    let name = string(name, &np)?;
+    if !snapshot_name(name) {
+        return rule(
+            &np,
+            "a snapshot's name is a UTC time such as 20261206T164012Z",
+        );
+    }
+    let (index, ip) = e.req("index")?;
+    let index: Digest = canonical(index, &ip)?;
+    if index.algorithm() != ordin_core::Algorithm::Sha256 {
+        return rule(&ip, "an index file is named by its SHA-256 digest");
+    }
+    e.finish()?;
+    Ok(Snapshot {
+        name: name.to_owned(),
+        index,
+    })
+}
+
 /// Whether `name` is written as a snapshot's name is: eight digits, `T`,
 /// six digits and `Z`.
 fn snapshot_name(name: &str) -> bool {
@@ -255,7 +279,10 @@ impl Lock {
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, Error> {
         let text = json::canonical(&self.encode());
         check_size(text.len(), MAX_SIZE)?;
-        let decoded = decode(&json::parse(&text).map_err(|e| Error::whole(ErrorKind::Json(e.0)))?)?;
+        let decoded = decode(
+            &json::parse(&text).map_err(|e| Error::whole(ErrorKind::Json(e.0)))?,
+            "",
+        )?;
         // Encoding sorts every set, so the decoded lock can differ from
         // this one only in order; a lock is held to its sorted form.
         if decoded != *self {
@@ -285,7 +312,7 @@ impl Lock {
         check_size(bytes.len(), MAX_SIZE)?;
         let text = std::str::from_utf8(bytes).map_err(|_| Error::whole(ErrorKind::NotUtf8))?;
         let value = json::parse(text).map_err(|e| Error::whole(ErrorKind::Json(e.0)))?;
-        let lock = decode(&value)?;
+        let lock = decode(&value, "")?;
         let encoded = json::canonical(&lock.encode());
         if encoded != text {
             return Err(Error::whole(ErrorKind::NotCanonical {
@@ -295,7 +322,7 @@ impl Lock {
         Ok((lock, Digest::blake3(bytes)))
     }
 
-    fn encode(&self) -> Value {
+    pub(crate) fn encode(&self) -> Value {
         let mut o = BTreeMap::new();
         o.insert("lock".to_owned(), Value::Int(FORMAT));
         o.insert("arch".to_owned(), s(self.arch));
@@ -373,8 +400,10 @@ impl Lock {
     }
 }
 
-fn decode(v: &Value) -> R<Lock> {
-    let mut o = Obj::new(v, "")?;
+/// Reads the lock `v`, which is at `path` of what holds it: the root of
+/// a lock's own bytes, or a plan's `lock`.
+pub(crate) fn decode(v: &Value, path: &str) -> R<Lock> {
+    let mut o = Obj::new(v, path)?;
     let (format, p) = o.req("lock")?;
     if *format != Value::Int(FORMAT) {
         return rule(&p, format!("this reader reads lock format {FORMAT} only"));
@@ -400,27 +429,7 @@ fn decode(v: &Value) -> R<Lock> {
     }
     let snapshot = match o.opt("snapshot") {
         None => None,
-        Some((v, p)) => {
-            let mut e = Obj::new(v, &p)?;
-            let (name, np) = e.req("name")?;
-            let name = string(name, &np)?;
-            if !snapshot_name(name) {
-                return rule(
-                    &np,
-                    "a snapshot's name is a UTC time such as 20261206T164012Z",
-                );
-            }
-            let (index, ip) = e.req("index")?;
-            let index: Digest = canonical(index, &ip)?;
-            if index.algorithm() != ordin_core::Algorithm::Sha256 {
-                return rule(&ip, "an index file is named by its SHA-256 digest");
-            }
-            e.finish()?;
-            Some(Snapshot {
-                name: name.to_owned(),
-                index,
-            })
-        }
+        Some((v, p)) => Some(decode_snapshot(v, &p)?),
     };
     let mut policy = Policy::default();
     if let Some((v, p)) = o.opt("policy") {
