@@ -46,7 +46,6 @@ fn nothing_that_starts_a_program_or_leaves_the_sandbox_is_allowed() {
         libc::SYS_bind,
         libc::SYS_listen,
         libc::SYS_accept4,
-        libc::SYS_socketpair,
         libc::SYS_setuid,
         libc::SYS_setgid,
         libc::SYS_capset,
@@ -64,6 +63,16 @@ fn nothing_that_starts_a_program_or_leaves_the_sandbox_is_allowed() {
             "{call}"
         );
     }
+}
+
+#[test]
+fn a_socket_pair_is_allowed_only_of_unix_sockets() {
+    // Allowed (ORD-430), for tokio's signal driver, and refused with an
+    // error for any other family, which the sandbox's tests check against
+    // the kernel.
+    assert!(COMMON.contains(&libc::SYS_socketpair));
+    assert_eq!(PAIR_FAMILIES, [libc::AF_UNIX as u64]);
+    assert!(FAMILIES.iter().all(|f| !PAIR_FAMILIES.contains(f)));
 }
 
 // Each older call on a path is allowed only where the `*at` form doing the

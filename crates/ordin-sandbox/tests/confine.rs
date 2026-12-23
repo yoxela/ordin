@@ -200,6 +200,28 @@ mod probe {
             "unix-socket",
             outcome(UnixStream::connect("/run/ordin/ordind.sock")),
         );
+        // A pair of Unix sockets to itself, as tokio makes; no other kind.
+        say(
+            "unix-pair",
+            outcome(UnixStream::pair().and_then(|(mut a, mut b)| {
+                a.write_all(b"x")?;
+                let mut byte = [0];
+                b.read_exact(&mut byte)?;
+                Ok(byte)
+            })),
+        );
+        say(
+            "inet-pair",
+            outcome(
+                rustix::net::socketpair(
+                    rustix::net::AddressFamily::INET,
+                    rustix::net::SocketType::STREAM,
+                    rustix::net::SocketFlags::CLOEXEC,
+                    None,
+                )
+                .map_err(io::Error::from),
+            ),
+        );
         // Calls on paths fail, and don't kill it: x86_64's C library makes
         // these with older calls than their `*at` forms.
         say("mkdir-by-path", outcome(fs::create_dir(store.join("dir"))));
@@ -252,6 +274,28 @@ mod probe {
         say("write-allowed", outcome(File::create(readable.join("new"))));
         say("write-store", outcome(File::create(store.join("new"))));
         say("unix-socket", outcome(UnixStream::connect(socket)));
+        // A pair of Unix sockets to itself, as tokio makes; no other kind.
+        say(
+            "unix-pair",
+            outcome(UnixStream::pair().and_then(|(mut a, mut b)| {
+                a.write_all(b"x")?;
+                let mut byte = [0];
+                b.read_exact(&mut byte)?;
+                Ok(byte)
+            })),
+        );
+        say(
+            "inet-pair",
+            outcome(
+                rustix::net::socketpair(
+                    rustix::net::AddressFamily::INET,
+                    rustix::net::SocketType::STREAM,
+                    rustix::net::SocketFlags::CLOEXEC,
+                    None,
+                )
+                .map_err(io::Error::from),
+            ),
+        );
     }
 
     fn write_into(dir: &Path, store: &Path) {
@@ -439,6 +483,8 @@ mod cases {
         assert_eq!(ran.get("store"), err(libc::ENOENT));
         assert_eq!(ran.get("inet-socket"), err(libc::EPERM));
         assert_eq!(ran.get("unix-socket"), err(libc::EPERM));
+        assert_eq!(ran.get("unix-pair"), "ok");
+        assert_eq!(ran.get("inet-pair"), err(libc::EPERM));
         assert_eq!(ran.get("mkdir-by-path"), err(libc::ENOENT));
         assert_eq!(ran.get("remove-by-path"), err(libc::ENOENT));
         assert!(secret.exists());
@@ -495,6 +541,8 @@ mod cases {
         assert_eq!(ran.get("write-allowed"), err(libc::EACCES));
         assert_eq!(ran.get("write-store"), err(libc::EACCES));
         assert_eq!(ran.get("unix-socket"), err(libc::EPERM));
+        assert_eq!(ran.get("unix-pair"), "ok");
+        assert_eq!(ran.get("inet-pair"), err(libc::EPERM));
         assert!(!readable.join("new").exists() && !store.join("new").exists());
     }
 

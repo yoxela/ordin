@@ -139,11 +139,13 @@ mod roles {
         bytes
     }
 
-    /// The file `bytes` would be in a repository: an object, by its digest.
+    /// The file `bytes` would be in a repository: an object, by its digest,
+    /// where `ordin-repo`'s layout puts it.
     fn object(bytes: &[u8], size: Size) -> fetch::File {
         let digest = Digest::blake3(bytes);
+        let hex = digest.to_string().replacen("blake3:", "", 1);
         fetch::File {
-            path: format!("objects/{digest}"),
+            path: format!("objects/blake3/{}/{hex}", &hex[..2]),
             tag: "20261206T164012Z".to_owned(),
             digest,
             size,
@@ -174,7 +176,7 @@ mod roles {
         for bytes in [&a, &b] {
             let file = object(bytes, Size::AtMost(0));
             let path = dir.path().join(&file.path);
-            fs::create_dir_all(dir.path().join("objects")).unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
         }
         let mirror = Server::directory(&ca, dir.path());
@@ -226,9 +228,15 @@ mod roles {
         let wrong = Server::start(&ca, |request| Reply::file(b"other bytes", request));
         let missing = Server::start(&ca, |_| Reply::status(404));
         let mut helper = fetch_helper(&launcher, &[&wrong, &missing], &ca).unwrap();
-        match ask(&mut helper, vec![file]) {
-            Err(Error::Failed(why)) => assert!(why.contains("objects/"), "{why}"),
-            other => panic!("it should have failed: {other:?}"),
+        let path = file.path.clone();
+        let Err(Error::Failed(why)) = ask(&mut helper, vec![file]) else {
+            panic!("it should have failed");
+        };
+        // Both mirrors were asked, and each is named with why it failed.
+        assert!(why.starts_with(&format!("{path}: ")), "{why}");
+        for server in [&wrong, &missing] {
+            assert!(!server.requests().is_empty(), "{why}");
+            assert!(why.contains(&server.url()), "{why}");
         }
     }
 
@@ -245,10 +253,16 @@ mod roles {
         let urls = vec![allowed.url(), other.url()];
         let ports = vec![port(&allowed.url())];
         let mut helper = fetch_with(&launcher, urls, ports, &ca).unwrap();
-        assert!(ask(&mut helper, vec![file]).is_err());
+        let Err(Error::Failed(why)) = ask(&mut helper, vec![file]) else {
+            panic!("it should have failed");
+        };
+        // It asked the mirror it may reach, tried the other, and couldn't
+        // reach it.
+        assert!(!allowed.requests().is_empty(), "{why}");
+        assert!(why.contains(&other.url()), "{why}");
         assert!(
             other.requests().is_empty(),
-            "the other port was never reached"
+            "the other port was never reached: {why}"
         );
     }
 }

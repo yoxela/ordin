@@ -66,6 +66,10 @@ const COMMON: &[libc::c_long] = &[
     libc::SYS_getsockopt,
     libc::SYS_setsockopt,
     libc::SYS_socket,
+    // A connected pair of Unix sockets, to itself only: tokio's signal
+    // driver makes one with every runtime that has I/O (ORD-430). Other
+    // families are refused below.
+    libc::SYS_socketpair,
     // Files, as far as Landlock lets it.
     libc::SYS_openat,
     libc::SYS_getdents64,
@@ -208,6 +212,10 @@ const PRCTLS: &[u64] = &[
 /// The address families network access may open sockets in.
 const FAMILIES: &[u64] = &[libc::AF_INET as u64, libc::AF_INET6 as u64];
 
+/// The address family any helper may make a connected pair of sockets in:
+/// Unix sockets with no address, which reach nothing beyond the process.
+const PAIR_FAMILIES: &[u64] = &[libc::AF_UNIX as u64];
+
 /// The filters for a process with network access or without, in the order
 /// they are to be installed: the allowing one last, since every filter
 /// installed before it must let the next be installed.
@@ -222,7 +230,8 @@ pub(crate) fn programs(network: bool) -> Result<Vec<BpfProgram>, seccompiler::Ba
     programs.push(refuse([(libc::SYS_clone3, vec![])], libc::ENOSYS)?);
 
     // clone makes threads only; prctl, ioctl and prlimit64 take only what
-    // is listed; sockets only for network access, and only Internet ones.
+    // is listed; sockets only for network access, and only Internet ones;
+    // socket pairs only of Unix sockets.
     let mut clone = vec![SeccompRule::new(vec![masked(
         0,
         libc::CLONE_THREAD as u64,
@@ -258,6 +267,10 @@ pub(crate) fn programs(network: bool) -> Result<Vec<BpfProgram>, seccompiler::Ba
                 )?])?],
             ),
             (libc::SYS_socket, socket),
+            (
+                libc::SYS_socketpair,
+                vec![SeccompRule::new(none_of(0, PAIR_FAMILIES)?)?],
+            ),
         ],
         libc::EPERM,
     )?);
