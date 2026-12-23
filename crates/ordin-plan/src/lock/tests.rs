@@ -246,11 +246,11 @@ fn read_with(from: &str, to: &str) -> Error {
     assert!(text.contains(from), "{from}");
     let changed = text.replacen(from, to, 1);
     let value = json::parse(&changed).unwrap();
-    decode(&value).unwrap_err()
+    decode(&value, "").unwrap_err()
 }
 
 fn read_value(text: &str) -> Error {
-    decode(&json::parse(text).unwrap()).unwrap_err()
+    decode(&json::parse(text).unwrap(), "").unwrap_err()
 }
 
 #[test]
