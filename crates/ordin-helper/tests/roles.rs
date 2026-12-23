@@ -30,7 +30,7 @@ mod roles {
 
     use crate::server::{Ca, Reply, Server};
     use ordin_core::Digest;
-    use ordin_helper_api::fetch::{self, Answer, Request, Setup, Size};
+    use ordin_helper_api::fetch::{self, Answer, Request, Setup};
     use ordin_helper_api::{Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start};
 
     /// The helpers' launcher, or none where the kernel can't confine them,
@@ -141,14 +141,14 @@ mod roles {
 
     /// The file `bytes` would be in a repository: an object, by its digest,
     /// where `ordin-repo`'s layout puts it.
-    fn object(bytes: &[u8], size: Size) -> fetch::File {
+    fn object(bytes: &[u8], max: u64) -> fetch::File {
         let digest = Digest::blake3(bytes);
         let hex = digest.to_string().replacen("blake3:", "", 1);
         fetch::File {
             path: format!("objects/blake3/{}/{hex}", &hex[..2]),
             tag: "20261206T164012Z".to_owned(),
             digest,
-            size,
+            max,
         }
     }
 
@@ -174,7 +174,7 @@ mod roles {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (b"the first file".to_vec(), vec![7; 3 << 20]);
         for bytes in [&a, &b] {
-            let file = object(bytes, Size::AtMost(0));
+            let file = object(bytes, 0);
             let path = dir.path().join(&file.path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
@@ -183,15 +183,12 @@ mod roles {
         let mut helper = fetch_helper(&launcher, &[&mirror], &ca).unwrap();
         let held = ask(
             &mut helper,
-            vec![
-                object(&a, Size::Exactly(a.len() as u64)),
-                object(&b, Size::AtMost(4 << 20)),
-            ],
+            vec![object(&a, a.len() as u64), object(&b, 4 << 20)],
         )
         .unwrap();
         assert_eq!(held, [a.clone(), b]);
         // It goes on serving until ordind stops asking.
-        let held = ask(&mut helper, vec![object(&a, Size::AtMost(100))]).unwrap();
+        let held = ask(&mut helper, vec![object(&a, 100)]).unwrap();
         assert_eq!(held, [a]);
         helper.finish().unwrap();
     }
@@ -201,7 +198,7 @@ mod roles {
         let Some(launcher) = launcher() else { return };
         let ca = Ca::new();
         let right = b"the right bytes".to_vec();
-        let file = object(&right, Size::AtMost(100));
+        let file = object(&right, 100);
         let wrong = Server::start(&ca, |request| Reply::file(b"other bytes", request));
         let good = right.clone();
         let mirror = Server::start(&ca, move |request| Reply::file(&good, request));
@@ -221,10 +218,29 @@ mod roles {
     }
 
     #[test]
+    fn fetch_reads_no_more_than_a_file_may_be() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let bytes = vec![3; 1000];
+        let served = bytes.clone();
+        let mirror = Server::start(&ca, move |request| Reply::file(&served, request));
+        let mut helper = fetch_helper(&launcher, &[&mirror], &ca).unwrap();
+        // The right bytes, one more than it may read, are refused.
+        let Err(Error::Failed(why)) = ask(&mut helper, vec![object(&bytes, 999)]) else {
+            panic!("it should have failed");
+        };
+        assert!(why.contains(&mirror.url()), "{why}");
+        let mut helper = fetch_helper(&launcher, &[&mirror], &ca).unwrap();
+        let held = ask(&mut helper, vec![object(&bytes, 1000)]).unwrap();
+        assert_eq!(held, [bytes]);
+        helper.finish().unwrap();
+    }
+
+    #[test]
     fn fetch_fails_when_no_mirror_has_the_file() {
         let Some(launcher) = launcher() else { return };
         let ca = Ca::new();
-        let file = object(b"wanted", Size::AtMost(100));
+        let file = object(b"wanted", 100);
         let wrong = Server::start(&ca, |request| Reply::file(b"other bytes", request));
         let missing = Server::start(&ca, |_| Reply::status(404));
         let mut helper = fetch_helper(&launcher, &[&wrong, &missing], &ca).unwrap();
@@ -245,7 +261,7 @@ mod roles {
         let Some(launcher) = launcher() else { return };
         let ca = Ca::new();
         let bytes = b"behind another port".to_vec();
-        let file = object(&bytes, Size::AtMost(100));
+        let file = object(&bytes, 100);
         let allowed = Server::start(&ca, |_| Reply::status(404));
         let served = bytes.clone();
         let other = Server::start(&ca, move |request| Reply::file(&served, request));

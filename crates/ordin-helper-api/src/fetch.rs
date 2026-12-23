@@ -8,9 +8,9 @@
 //! each into a descriptor it is handed, a memfd that `ordind` seals before
 //! anyone else reads it. It holds no keys and no trusted state, and decides
 //! nothing about trust: whatever it returns is checked by the `verify`
-//! helper. The one check it makes itself is the digest and size a file is
-//! asked for with, so that a mirror that serves anything else is passed
-//! over for the next.
+//! helper. The one check it makes itself is the digest a file is asked
+//! for by, so that a mirror that serves anything else is passed over for
+//! the next; and it reads no more of a file than it may be.
 
 use std::path::{Path, PathBuf};
 
@@ -72,30 +72,11 @@ pub struct File {
     pub path: String,
     /// The tag of the registry image it is in, for an `oci://` mirror.
     pub tag: String,
-    /// Its BLAKE3 digest.
+    /// Its BLAKE3 digest, which fixes its bytes, and so its size.
     pub digest: Digest,
-    /// How large it is.
-    pub size: Size,
-}
-
-/// How large a file must be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Size {
-    /// Exactly this many bytes.
-    Exactly(u64),
-    /// No more than this many bytes.
-    AtMost(u64),
-}
-
-impl Size {
-    /// The most bytes it may be.
-    #[must_use]
-    pub fn max(self) -> u64 {
-        match self {
-            Self::Exactly(n) | Self::AtMost(n) => n,
-        }
-    }
+    /// The most bytes it may be: its size, where the index gives it. A
+    /// mirror that sends more is cut off there.
+    pub max: u64,
 }
 
 /// What a fetch helper answers.

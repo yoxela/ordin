@@ -14,7 +14,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use ordin_fetch::{Item, Options, Place, Remote, Url, Want};
-use ordin_helper_api::fetch::{self, Answer, Request, Setup, Size};
+use ordin_helper_api::fetch::{self, Answer, Request, Setup};
 use ordin_helper_api::{MAX_FDS, Session};
 
 /// Serves one session: its setup, then each request until `ordind` stops
@@ -102,32 +102,24 @@ fn write(out: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     out.flush()
 }
 
-/// What `ordin-fetch` is asked for `file`: it passes over a mirror whose
-/// bytes aren't the digest and size asked for.
+/// What `ordin-fetch` is asked for `file`: it reads no more than the file
+/// may be, and passes over a mirror whose bytes aren't the digest asked
+/// for.
 fn want(file: fetch::File) -> Want {
-    let (digest, size) = (file.digest, file.size);
+    let digest = file.digest;
     Want {
         path: file.path,
         place: Place {
             tag: file.tag,
             item: Item::Blob(digest),
         },
-        max: size.max(),
+        max: file.max,
         check: Arc::new(move |bytes: &[u8]| {
-            let length = bytes.len() as u64;
-            match size {
-                Size::Exactly(n) if length != n => {
-                    return Err(format!("is {length} bytes, not {n}"));
-                }
-                Size::AtMost(n) if length > n => {
-                    return Err(format!("is {length} bytes, more than {n}"));
-                }
-                _ => {}
+            if ordin_core::Digest::blake3(bytes) == digest {
+                Ok(())
+            } else {
+                Err(format!("isn't {digest}"))
             }
-            if ordin_core::Digest::blake3(bytes) != digest {
-                return Err(format!("isn't {digest}"));
-            }
-            Ok(())
         }),
     }
 }
