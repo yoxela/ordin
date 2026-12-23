@@ -240,9 +240,9 @@ pub fn run_store(args: &VerifyArgs) -> Result<(PathBuf, Verification)> {
         .as_deref()
         .unwrap_or(Path::new("/"))
         .join(crate::gc::STORE);
-    // Checking changes nothing, so it needs no fs-verity of its own.
-    let store = Store::open(&path, Verity::WhereSupported)
-        .with_context(|| format!("opening the store {}", path.display()))?;
+    // Checking changes nothing, so it needs no fs-verity of its own. Its
+    // errors name the store already.
+    let store = Store::open(&path, Verity::WhereSupported)?;
     let found = store
         .verify()
         .with_context(|| format!("checking the store {}", path.display()))?;

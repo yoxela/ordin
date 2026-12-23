@@ -470,7 +470,7 @@ fn small_files_are_read_and_checked() {
     let other = file_digests(b"not stored".as_slice()).unwrap();
     assert!(matches!(
         s.store.read_file(&other, 64),
-        Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
+        Err(Error::Io { cause, .. }) if cause.kind() == std::io::ErrorKind::NotFound
     ));
     // Its BLAKE3 must match too, not only the name it is found by.
     let wrong = ordin_tree::FileDigests {
@@ -517,8 +517,8 @@ fn files_of_any_size_are_copied_and_checked() {
     assert_eq!(copy, content);
     assert!(matches!(
         s.store.copy_file(&d, &mut Full),
-        Err(Error::Io { what, source }) if what.starts_with("copying objects/files/")
-            && source.kind() == std::io::ErrorKind::StorageFull
+        Err(Error::Io { what, cause }) if what.starts_with("copying objects/files/")
+            && cause.kind() == std::io::ErrorKind::StorageFull
     ));
     // The wrong algorithms are refused before anything is read.
     let wrong = ordin_tree::FileDigests {

@@ -709,11 +709,15 @@ fn a_leftover_staging_directory_or_a_linked_root_is_refused() {
         write_etc(&linked, &plan, &s.store, Owners::Leave),
         Err(Error::Write { what, .. }) if what.starts_with("opening ")
     ));
-    // Nor is a root that isn't there.
-    assert!(matches!(
-        write_etc(&r.join("none"), &plan, &s.store, Owners::Leave),
-        Err(Error::Write { what, .. }) if what.starts_with("opening ")
-    ));
+    // Nor is a root that isn't there. The message holds the cause, which
+    // isn't given again as its source.
+    let e = write_etc(&r.join("none"), &plan, &s.store, Owners::Leave).unwrap_err();
+    let Error::Write { what, cause } = &e else {
+        panic!("{e}")
+    };
+    assert!(what.starts_with("opening "), "{e}");
+    assert_eq!(e.to_string(), format!("{what}: {cause}"));
+    assert!(std::error::Error::source(&e).is_none());
 }
 
 #[test]

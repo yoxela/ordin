@@ -22,12 +22,12 @@ pub enum Error {
     #[error("{0}")]
     Repo(String),
     /// A package to publish couldn't be read, or failed its checks.
+    /// Its message holds its cause, which it doesn't also return as `source`.
     #[error("{file}: {error}")]
     Package {
         /// The file, as it was given.
         file: String,
         /// Why.
-        #[source]
         error: ordin_archive::ReadError,
     },
     /// A package was refused: unsigned, or another package already has its

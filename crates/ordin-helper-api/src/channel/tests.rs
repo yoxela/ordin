@@ -243,6 +243,15 @@ fn waiting_has_a_limit() {
 fn other_failures_name_what_was_being_done() {
     let error = failed("reading a frame", io::Error::from_raw_os_error(libc::EBADF));
     assert!(matches!(error, Error::Io("reading a frame", _)));
+    // The message holds the cause, which isn't given again as its source.
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "reading a frame: {}",
+            io::Error::from_raw_os_error(libc::EBADF)
+        )
+    );
+    assert!(std::error::Error::source(&error).is_none());
     assert!(matches!(
         failed("x", io::Error::from(io::ErrorKind::ConnectionReset)),
         Error::Closed

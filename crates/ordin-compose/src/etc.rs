@@ -378,7 +378,7 @@ pub enum Owners {
 fn failed(what: impl Into<String>, errno: Errno) -> Error {
     Error::Write {
         what: what.into(),
-        source: errno.into(),
+        cause: errno.into(),
     }
 }
 

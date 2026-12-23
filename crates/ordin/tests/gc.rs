@@ -107,22 +107,22 @@ mod gc {
     #[test]
     fn a_root_without_a_store_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
+        // Said once, with its cause once: the store names itself, so
+        // nothing adds its name again, and the cause isn't repeated.
+        let said = format!(
+            "opening the store {}: {}",
+            dir.path().join("var/lib/ordin").display(),
+            std::io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error())
+        );
         let o = ordin(dir.path(), &["--json"]);
         assert_eq!(o.status.code(), Some(1));
         let v = json(&o);
-        assert!(
-            v["error"]
-                .as_str()
-                .unwrap()
-                .starts_with("opening the store "),
-            "{v}"
-        );
+        assert_eq!(v["error"], said, "{v}");
         let o = ordin(dir.path(), &[]);
         assert_eq!(o.status.code(), Some(1));
-        assert!(
-            String::from_utf8(o.stderr)
-                .unwrap()
-                .contains("ordin: error: opening the store")
+        assert_eq!(
+            String::from_utf8(o.stderr).unwrap(),
+            format!("ordin: error: {said}\n")
         );
     }
 }

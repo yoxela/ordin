@@ -96,9 +96,9 @@ pub struct Imported {
 /// Why a package wasn't imported.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The package couldn't be read, or isn't intact.
+    /// The package couldn't be read, or isn't intact. Its message holds its cause, which it doesn't also return as `source`.
     #[error("the package {0}")]
-    Package(#[source] ReadError),
+    Package(ReadError),
     /// The package has no signature at all.
     #[error("the package isn't signed")]
     Unsigned,

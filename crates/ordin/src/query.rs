@@ -25,9 +25,9 @@ use crate::cli::{ListArgs, OwnsArgs, StatusArgs};
 /// Opens the store of the system at `root`, to read.
 pub(crate) fn open(root: &Path) -> Result<Store> {
     let path = root.join(crate::gc::STORE);
-    // Reading changes nothing, so it needs no fs-verity of its own.
-    Store::open(&path, Verity::WhereSupported)
-        .with_context(|| format!("opening the store {}", path.display()))
+    // Reading changes nothing, so it needs no fs-verity of its own. Its
+    // errors name the store already.
+    Ok(Store::open(&path, Verity::WhereSupported)?)
 }
 
 /// The signatures the store keeps beside the manifest `package`: by key,

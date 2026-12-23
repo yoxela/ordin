@@ -136,13 +136,13 @@ pub enum LintError {
     /// A file was read that no facet holds.
     #[error("{0} is in no facet")]
     NotInPackage(TreePath),
-    /// A temporary copy of an ELF file failed.
-    #[error("a temporary copy of {path}: {source}")]
+    /// A temporary copy of an ELF file failed. Its message holds its cause, which it doesn't also return as `source`.
+    #[error("a temporary copy of {path}: {cause}")]
     Temp {
         /// The file.
         path: TreePath,
         /// Why.
-        source: io::Error,
+        cause: io::Error,
     },
 }
 
@@ -222,9 +222,9 @@ impl<R: Read + Seek> Package<'_, R> {
         let mut sink = Sink::default();
         self.reader
             .read_file(facet, table, self.index, path, file, &mut sink)?;
-        sink.finish().map_err(|source| LintError::Temp {
+        sink.finish().map_err(|cause| LintError::Temp {
             path: path.clone(),
-            source,
+            cause,
         })
     }
 }
@@ -903,5 +903,19 @@ mod tests {
         };
         assert_eq!(e.to_string(), "/usr/bin/a is in no facet");
         assert!(matches!(package.failed, Some(LintError::NotInPackage(_))));
+    }
+
+    #[test]
+    fn a_failed_copy_holds_its_cause_once() {
+        let path: TreePath = "/usr/bin/x".parse().unwrap();
+        let e = LintError::Temp {
+            path,
+            cause: io::Error::other("the disk is full"),
+        };
+        assert_eq!(
+            e.to_string(),
+            "a temporary copy of /usr/bin/x: the disk is full"
+        );
+        assert!(std::error::Error::source(&e).is_none());
     }
 }

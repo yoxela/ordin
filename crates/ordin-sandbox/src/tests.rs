@@ -174,8 +174,19 @@ fn errors_say_what_failed() {
         )
     );
     assert!(
-        matches!(&failed, Error::Step { source, .. } if source.raw_os_error() == Some(libc::EPERM))
+        matches!(&failed, Error::Step { cause, .. } if cause.raw_os_error() == Some(libc::EPERM))
     );
+    // Each message holds its cause, which isn't given again as its source.
+    assert!(std::error::Error::source(&failed).is_none());
+    let status = Error::Status(io::Error::from_raw_os_error(libc::EACCES));
+    assert_eq!(
+        status.to_string(),
+        format!(
+            "reading /proc/self/status: {}",
+            io::Error::from_raw_os_error(libc::EACCES)
+        )
+    );
+    assert!(std::error::Error::source(&status).is_none());
     assert_eq!(
         Error::Threads(3).to_string(),
         "the process has 3 threads, and must have one to be confined"

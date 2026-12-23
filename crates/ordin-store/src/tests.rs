@@ -348,6 +348,11 @@ fn content_other_than_expected_is_never_placed() {
         .add_file(&d, |_: &mut Content| Err(io::Error::other("source failed")))
         .unwrap_err();
     assert_eq!(e.to_string(), "writing the content failed: source failed");
+    // The message holds the cause, so the cause isn't given again.
+    assert!(std::error::Error::source(&e).is_none());
+    let io = Error::io("reading x", io::Error::other("it broke"));
+    assert_eq!(io.to_string(), "reading x: it broke");
+    assert!(std::error::Error::source(&io).is_none());
     let e = st.add_file(&d, writing(b"expec")).unwrap_err();
     assert!(matches!(e, Error::Mismatch(_)), "{e}");
     assert!(!file_path(&s.path, &d).exists());

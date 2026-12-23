@@ -827,6 +827,11 @@ mod publish {
         let damaged = repo.add("damaged.ordin", &bytes);
         let e = repo.publish(&[good, damaged], 1).unwrap_err();
         assert!(matches!(e, Error::Package { .. }), "{e}");
+        // The message holds the cause, which isn't given again as its source.
+        if let Error::Package { file, error, .. } = &e {
+            assert_eq!(e.to_string(), format!("{file}: {error}"));
+        }
+        assert!(std::error::Error::source(&e).is_none());
         let missing = repo.packages.join("missing.ordin");
         let e = repo.publish(&[missing], 1).unwrap_err();
         assert!(matches!(e, Error::Io { .. }), "{e}");
