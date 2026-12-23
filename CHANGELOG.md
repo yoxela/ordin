@@ -13,6 +13,11 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- ORD-430, part 2 (in progress): the helpers' roles.
+  - `ordin-helper`'s first role, `fetch`, in the network kind of sandbox: it reads files from a repository's mirrors over HTTPS, as `ordin-fetch` does, and writes each into a memory file `ordind` hands it. It holds no keys and no trusted state, and decides nothing about trust: it checks only that each file has the BLAKE3 digest asked for and is no larger than the most it may be, and it reaches only its mirrors' ports. `ordin-helper-api`'s `fetch` module holds its messages, and the name-lookup files it may read (`/etc/hosts`, `/etc/resolv.conf` and the like).
+  - `ordin-config`, a new layer-0 crate: the reader for `/etc/ordin/repository.toml`, where a host takes its packages from. It holds the repository's URL, the root it is pinned to, its mirrors, the files beneath `/etc/ordin/auth/` that hold what it is read with, and an optional repository of updates, read without credentials. It refuses unknown keys, URLs with a login, query or fragment in them, pins other than SHA-256, credential paths outside `/etc/ordin/auth/` or with `.`, `..` or doubled `/` in them, and credentials of the wrong kind for the URL, naming the line and column. `crates/ordin-config/REPOSITORY.md` documents the file.
+  - Fuzz target `repository_config_parse`.
+
 - ORD-430, part 1: the plan format, in `ordin-plan`.
   - `Plan`: what a change would do to a host. It holds what was asked for (install, remove or update), its scope (`system`), the generation it starts from, the lock it would install, how each package changes, the repository it was checked against (its URL, the versions of its TUF roles and its snapshot, and the same for an updates repository), and when it expires. It is canonical JSON with a strict reader, and its identity is the BLAKE3 digest of its bytes. `crates/ordin-plan/PLAN.md` documents every field.
   - `diff` lists how two locks' packages differ, by name: each package added, removed, or changed in its version, machine, manifest or facets.
@@ -293,6 +298,9 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 - ORD-210: `cargo xtask solve-sample [--update]` converts a pinned Debian trixie index (checked by SHA-256, decompressed with `xz`) into the solver's real test data, `crates/ordin-solve/tests/data/trixie-server.jsonl`. CI checks the committed file on every pull request.
 
 ### Changed
+
+- ORD-430: the helpers' seccomp filter allows `socketpair` for Unix sockets only, in every kind of sandbox; any other family is refused with `EPERM`. tokio's signal driver makes one on start, and every Cargo build of the workspace turns that driver on in `ordin-helper`. A Unix socket pair connects the process only to itself.
+- CI prints the kernel's records of each call a seccomp filter killed a process for, when a test job fails.
 
 - A manifest's `updates.removes` lists *tree paths*, as a tree holds them, not the narrower `file:` path grammar, so an update can remove any path its base has: one with a space, brackets, `= ! < > ~` or a non-ASCII letter, for example. The manifest stays at format 1. Every manifest valid before is valid still, except one listing a path over 4,095 bytes or with a name over 255 bytes, which no tree can hold; Ordin 0.1.1 refuses a manifest listing one of the paths now allowed, and can't install updates anyway. `ordin-manifest` now depends on `ordin-tree` (both layer 0), and `ordin-pack`'s `PackError::Removes` is gone.
 - resolvo 0.13.0, in the workspace and the fuzz targets. It fixes resolvo#316, where a conditional requirement could be dropped after backtracking (resolvo#347), and changes how conditions are encoded (resolvo#351). `ordin-solve` still checks every lock and solves again without resolvo's conditions if one fails, as it has since ORD-210, and keeps its condition proxies and the 64-group bound. resolvo's conflict graph now gives each requirement with its condition; `ordin-solve`'s explanations take the requirement from it and still show each `if` from the package's own expressions, so they read as before. Every lock of the pinned Debian sample is the same package for package, and no explanation changed.

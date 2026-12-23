@@ -1896,6 +1896,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordin-config"
+version = "0.1.1"
+dependencies = [
+ "ordin-core",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "ordin-core"
 version = "0.1.1"
 dependencies = [

@@ -1345,6 +1345,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordin-config"
+version = "0.1.1"
+dependencies = [
+ "ordin-core",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "ordin-core"
 version = "0.1.1"
 dependencies = [
@@ -1391,6 +1400,7 @@ dependencies = [
  "ordin-archive",
  "ordin-cache",
  "ordin-composefs",
+ "ordin-config",
  "ordin-core",
  "ordin-depexpr",
  "ordin-fetch",
@@ -1413,6 +1423,7 @@ dependencies = [
 name = "ordin-helper-api"
 version = "0.1.1"
 dependencies = [
+ "ordin-core",
  "ordin-sandbox",
  "rustix",
  "serde",
