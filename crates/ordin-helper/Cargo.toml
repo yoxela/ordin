@@ -16,7 +16,19 @@ name = "ordin-helper"
 path = "src/main.rs"
 
 [dependencies]
+ordin-core = { path = "../ordin-core" }
+ordin-fetch = { path = "../ordin-fetch" }
 ordin-helper-api = { path = "../ordin-helper-api" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+ordin-sandbox = { path = "../ordin-sandbox" }
+# Only the test server's.
+rcgen.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+rustls.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

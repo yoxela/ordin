@@ -18,6 +18,7 @@
 //! is ended.
 
 mod channel;
+pub mod fetch;
 pub mod frame;
 mod launch;
 mod message;

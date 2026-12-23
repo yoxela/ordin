@@ -12,6 +12,7 @@ publish.workspace = true
 layer = 1
 
 [dependencies]
+ordin-core = { path = "../ordin-core" }
 ordin-sandbox = { path = "../ordin-sandbox" }
 rustix = { workspace = true, features = ["net", "process"] }
 serde = { workspace = true, features = ["derive"] }

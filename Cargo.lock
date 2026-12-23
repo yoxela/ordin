@@ -1946,7 +1946,16 @@ dependencies = [
 name = "ordin-helper"
 version = "0.1.1"
 dependencies = [
+ "ordin-core",
+ "ordin-fetch",
  "ordin-helper-api",
+ "ordin-sandbox",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -1954,6 +1963,7 @@ name = "ordin-helper-api"
 version = "0.1.1"
 dependencies = [
  "libc",
+ "ordin-core",
  "ordin-sandbox",
  "rustix",
  "serde",
