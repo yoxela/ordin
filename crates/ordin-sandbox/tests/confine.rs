@@ -328,6 +328,29 @@ mod probe {
                     .map_err(io::Error::from),
             ),
         );
+        // By relative path, as code that works by path does: the directory
+        // is the working directory.
+        say("path-mkdir", outcome(fs::create_dir("by-path")));
+        say("path-write", outcome(fs::write("by-path/kept", b"kept")));
+        say(
+            "path-read",
+            outcome(fs::read("by-path/kept").and_then(|bytes| {
+                if bytes == b"kept" {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!("read {bytes:?}")))
+                }
+            })),
+        );
+        say(
+            "path-write-gone",
+            outcome(fs::write("by-path/gone", b"gone")),
+        );
+        say("path-remove", outcome(fs::remove_file("by-path/gone")));
+        say(
+            "path-above",
+            outcome(fs::write("../escaped-by-path", b"out")),
+        );
         say("store", outcome(File::create(store.join("object"))));
         say("socket", outcome(TcpStream::connect("127.0.0.1:9")));
     }
@@ -558,6 +581,22 @@ mod cases {
         assert_eq!(ran.get("mkdir"), "ok");
         assert_eq!(ran.get("remove"), "ok");
         assert_eq!(ran.get("above"), err(libc::EACCES));
+        for by_path in [
+            "path-mkdir",
+            "path-write",
+            "path-read",
+            "path-write-gone",
+            "path-remove",
+        ] {
+            assert_eq!(ran.get(by_path), "ok", "{by_path}");
+        }
+        assert_eq!(ran.get("path-above"), err(libc::EACCES));
+        assert_eq!(
+            must(fs::read(into.join("by-path/kept")), "the file"),
+            b"kept"
+        );
+        assert!(!into.join("by-path/gone").exists());
+        assert!(!dir.path().join("escaped-by-path").exists());
         assert_eq!(ran.get("store"), err(libc::ENOENT));
         assert_eq!(ran.get("socket"), err(libc::EPERM));
         assert!(into.join("sub").is_dir());

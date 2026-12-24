@@ -300,6 +300,7 @@ All notable changes to Ordin are recorded here. The format follows [Keep a Chang
 
 ### Changed
 
+- ORD-430: a helper that writes into a directory starts in it: `ordin_sandbox::enter` makes the directory the working directory, before Landlock and seccomp, so code that works by path works there by relative path. Landlock still allows nothing outside it, `..` included, and no system call is added to the filter.
 - ORD-430: the helpers' seccomp filter allows `socketpair` for Unix sockets only, in every kind of sandbox; any other family is refused with `EPERM`. tokio's signal driver makes one on start, and every Cargo build of the workspace turns that driver on in `ordin-helper`. A Unix socket pair connects the process only to itself.
 - CI prints the kernel's records of each call a seccomp filter killed a process for, when a test job fails.
 

@@ -106,7 +106,8 @@ pub enum Kind<'a> {
         read: &'a [&'a Path],
     },
     /// Make, write, read and remove files and directories beneath this
-    /// directory.
+    /// directory, which becomes the working directory, so that relative
+    /// paths name what is beneath it.
     WriteInto(BorrowedFd<'a>),
 }
 
@@ -218,6 +219,13 @@ pub fn enter(profile: &Profile<'_>) -> Result<(), Error> {
     namespaces(network)?;
     if !network {
         empty_root()?;
+    }
+    if let Kind::WriteInto(dir) = profile.kind {
+        // Its directory isn't in the empty root, so code that works by path
+        // works there by relative path. Landlock, below, allows nothing
+        // outside it, `..` included, as it would through the descriptor.
+        rustix::process::fchdir(dir)
+            .map_err(|e| step("moving into the directory it may write into")(errno(e)))?;
     }
     drop_capabilities()?;
     limits(&profile.limits)?;
