@@ -29,7 +29,6 @@ use std::path::{Path, PathBuf};
 
 use ordin_archive::MAX_LICENSE_TEXT;
 use ordin_core::{Algorithm, Digest, Facet};
-use ordin_fetch::Remote;
 use ordin_manifest::Manifest;
 use ordin_sign::TrustedRoot;
 use ordin_tree::chunk::ChunkIndex;
@@ -44,6 +43,7 @@ use crate::index::{Entry, IndexFile, Shard, shard_of};
 use crate::layout::{METADATA, RepoPath, SNAPSHOTS};
 use crate::publish::run;
 use crate::remote::{Fetcher, PassedOver};
+use crate::transport::Transport;
 use crate::verify::{
     Checked, Depth, Signed, check_package, check_snapshot, load_shard, read_current, refused,
     signed_objects,
@@ -156,7 +156,7 @@ impl<'a> Snapshot<'a> {
     /// used, the index file or the grants break their format, or
     /// `downloads` can't be used.
     pub fn open(
-        remote: &'a Remote,
+        remote: &'a dyn Transport,
         downloads: Option<&Path>,
         state: &Path,
         pin: &RootPin,

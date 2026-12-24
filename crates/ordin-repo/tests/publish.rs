@@ -3246,6 +3246,7 @@ mod publish {
             use std::time::Duration;
 
             mod snapshot;
+            mod transport;
 
             /// A host, which keeps its trusted state and downloads.
             struct Host {
@@ -3273,7 +3274,7 @@ mod publish {
 
                 fn check_to(
                     &self,
-                    remote: &Remote,
+                    remote: &dyn ordin_repo::Transport,
                     downloads: Option<&Path>,
                 ) -> Result<Checked, Error> {
                     ordin_repo::verify_remote(

@@ -17,13 +17,14 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ordin_fetch::{Remote, Want};
+use ordin_fetch::Want;
 use ordin_tuf::{Current, Freshness, RootPin, Source, Verified};
 use tokio::runtime::Runtime;
 
 use crate::Error;
 use crate::files::{Holder, Needed, read};
 use crate::layout::{CHUNKS, LOCK, METADATA, SNAPSHOTS, TEMP_PREFIX};
+use crate::transport::Transport;
 
 /// A mirror passed over for another, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,7 +146,7 @@ pub(crate) fn runtime() -> Result<Runtime, Error> {
 /// Fetches a remote repository's files to a directory as they are needed.
 #[derive(Debug)]
 pub(crate) struct Fetcher<'a> {
-    remote: &'a Remote,
+    remote: &'a dyn Transport,
     downloads: Downloads,
     /// Every request runs on this one: connections are kept open between
     /// them, and end with it.
@@ -153,8 +154,9 @@ pub(crate) struct Fetcher<'a> {
 }
 
 impl<'a> Fetcher<'a> {
-    /// Fetches from `remote` to `downloads`, or to a temporary directory.
-    pub(crate) fn new(remote: &'a Remote, downloads: Option<&Path>) -> Result<Self, Error> {
+    /// Fetches through `remote` to `downloads`, or to a temporary
+    /// directory.
+    pub(crate) fn new(remote: &'a dyn Transport, downloads: Option<&Path>) -> Result<Self, Error> {
         let downloads = Downloads::open(downloads)?;
         Ok(Self {
             remote,
@@ -194,11 +196,13 @@ impl<'a> Fetcher<'a> {
                 }
             })
             .collect();
-        self.runtime
-            .block_on(self.remote.files(wants, |n, bytes| match missing.get(n) {
-                Some((_, needed)) => self.downloads.write(needed, &bytes),
-                None => Ok(()),
-            }))
+        // What is written is checked again whenever it is read, so a
+        // transport that brings the wrong bytes is refused then.
+        let mut each = |n: usize, bytes: Vec<u8>| match missing.get(n) {
+            Some((_, needed)) => self.downloads.write(needed, &bytes),
+            None => Ok(()),
+        };
+        self.runtime.block_on(self.remote.files(wants, &mut each))
     }
 
     /// Removes the chunks of the package just read from a temporary
@@ -265,7 +269,7 @@ impl<'a> Fetcher<'a> {
                     .join(&format!("{dir}/"))
                     .map_err(|e| Error::Repo(format!("{mirror}{dir}/: {e}")))
             };
-            let fetch = Arc::new(self.remote.metadata(&mirror));
+            let fetch = self.remote.metadata(&mirror);
             let source = Source::remote(url(METADATA)?, url(SNAPSHOTS)?, fetch)?;
             let refreshed = async {
                 let verified = ordin_tuf::refresh(&source, state, pin, freshness).await?;
@@ -305,6 +309,8 @@ fn passed_over(failed: &[(String, Error)]) -> Vec<PassedOver> {
 
 #[cfg(test)]
 mod tests {
+    use ordin_fetch::Remote;
+
     use super::*;
 
     #[test]

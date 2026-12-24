@@ -12,7 +12,6 @@ use std::path::Path;
 use jiff::Timestamp;
 use ordin_core::Digest;
 use ordin_core::json::{self, Value};
-use ordin_fetch::Remote;
 use ordin_sign::{Bundle, Signature, TrustedRoot};
 use ordin_tuf::{Current, Freshness, RootPin, Source, Stale, Verified, Versions};
 use ordin_version::Version;
@@ -26,6 +25,7 @@ use crate::layout::{METADATA, RepoPath, SNAPSHOTS};
 use crate::publish::{format_error, run};
 use crate::remote::{Fetcher, PassedOver};
 use crate::snapshot::Snapshot;
+use crate::transport::Transport;
 
 /// What [`verify`] checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,7 +136,7 @@ pub fn verify(
 /// right bytes of a file, or `downloads` isn't a directory of this user's
 /// that no one else can write to, or is in use.
 pub fn verify_remote(
-    remote: &Remote,
+    remote: &dyn Transport,
     downloads: Option<&Path>,
     state: &Path,
     pin: &RootPin,

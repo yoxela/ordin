@@ -32,6 +32,7 @@ mod push;
 mod remote;
 mod served;
 mod snapshot;
+mod transport;
 mod verify;
 
 pub use deep::ContentCount;
@@ -58,4 +59,5 @@ pub use push::{Pushed, Target, check_target, push};
 pub use remote::PassedOver;
 pub use served::{MAX_OBJECT, MAX_SERVED_PATH, Served};
 pub use snapshot::{Contents as PackageContents, Key, Package, Snapshot};
+pub use transport::{Each, Pending, Transport};
 pub use verify::{Checked, Depth, verify, verify_remote};
