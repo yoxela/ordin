@@ -33,7 +33,7 @@ use ordin_manifest::Manifest;
 use ordin_sign::TrustedRoot;
 use ordin_tree::chunk::ChunkIndex;
 use ordin_tree::{File, Tree, TreePath};
-use ordin_tuf::{Current, Freshness, RootPin, Source, Stale, Verified};
+use ordin_tuf::{Current, Freshness, RootPin, Source, Stale, Verified, Versions};
 
 use crate::Error;
 use crate::deep::{At, read_file};
@@ -239,6 +239,13 @@ impl<'a> Snapshot<'a> {
     #[must_use]
     pub fn package_count(&self) -> u64 {
         self.index.packages
+    }
+
+    /// The versions of the top-level TUF roles the refresh verified,
+    /// which a host records so that they never go back.
+    #[must_use]
+    pub fn versions(&self) -> Versions {
+        self.verified.versions()
     }
 
     /// Each role whose metadata had expired, accepted only because stale

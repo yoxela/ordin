@@ -1955,10 +1955,13 @@ dependencies = [
 name = "ordin-helper"
 version = "0.1.1"
 dependencies = [
+ "jiff",
  "ordin-core",
  "ordin-fetch",
  "ordin-helper-api",
+ "ordin-repo",
  "ordin-sandbox",
+ "ordin-sign",
  "ordin-tuf",
  "rcgen",
  "rustix",

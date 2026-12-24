@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+//! The messages of the `verify` role (ORD-430), and the relay between it
+//! and a `fetch` helper.
+//!
+//! A verify helper checks a repository as a host must: the TUF refresh
+//! from the pinned root, the snapshot, the index shards a request reaches,
+//! and the packages chosen. It writes only into the scratch directory
+//! `ordind` hands it, which holds a copy of the host's trusted state; it
+//! has no network. Whatever it needs from the repository it asks for with
+//! [`Answer::Fetch`], which `ordind` gives to a fetch helper, and answers
+//! with [`Request::Fetched`], the files in sealed memfds. [`relay`] does
+//! that, for `ordind` and for tests alike.
+//!
+//! Nothing the fetch helper brings is trusted: the verify helper checks it
+//! all. Nor does `ordind` read what the two pass between them, beyond
+//! counting the files.
+
+use std::os::fd::{AsFd, OwnedFd};
+
+use ordin_core::Digest;
+use rustix::fs::{MemfdFlags, SealFlags};
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Helper, MAX_FDS, fetch};
+
+/// The role's name.
+pub const ROLE: &str = "verify";
+
+/// Where, beneath its directory, a verify helper keeps the trusted state,
+/// which `ordind` copies in before and takes back after.
+pub const STATE: &str = "state";
+
+/// Where, beneath its directory, a verify helper keeps what it fetched.
+pub const DOWNLOADS: &str = "downloads";
+
+/// The first message after [`Ready`](crate::Ready): what to check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    /// The repository.
+    pub repository: Repository,
+    /// Whether metadata that has expired may be used, if no mirror has
+    /// any that hasn't.
+    pub allow_stale: bool,
+    /// The sigstore trusted root packages' bundles are checked against,
+    /// as JSON; none is sigstore's public-good one.
+    pub trusted_root: Option<String>,
+}
+
+/// A repository, as the verify helper knows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repository {
+    /// The root it is trusted from: the SHA-256 digest of one root
+    /// version's exact bytes.
+    pub pin: Digest,
+}
+
+/// What `ordind` sends a verify helper.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    /// Refresh the trusted state and open the current snapshot: answered
+    /// with [`Answer::Opened`]. It comes first, once.
+    Open,
+    /// The fetch helper's answer to the helper's last [`Answer::Fetch`],
+    /// with the memfds it wrote, sealed.
+    Fetched(fetch::Answer),
+}
+
+/// What a verify helper sends `ordind`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Answer {
+    /// Not an answer yet: ask the fetch helper this, and send back what it
+    /// says with [`Request::Fetched`].
+    Fetch(fetch::Request),
+    /// The snapshot opened.
+    Opened(Opened),
+}
+
+/// The current snapshot, as a refresh verified it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opened {
+    /// Its name.
+    pub snapshot: String,
+    /// The SHA-256 digest of its index file.
+    pub index: Digest,
+    /// The versions of the TUF roles that verified, which `ordind` keeps,
+    /// and never lets go back.
+    pub versions: Versions,
+    /// Each role whose metadata had expired, if expired metadata was
+    /// allowed.
+    pub stale: Vec<String>,
+    /// The mirrors passed over, and why.
+    pub passed_over: Vec<PassedOver>,
+}
+
+/// The versions of a repository's TUF roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Versions {
+    /// `root`.
+    pub root: u64,
+    /// `targets`.
+    pub targets: u64,
+    /// `snapshot`.
+    pub snapshot: u64,
+    /// `timestamp`.
+    pub timestamp: u64,
+}
+
+/// A mirror whose metadata couldn't be used, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassedOver {
+    /// The mirror.
+    pub mirror: String,
+    /// Why.
+    pub why: String,
+}
+
+/// How many memfds the fetch helper is handed for `request`.
+fn files_for(request: &fetch::Request) -> usize {
+    match request {
+        fetch::Request::Files(files) => files.len(),
+        fetch::Request::Metadata { .. } => 1,
+        fetch::Request::Mirrors | fetch::Request::Rank | fetch::Request::Distrust { .. } => 0,
+    }
+}
+
+/// How many of the memfds the fetch helper was handed hold something, by
+/// its `answer`: those are handed on.
+fn written(answer: &fetch::Answer, handed: usize) -> usize {
+    match answer {
+        fetch::Answer::Files(_) => handed,
+        fetch::Answer::Metadata(Some(_)) => 1,
+        fetch::Answer::Metadata(None) | fetch::Answer::Mirrors(_) | fetch::Answer::Failed(_) => 0,
+    }
+}
+
+/// A memfd the fetch helper writes one file into.
+fn memfd() -> Result<OwnedFd, Error> {
+    rustix::fs::memfd_create(
+        "ordin-fetched",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .map_err(|e| Error::Io("making a memfd", e.into()))
+}
+
+/// Seals `fd`, so that nobody can change what it holds from now on.
+fn seal(fd: &OwnedFd) -> Result<(), Error> {
+    let seals = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
+    rustix::fs::fcntl_add_seals(fd, seals).map_err(|e| Error::Io("sealing a memfd", e.into()))
+}
+
+/// Sends `request` to the verify helper, and relays each of its asks to
+/// the fetch helper, until it answers.
+///
+/// Each file the fetch helper is asked for gets a memfd of its own, which
+/// is sealed before the verify helper is handed it.
+///
+/// # Errors
+///
+/// Either helper failed, ended or sent something malformed, or a memfd
+/// couldn't be made or sealed. A verify helper that asks for more files
+/// at once than a frame can hand on is malformed.
+pub fn relay(verify: &mut Helper, fetch: &mut Helper, request: &Request) -> Result<Answer, Error> {
+    verify.send(request, &[])?;
+    loop {
+        let (answer, _): (Answer, Vec<OwnedFd>) = verify.recv(0)?;
+        let Answer::Fetch(ask) = answer else {
+            return Ok(answer);
+        };
+        let count = files_for(&ask);
+        if count > MAX_FDS {
+            return Err(Error::Descriptors(format!(
+                "the verify helper asked for {count} files at once, and at most {MAX_FDS} are"
+            )));
+        }
+        let fds = (0..count).map(|_| memfd()).collect::<Result<Vec<_>, _>>()?;
+        let lent: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
+        fetch.send(&ask, &lent)?;
+        let (fetched, _): (fetch::Answer, Vec<OwnedFd>) = fetch.recv(0)?;
+        let handed = &fds[..written(&fetched, count)];
+        for fd in handed {
+            seal(fd)?;
+        }
+        let lent: Vec<_> = handed.iter().map(AsFd::as_fd).collect();
+        verify.send(&Request::Fetched(fetched), &lent)?;
+    }
+}
+
+#[cfg(test)]
+mod tests;

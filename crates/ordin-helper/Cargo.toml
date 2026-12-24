@@ -19,11 +19,14 @@ path = "src/main.rs"
 ordin-core = { path = "../ordin-core" }
 ordin-fetch = { path = "../ordin-fetch" }
 ordin-helper-api = { path = "../ordin-helper-api" }
+ordin-repo = { path = "../ordin-repo" }
+ordin-sign = { path = "../ordin-sign" }
 ordin-tuf = { path = "../ordin-tuf" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+jiff.workspace = true
 ordin-sandbox = { path = "../ordin-sandbox" }
 # Only the test server's.
 rcgen.workspace = true

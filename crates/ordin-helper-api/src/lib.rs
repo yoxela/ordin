@@ -23,6 +23,7 @@ pub mod frame;
 mod launch;
 mod message;
 mod serve;
+pub mod verify;
 
 use std::io;
 use std::path::PathBuf;

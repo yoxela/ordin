@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The Ordin Authors
+
+use super::*;
+
+fn pin() -> Digest {
+    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
+    let setup = Setup {
+        repository: Repository { pin: pin() },
+        allow_stale: false,
+        trusted_root: None,
+    };
+    let text = serde_json::to_string(&setup).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            r#"{{"repository":{{"pin":"{}"}},"allow_stale":false,"trusted_root":null}}"#,
+            pin()
+        )
+    );
+    assert_eq!(serde_json::from_str::<Setup>(&text).unwrap(), setup);
+    let extra = text.replacen(r#""allow_stale""#, r#""mirrors":[],"allow_stale""#, 1);
+    assert!(serde_json::from_str::<Setup>(&extra).is_err());
+
+    for (request, text) in [
+        (Request::Open, r#""open""#.to_owned()),
+        (
+            Request::Fetched(fetch::Answer::Metadata(None)),
+            r#"{"fetched":{"metadata":null}}"#.to_owned(),
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&request).unwrap(), text);
+        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+    }
+    let opened = Answer::Opened(Opened {
+        snapshot: "20261223T180000Z".to_owned(),
+        index: pin(),
+        versions: Versions {
+            root: 1,
+            targets: 2,
+            snapshot: 3,
+            timestamp: 4,
+        },
+        stale: vec!["timestamp".to_owned()],
+        passed_over: vec![PassedOver {
+            mirror: "https://a.example/".to_owned(),
+            why: "no".to_owned(),
+        }],
+    });
+    let text = serde_json::to_string(&opened).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            r#"{{"opened":{{"snapshot":"20261223T180000Z","index":"{}","versions":{{"root":1,"targets":2,"snapshot":3,"timestamp":4}},"stale":["timestamp"],"passed_over":[{{"mirror":"https://a.example/","why":"no"}}]}}}}"#,
+            pin()
+        )
+    );
+    assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), opened);
+    let ask = Answer::Fetch(fetch::Request::Rank);
+    assert_eq!(serde_json::to_string(&ask).unwrap(), r#"{"fetch":"rank"}"#);
+}
+
+#[test]
+fn each_file_asked_for_gets_a_memfd_and_only_written_ones_are_handed_on() {
+    let file = fetch::File {
+        path: "objects/blake3/ab/cd".to_owned(),
+        tag: String::new(),
+        digest: Digest::blake3(b"x"),
+        max: 1,
+    };
+    let metadata = fetch::Request::Metadata {
+        mirror: "https://a.example/".to_owned(),
+        path: "metadata/timestamp.json".to_owned(),
+    };
+    for (request, count) in [
+        (
+            fetch::Request::Files(vec![file.clone(), file.clone(), file]),
+            3,
+        ),
+        (fetch::Request::Files(Vec::new()), 0),
+        (metadata, 1),
+        (fetch::Request::Mirrors, 0),
+        (fetch::Request::Rank, 0),
+        (
+            fetch::Request::Distrust {
+                mirror: "https://a.example/".to_owned(),
+            },
+            0,
+        ),
+    ] {
+        assert_eq!(files_for(&request), count, "{request:?}");
+    }
+    for (answer, handed, count) in [
+        (fetch::Answer::Files(vec![1, 2]), 2, 2),
+        (fetch::Answer::Metadata(Some(3)), 1, 1),
+        (fetch::Answer::Metadata(None), 1, 0),
+        (fetch::Answer::Failed("no".to_owned()), 2, 0),
+        (fetch::Answer::Mirrors(Vec::new()), 0, 0),
+    ] {
+        assert_eq!(written(&answer, handed), count, "{answer:?}");
+    }
+}
+
+#[test]
+fn a_sealed_memfd_cant_be_changed() {
+    use std::io::Write;
+    let fd = memfd().unwrap();
+    let mut file = std::fs::File::from(fd.try_clone().unwrap());
+    file.write_all(b"kept").unwrap();
+    seal(&fd).unwrap();
+    assert!(file.write_all(b"more").is_err());
+    assert!(file.set_len(0).is_err());
+    assert!(file.set_len(100).is_err());
+    let seals = rustix::fs::fcntl_get_seals(&fd).unwrap();
+    assert!(
+        seals.contains(SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE)
+    );
+}

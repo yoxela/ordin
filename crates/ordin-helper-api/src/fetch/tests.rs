@@ -43,6 +43,7 @@ fn a_request_reads_back_and_refuses_what_it_doesnt_know() {
 #[test]
 fn every_request_and_answer_has_one_form() {
     let requests = [
+        (Request::Mirrors, r#""mirrors""#),
         (Request::Rank, r#""rank""#),
         (
             Request::Metadata {

@@ -23,6 +23,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ordin_helper_api::{
@@ -145,7 +146,7 @@ mod roles {
         e.to_string()
     }
 
-    pub(super) fn echo(session: &mut Session) -> Result<(), String> {
+    pub(super) fn echo(session: &Arc<Session>) -> Result<(), String> {
         loop {
             match session.recv::<serde_json::Value>(0) {
                 Ok((value, _)) => session.send(&value, &[]).map_err(text)?,
@@ -155,7 +156,7 @@ mod roles {
         }
     }
 
-    pub(super) fn read_handed(session: &mut Session) -> Result<(), String> {
+    pub(super) fn read_handed(session: &Arc<Session>) -> Result<(), String> {
         let fd = session.handed().first().ok_or("nothing handed")?;
         let mut file = File::from(fd.try_clone().map_err(text)?);
         let mut text = String::new();
@@ -163,7 +164,7 @@ mod roles {
         session.send(&text, &[]).map_err(super::roles::text)
     }
 
-    pub(super) fn write(session: &mut Session) -> Result<(), String> {
+    pub(super) fn write(session: &Arc<Session>) -> Result<(), String> {
         let (name, _): (String, _) = session.recv(0).map_err(text)?;
         let dir = session.handed().first().ok_or("nothing handed")?;
         use rustix::fs::{Mode, OFlags};
@@ -181,30 +182,30 @@ mod roles {
             .map_err(text)
     }
 
-    pub(super) fn fail(_: &mut Session) -> Result<(), String> {
+    pub(super) fn fail(_: &Arc<Session>) -> Result<(), String> {
         Err("asked to fail".to_owned())
     }
 
     /// Answers nothing, long past the case's time limit of 2 seconds, but
     /// not for ever: a run that can't end it, because the test failed or
     /// was killed, as cargo-mutants kills it, must not leave it running.
-    pub(super) fn hang(_: &mut Session) -> Result<(), String> {
+    pub(super) fn hang(_: &Arc<Session>) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(60));
         Err("it was never ended".to_owned())
     }
 
-    pub(super) fn forbidden(_: &mut Session) -> Result<(), String> {
+    pub(super) fn forbidden(_: &Arc<Session>) -> Result<(), String> {
         let _ = rustix::process::chroot("/");
         Ok(())
     }
 
-    pub(super) fn noisy_exit(_: &mut Session) -> Result<(), String> {
+    pub(super) fn noisy_exit(_: &Arc<Session>) -> Result<(), String> {
         eprintln!("first line");
         eprintln!("a \x1b[31mred\x1b[0m line");
         std::process::exit(5)
     }
 
-    pub(super) fn many_fds(session: &mut Session) -> Result<(), String> {
+    pub(super) fn many_fds(session: &Arc<Session>) -> Result<(), String> {
         let fd = session.handed().first().ok_or("nothing handed")?;
         session
             .send(&"two", &[fd.as_fd(), fd.as_fd()])
@@ -213,13 +214,13 @@ mod roles {
         Ok(())
     }
 
-    pub(super) fn big(session: &mut Session) -> Result<(), String> {
+    pub(super) fn big(session: &Arc<Session>) -> Result<(), String> {
         session.send(&"x".repeat(4096), &[]).map_err(text)?;
         let _ = session.recv::<u8>(0);
         Ok(())
     }
 
-    pub(super) fn connect(session: &mut Session) -> Result<(), String> {
+    pub(super) fn connect(session: &Arc<Session>) -> Result<(), String> {
         let (ports, _): (Vec<u16>, _) = session.recv(0).map_err(text)?;
         let results: Vec<String> = ports
             .iter()
@@ -228,7 +229,7 @@ mod roles {
         session.send(&results, &[]).map_err(text)
     }
 
-    pub(super) fn paths(session: &mut Session) -> Result<(), String> {
+    pub(super) fn paths(session: &Arc<Session>) -> Result<(), String> {
         let (paths, _): (Vec<(String, PathBuf)>, _) = session.recv(0).map_err(text)?;
         let results: Vec<String> = paths
             .iter()
@@ -240,7 +241,7 @@ mod roles {
         session.send(&results, &[]).map_err(text)
     }
 
-    pub(super) fn whoami(session: &mut Session) -> Result<(), String> {
+    pub(super) fn whoami(session: &Arc<Session>) -> Result<(), String> {
         let ids = [
             rustix::process::getuid().as_raw(),
             rustix::process::getgid().as_raw(),

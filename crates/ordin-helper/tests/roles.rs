@@ -25,14 +25,20 @@ mod roles {
     use std::io::Write;
     use std::io::{Read, Seek, SeekFrom};
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
     use std::time::Duration;
 
     use crate::server::{Ca, Reply, Server};
+    use jiff::Timestamp;
     use ordin_core::Digest;
     use ordin_helper_api::fetch::{self, Answer, Login, Request, Setup};
-    use ordin_helper_api::{Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start};
+    use ordin_helper_api::{Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start, verify};
+    use ordin_repo::grants::{Grants, Namespace};
+    use ordin_repo::{
+        Freshness, InitKeys, Lifetimes, LocalDir, OfflineKeys, RoleKey, RootPin, Snapshot, init,
+    };
+    use ordin_sign::{SecretKey, TrustedRoot};
 
     /// The helpers' launcher, or none where the kernel can't confine them,
     /// which is then said, and is a failure where the sandbox is required.
@@ -518,5 +524,134 @@ mod roles {
             );
         }
         assert!(own.requests().is_empty());
+    }
+
+    /// A repository with no packages, made as `ordin repo init` makes one
+    /// in `dir`, and the pin of its first root.
+    fn repository(dir: &Path) -> Digest {
+        let role = || RoleKey::new(SecretKey::generate().unwrap());
+        let keys = InitKeys {
+            root: OfflineKeys::one(role()),
+            targets: OfflineKeys::one(role()),
+            index: role(),
+            snapshot: role(),
+            timestamp: role(),
+        };
+        let signer = SecretKey::generate().unwrap();
+        let grants = Grants::new(vec![Namespace {
+            name: "all".to_owned(),
+            provides: vec!["*".to_owned()],
+            keys: vec![signer.public_key()],
+            identities: Vec::new(),
+        }])
+        .unwrap();
+        fs::create_dir(dir).unwrap();
+        let mut out = LocalDir::create(dir).unwrap();
+        init(
+            &mut out,
+            &keys,
+            &grants,
+            Timestamp::now(),
+            &Lifetimes::default(),
+        )
+        .unwrap();
+        let root = fs::read(dir.join("metadata/1.root.json")).unwrap();
+        RootPin::of(&root).to_string().parse().unwrap()
+    }
+
+    /// A directory for a verify helper to write into, which belongs to the
+    /// user it runs as.
+    fn scratch() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        if rustix::process::geteuid().is_root() {
+            let (uid, gid) = nobody();
+            std::os::unix::fs::chown(dir.path(), Some(uid), Some(gid)).unwrap();
+        }
+        dir
+    }
+
+    /// A verify helper writing into `scratch`, for the repository whose
+    /// root `pin` names.
+    fn verify_helper(launcher: &Launcher, scratch: &Path, pin: Digest) -> Result<Helper, Error> {
+        let start = Start {
+            protocol: PROTOCOL,
+            role: verify::ROLE.to_owned(),
+            confinement: Confinement::WriteInto,
+            limits: Limits::default(),
+            fds: 1,
+        };
+        let dir = File::open(scratch).unwrap();
+        let mut helper = launcher.start(&start, &[dir.as_fd()])?;
+        let setup = verify::Setup {
+            repository: verify::Repository { pin },
+            allow_stale: false,
+            trusted_root: None,
+        };
+        helper.send(&setup, &[])?;
+        Ok(helper)
+    }
+
+    #[test]
+    fn verify_opens_a_snapshot_through_a_fetch_helper() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = repository(&repo);
+        let server = Server::directory(&ca, &repo);
+        let scratch = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
+        let mut verify = verify_helper(&launcher, scratch.path(), pin).unwrap();
+        let answer = verify::relay(&mut verify, &mut fetch, &verify::Request::Open).unwrap();
+        let verify::Answer::Opened(opened) = answer else {
+            panic!("the snapshot was answered with {answer:?}");
+        };
+        verify.finish().unwrap();
+        fetch.finish().unwrap();
+
+        // What a host that reads the directory itself sees.
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let pin = pin.to_string().parse().unwrap();
+        let direct =
+            Snapshot::open_local(&repo, state.path(), &pin, Freshness::Enforce, &sigstore).unwrap();
+        let versions = direct.versions();
+        assert_eq!(opened.snapshot, direct.name());
+        assert_eq!(opened.index, direct.digest());
+        assert_eq!(
+            opened.versions,
+            verify::Versions {
+                root: versions.root,
+                targets: versions.targets,
+                snapshot: versions.snapshot,
+                timestamp: versions.timestamp,
+            }
+        );
+        assert_eq!(opened.versions.root, 1);
+        assert!(opened.stale.is_empty());
+        assert!(opened.passed_over.is_empty());
+        let kept = fs::read_dir(scratch.path().join(verify::STATE)).unwrap();
+        assert_ne!(kept.count(), 0, "the verified state should be kept");
+    }
+
+    #[test]
+    fn verify_refuses_a_repository_its_pin_doesnt_name() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let _ = repository(&repo);
+        let server = Server::directory(&ca, &repo);
+        let other = RootPin::of(b"another root").to_string().parse().unwrap();
+        let scratch = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
+        let mut verify = verify_helper(&launcher, scratch.path(), other).unwrap();
+        let Err(Error::Failed(why)) =
+            verify::relay(&mut verify, &mut fetch, &verify::Request::Open)
+        else {
+            panic!("a root the pin doesn't name should be refused");
+        };
+        assert!(why.contains("is the pinned root"), "{why}");
+        fetch.finish().unwrap();
     }
 }

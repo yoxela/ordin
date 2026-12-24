@@ -4,8 +4,9 @@
 use super::*;
 use crate::message::Limits;
 use std::fs::File;
+use std::sync::Arc;
 
-fn nothing(_: &mut Session) -> Result<(), String> {
+fn nothing(_: &Arc<Session>) -> Result<(), String> {
     Ok(())
 }
 

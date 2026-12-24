@@ -100,6 +100,8 @@ pub enum Request {
     /// digest, written into the descriptor handed in its place, in order.
     /// At most [`MAX_FDS`](crate::MAX_FDS) at once.
     Files(Vec<File>),
+    /// The mirrors, in the order they are tried now.
+    Mirrors,
     /// Time the mirrors and try the fastest first from now on.
     Rank,
     /// A file of TUF metadata, or the index files its targets name, from
@@ -144,8 +146,9 @@ pub enum Answer {
     /// To [`Request::Files`]: each file's length, as written into its
     /// descriptor, in order.
     Files(Vec<u64>),
-    /// To [`Request::Rank`] and [`Request::Distrust`]: the mirrors, each
-    /// ending in `/`, in the order they are tried now.
+    /// To [`Request::Mirrors`], [`Request::Rank`] and
+    /// [`Request::Distrust`]: the mirrors, each ending in `/`, in the
+    /// order they are tried now.
     Mirrors(Vec<String>),
     /// To [`Request::Metadata`]: its length, as written into the
     /// descriptor, or none if the mirror doesn't have it.

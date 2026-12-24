@@ -29,7 +29,7 @@ const SETUP_FDS: usize = 3;
 
 /// Serves one session: its setup, then each request until `ordind` stops
 /// asking. A request that fails is answered so; a malformed one ends it.
-pub(crate) fn run(session: &mut Session) -> Result<(), String> {
+pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     let (setup, fds): (Setup, Vec<OwnedFd>) = session.recv(SETUP_FDS).map_err(|e| e.to_string())?;
     let remote = remote(&setup, fds)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -143,6 +143,10 @@ impl Serving {
                     Ok(lengths) => Answer::Files(lengths),
                     Err(e) => Answer::Failed(e),
                 })
+            }
+            Request::Mirrors => {
+                none(&fds, "listing the mirrors")?;
+                Ok(self.mirrors())
             }
             Request::Rank => {
                 none(&fds, "ranking the mirrors")?;

@@ -272,6 +272,18 @@ fn a_snapshot_is_opened_and_its_packages_read_through_any_transport() {
         &repo.sigstore,
     )
     .unwrap();
+    // Each role at the version the repository has: one publish after its
+    // first.
+    let versions = snapshot.versions();
+    assert_eq!(
+        (
+            versions.root,
+            versions.targets,
+            versions.snapshot,
+            versions.timestamp
+        ),
+        (1, 1, 2, 2)
+    );
     let keys = BTreeSet::from([Key::Provides("one".to_owned())]);
     let entries = snapshot
         .closure(keys, |_| Ok::<_, Error>(BTreeSet::new()))
