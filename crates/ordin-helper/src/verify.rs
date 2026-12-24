@@ -9,6 +9,9 @@
 //! [`DOWNLOADS`]. Everything comes through [`Relayed`], which asks
 //! `ordind` over the session, and everything that comes is checked by
 //! `ordin-repo` as it is read, whatever brought it.
+//!
+//! It speaks only in answer to a request: a fetch it needs is asked while
+//! `ordind` waits for the answer to one, never before the first.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -45,12 +48,12 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     } else {
         Freshness::Enforce
     };
-    let relayed = Relayed::new(Arc::clone(session))?;
     match next(session)? {
         Some(Request::Open) => {}
         Some(other) => return Err(format!("the snapshot is opened first, not asked {other:?}")),
         None => return Ok(()),
     }
+    let relayed = Relayed::new(Arc::clone(session))?;
     let snapshot = Snapshot::open(
         &relayed,
         Some(Path::new(DOWNLOADS)),
