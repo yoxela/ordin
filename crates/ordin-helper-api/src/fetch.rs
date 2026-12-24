@@ -45,6 +45,7 @@ pub fn name_lookup_files() -> Vec<PathBuf> {
 }
 
 /// The first message after [`Ready`](crate::Ready): where to fetch from.
+/// With a [`Login`], the descriptors it names come with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
@@ -53,15 +54,74 @@ pub struct Setup {
     /// The certificates trusted for TLS, each in DER. None trusts the
     /// system's.
     pub roots: Option<Vec<Vec<u8>>>,
+    /// What the repository's own URL is told, and only it: never a mirror.
+    pub login: Option<Login>,
 }
 
-/// What a fetch helper is asked for.
+/// What proves to a repository's own server who asks. Each secret comes
+/// as a descriptor beside the [`Setup`], which `ordind` opened after
+/// checking that only root can read or change the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Login {
+    /// To a web server, at an `https://` URL. The descriptors are the
+    /// token's, if `token`, then the certificate's and its key's, if
+    /// `client`. At least one is.
+    Web {
+        /// Whether a bearer token's file comes.
+        token: bool,
+        /// Whether a client certificate's file and its key's come.
+        client: bool,
+    },
+    /// To a registry, at an `oci://` URL. The descriptor is the password's.
+    Registry {
+        /// The user.
+        user: String,
+    },
+}
+
+impl Login {
+    /// How many descriptors come with it.
+    #[must_use]
+    pub fn descriptors(&self) -> usize {
+        match self {
+            Self::Web { token, client } => usize::from(*token) + 2 * usize::from(*client),
+            Self::Registry { .. } => 1,
+        }
+    }
+}
+
+/// What a fetch helper is asked for. A request that fails is answered
+/// with [`Answer::Failed`], and the helper goes on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    /// These files, each written into the descriptor handed in its place,
-    /// in order. At most [`MAX_FDS`](crate::MAX_FDS) at once.
+    /// These files, each from the first mirror that gives the bytes of its
+    /// digest, written into the descriptor handed in its place, in order.
+    /// At most [`MAX_FDS`](crate::MAX_FDS) at once.
     Files(Vec<File>),
+    /// Time the mirrors and try the fastest first from now on.
+    Rank,
+    /// A file of TUF metadata, or the index files its targets name, from
+    /// one mirror alone, written into the one descriptor handed with it.
+    Metadata {
+        /// The mirror, one of [`Setup::mirrors`] as [`Answer::Mirrors`]
+        /// gives it.
+        mirror: String,
+        /// Where it is: one name in `metadata/` or `snapshots/`, as
+        /// [`is_metadata_path`] says.
+        path: String,
+        /// Which refresh it is for. Each refresh of a mirror has one time
+        /// limit for all it fetches, as `ordin_fetch::Remote::metadata`
+        /// gives it, and a new number starts a new one.
+        refresh: u32,
+    },
+    /// Try this mirror after the others from now on: what it served was
+    /// refused.
+    Distrust {
+        /// The mirror.
+        mirror: String,
+    },
 }
 
 /// A file a repository holds, named by its digest.
@@ -83,8 +143,38 @@ pub struct File {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Answer {
-    /// Each file's length, as written into its descriptor, in order.
+    /// To [`Request::Files`]: each file's length, as written into its
+    /// descriptor, in order.
     Files(Vec<u64>),
+    /// To [`Request::Rank`] and [`Request::Distrust`]: the mirrors, each
+    /// ending in `/`, in the order they are tried now.
+    Mirrors(Vec<String>),
+    /// To [`Request::Metadata`]: its length, as written into the
+    /// descriptor, or none if the mirror doesn't have it.
+    Metadata(Option<u64>),
+    /// The request failed, and why.
+    Failed(String),
+}
+
+/// The most bytes of a name in `metadata/` or `snapshots/`.
+pub const MAX_METADATA_NAME: usize = 255;
+
+/// Whether `path` is one a [`Request::Metadata`] may name: `metadata/` or
+/// `snapshots/` and one name of ASCII letters, digits, `.`, `-` and `_`,
+/// which doesn't start with `.`. So no path asked for can leave those
+/// directories, nor be a URL of its own.
+#[must_use]
+pub fn is_metadata_path(path: &str) -> bool {
+    let Some((dir, name)) = path.split_once('/') else {
+        return false;
+    };
+    matches!(dir, "metadata" | "snapshots")
+        && !name.is_empty()
+        && name.len() <= MAX_METADATA_NAME
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 #[cfg(test)]

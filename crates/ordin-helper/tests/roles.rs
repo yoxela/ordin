@@ -22,15 +22,16 @@ mod server;
 mod roles {
     use std::env;
     use std::fs::{self, File};
+    use std::io::Write;
     use std::io::{Read, Seek, SeekFrom};
-    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::path::PathBuf;
     use std::sync::OnceLock;
     use std::time::Duration;
 
     use crate::server::{Ca, Reply, Server};
     use ordin_core::Digest;
-    use ordin_helper_api::fetch::{self, Answer, Request, Setup};
+    use ordin_helper_api::fetch::{self, Answer, Login, Request, Setup};
     use ordin_helper_api::{Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start};
 
     /// The helpers' launcher, or none where the kernel can't confine them,
@@ -86,15 +87,18 @@ mod roles {
     fn fetch_helper(launcher: &Launcher, mirrors: &[&Server], ca: &Ca) -> Result<Helper, Error> {
         let urls: Vec<String> = mirrors.iter().map(|m| m.url()).collect();
         let ports = urls.iter().map(|u| port(u)).collect();
-        fetch_with(launcher, urls, ports, ca)
+        fetch_with(launcher, urls, ports, ca, None, &[])
     }
 
-    /// A fetch helper for the mirrors `urls`, allowed `ports` only.
+    /// A fetch helper for the mirrors `urls`, allowed `ports` only, told
+    /// `login` with the descriptors `fds`.
     fn fetch_with(
         launcher: &Launcher,
         urls: Vec<String>,
         ports: Vec<u16>,
         ca: &Ca,
+        login: Option<Login>,
+        fds: &[BorrowedFd<'_>],
     ) -> Result<Helper, Error> {
         let start = Start {
             protocol: PROTOCOL,
@@ -110,8 +114,9 @@ mod roles {
         let setup = Setup {
             mirrors: urls,
             roots: Some(vec![ca.der()]),
+            login,
         };
-        helper.send(&setup, &[])?;
+        helper.send(&setup, fds)?;
         Ok(helper)
     }
 
@@ -152,19 +157,58 @@ mod roles {
         }
     }
 
+    /// Sends `request` with `fds`, and returns the answer.
+    fn answer(helper: &mut Helper, request: &Request, fds: &[BorrowedFd<'_>]) -> Answer {
+        helper.send(request, fds).unwrap();
+        let (answer, back): (Answer, Vec<OwnedFd>) = helper.recv(0).unwrap();
+        assert!(back.is_empty());
+        answer
+    }
+
     /// Asks `helper` for `files`, each into a memfd of its own, and returns
-    /// what each memfd holds after.
-    fn ask(helper: &mut Helper, files: Vec<fetch::File>) -> Result<Vec<Vec<u8>>, Error> {
+    /// what each memfd holds after, or why the helper said it failed.
+    fn ask(helper: &mut Helper, files: Vec<fetch::File>) -> Result<Vec<Vec<u8>>, String> {
         let fds: Vec<OwnedFd> = files.iter().map(|_| memfd()).collect();
         let borrowed: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
-        helper.send(&Request::Files(files), &borrowed)?;
-        let (answer, back): (Answer, Vec<OwnedFd>) = helper.recv(0)?;
-        assert!(back.is_empty());
-        let Answer::Files(lengths) = answer;
+        let lengths = match answer(helper, &Request::Files(files), &borrowed) {
+            Answer::Files(lengths) => lengths,
+            Answer::Failed(why) => return Err(why),
+            other => panic!("files were answered with {other:?}"),
+        };
         let held: Vec<Vec<u8>> = fds.into_iter().map(contents).collect();
         let said: Vec<u64> = held.iter().map(|b| b.len() as u64).collect();
         assert_eq!(lengths, said);
         Ok(held)
+    }
+
+    /// Asks `helper` for `path` of `mirror`'s metadata, and returns what
+    /// it wrote, or none if the mirror hasn't it, or why it failed.
+    fn metadata(helper: &mut Helper, mirror: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let out = memfd();
+        let request = Request::Metadata {
+            mirror: mirror.to_owned(),
+            path: path.to_owned(),
+            refresh: 1,
+        };
+        match answer(helper, &request, &[out.as_fd()]) {
+            Answer::Metadata(None) => Ok(None),
+            Answer::Metadata(Some(length)) => {
+                let bytes = contents(out);
+                assert_eq!(bytes.len() as u64, length);
+                Ok(Some(bytes))
+            }
+            Answer::Failed(why) => Err(why),
+            other => panic!("metadata was answered with {other:?}"),
+        }
+    }
+
+    /// A memfd holding `bytes`, as ordind hands a credential on.
+    fn holding(bytes: &[u8]) -> OwnedFd {
+        let fd = memfd();
+        let mut file = File::from(fd.try_clone().unwrap());
+        file.write_all(bytes).unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        fd
     }
 
     #[test]
@@ -225,12 +269,10 @@ mod roles {
         let served = bytes.clone();
         let mirror = Server::start(&ca, move |request| Reply::file(&served, request));
         let mut helper = fetch_helper(&launcher, &[&mirror], &ca).unwrap();
-        // The right bytes, one more than it may read, are refused.
-        let Err(Error::Failed(why)) = ask(&mut helper, vec![object(&bytes, 999)]) else {
-            panic!("it should have failed");
-        };
+        // The right bytes, one more than it may read, are refused,
+        let why = ask(&mut helper, vec![object(&bytes, 999)]).unwrap_err();
         assert!(why.contains(&mirror.url()), "{why}");
-        let mut helper = fetch_helper(&launcher, &[&mirror], &ca).unwrap();
+        // and the same helper goes on serving.
         let held = ask(&mut helper, vec![object(&bytes, 1000)]).unwrap();
         assert_eq!(held, [bytes]);
         helper.finish().unwrap();
@@ -245,9 +287,7 @@ mod roles {
         let missing = Server::start(&ca, |_| Reply::status(404));
         let mut helper = fetch_helper(&launcher, &[&wrong, &missing], &ca).unwrap();
         let path = file.path.clone();
-        let Err(Error::Failed(why)) = ask(&mut helper, vec![file]) else {
-            panic!("it should have failed");
-        };
+        let why = ask(&mut helper, vec![file]).unwrap_err();
         // Both mirrors were asked, and each is named with why it failed.
         assert!(why.starts_with(&format!("{path}: ")), "{why}");
         for server in [&wrong, &missing] {
@@ -268,10 +308,8 @@ mod roles {
         // Its setup names both mirrors, and it may connect to the first only.
         let urls = vec![allowed.url(), other.url()];
         let ports = vec![port(&allowed.url())];
-        let mut helper = fetch_with(&launcher, urls, ports, &ca).unwrap();
-        let Err(Error::Failed(why)) = ask(&mut helper, vec![file]) else {
-            panic!("it should have failed");
-        };
+        let mut helper = fetch_with(&launcher, urls, ports, &ca, None, &[]).unwrap();
+        let why = ask(&mut helper, vec![file]).unwrap_err();
         // It asked the mirror it may reach, tried the other, and couldn't
         // reach it.
         assert!(!allowed.requests().is_empty(), "{why}");
@@ -280,5 +318,183 @@ mod roles {
             other.requests().is_empty(),
             "the other port was never reached: {why}"
         );
+    }
+
+    #[test]
+    fn fetch_reads_metadata_from_the_one_mirror_asked() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("metadata")).unwrap();
+        fs::write(
+            dir.path().join("metadata/timestamp.json"),
+            b"{\"signed\":1}",
+        )
+        .unwrap();
+        let empty = Server::start(&ca, |_| Reply::status(404));
+        let full = Server::directory(&ca, dir.path());
+        let mut helper = fetch_helper(&launcher, &[&empty, &full], &ca).unwrap();
+        let timestamp = "metadata/timestamp.json";
+        // Each mirror alone: the one without it says so, and isn't an error.
+        assert_eq!(metadata(&mut helper, &empty.url(), timestamp), Ok(None));
+        assert_eq!(
+            metadata(&mut helper, &full.url(), timestamp),
+            Ok(Some(b"{\"signed\":1}".to_vec()))
+        );
+        let asked = |server: &Server| -> Vec<String> {
+            server.requests().into_iter().map(|r| r.path).collect()
+        };
+        assert_eq!(asked(&empty), [timestamp]);
+        assert_eq!(asked(&full), [timestamp]);
+        // Nothing outside the metadata's directories, and no other server.
+        for path in [
+            "objects/blake3/ab/cd",
+            "metadata/../objects/x",
+            "https://evil/x",
+        ] {
+            let why = metadata(&mut helper, &full.url(), path).unwrap_err();
+            assert!(
+                why.contains("isn't a file of a repository's metadata"),
+                "{why}"
+            );
+        }
+        let why = metadata(&mut helper, "https://localhost:1/", timestamp).unwrap_err();
+        assert!(
+            why.contains("isn't one of the repository's mirrors"),
+            "{why}"
+        );
+        assert_eq!(asked(&full), [timestamp]);
+        // It goes on serving.
+        assert!(
+            metadata(&mut helper, &full.url(), timestamp)
+                .unwrap()
+                .is_some()
+        );
+        helper.finish().unwrap();
+    }
+
+    #[test]
+    fn fetch_ranks_and_distrusts_the_mirrors() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let first = Server::start(&ca, |_| Reply::status(404));
+        let second = Server::start(&ca, |_| Reply::status(404));
+        let mut helper = fetch_helper(&launcher, &[&first, &second], &ca).unwrap();
+        let Answer::Mirrors(ranked) = answer(&mut helper, &Request::Rank, &[]) else {
+            panic!("ranking should answer with the mirrors");
+        };
+        let mut sorted = ranked.clone();
+        sorted.sort();
+        let mut both = vec![first.url(), second.url()];
+        both.sort();
+        assert_eq!(sorted, both);
+        let distrust = |mirror: &str| Request::Distrust {
+            mirror: mirror.to_owned(),
+        };
+        let Answer::Mirrors(after) = answer(&mut helper, &distrust(&ranked[0]), &[]) else {
+            panic!("distrusting should answer with the mirrors");
+        };
+        assert_eq!(after, [ranked[1].clone(), ranked[0].clone()]);
+        let Answer::Failed(why) = answer(&mut helper, &distrust("https://localhost:1/"), &[])
+        else {
+            panic!("an unknown mirror should be refused");
+        };
+        assert!(
+            why.contains("isn't one of the repository's mirrors"),
+            "{why}"
+        );
+        helper.finish().unwrap();
+    }
+
+    #[test]
+    fn fetch_tells_only_the_repositorys_own_url_its_login() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let bytes = b"behind a token".to_vec();
+        let file = object(&bytes, 100);
+        // The repository's own server hasn't it; its mirror has.
+        let own = Server::start(&ca, |_| Reply::status(404));
+        let served = bytes.clone();
+        let mirror = Server::start(&ca, move |request| Reply::file(&served, request));
+        let token = holding(b"a-token\n");
+        let urls = vec![own.url(), mirror.url()];
+        let ports = urls.iter().map(|u| port(u)).collect();
+        let login = Login::Web {
+            token: true,
+            client: false,
+        };
+        let mut helper =
+            fetch_with(&launcher, urls, ports, &ca, Some(login), &[token.as_fd()]).unwrap();
+        assert_eq!(ask(&mut helper, vec![file]).unwrap(), [bytes]);
+        let told = |server: &Server| -> Vec<Option<String>> {
+            server
+                .requests()
+                .into_iter()
+                .map(|r| r.authorization)
+                .collect()
+        };
+        let own_told = told(&own);
+        assert!(!own_told.is_empty());
+        assert!(
+            own_told
+                .iter()
+                .all(|a| a.as_deref() == Some("Bearer a-token")),
+            "{own_told:?}"
+        );
+        let mirror_told = told(&mirror);
+        assert!(!mirror_told.is_empty());
+        assert!(mirror_told.iter().all(Option::is_none), "{mirror_told:?}");
+        helper.finish().unwrap();
+    }
+
+    #[test]
+    fn fetch_ends_on_a_setup_without_what_its_login_names() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let own = Server::start(&ca, |_| Reply::status(404));
+        let urls = vec![own.url()];
+        let ports = vec![port(&own.url())];
+        for (login, fds) in [
+            (
+                Login::Web {
+                    token: true,
+                    client: false,
+                },
+                0,
+            ),
+            (
+                Login::Web {
+                    token: false,
+                    client: false,
+                },
+                0,
+            ),
+            (
+                Login::Registry {
+                    user: "host".to_owned(),
+                },
+                2,
+            ),
+        ] {
+            let held: Vec<OwnedFd> = (0..fds).map(|_| holding(b"secret")).collect();
+            let borrowed: Vec<_> = held.iter().map(AsFd::as_fd).collect();
+            let mut helper = fetch_with(
+                &launcher,
+                urls.clone(),
+                ports.clone(),
+                &ca,
+                Some(login),
+                &borrowed,
+            )
+            .unwrap();
+            let Err(Error::Failed(why)) = helper.recv::<Answer>(0) else {
+                panic!("the helper should have ended");
+            };
+            assert!(
+                why.contains("its login needs") || why.contains("needs a token, a certificate"),
+                "{why}"
+            );
+        }
+        assert!(own.requests().is_empty());
     }
 }

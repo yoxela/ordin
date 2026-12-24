@@ -8,49 +8,238 @@
 //! runtime is made here, after: on this thread, with the threads name
 //! lookups need beside it.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
-use ordin_fetch::{Item, Options, Place, Remote, Url, Want};
-use ordin_helper_api::fetch::{self, Answer, Request, Setup};
+use ordin_fetch::{
+    ClientCertificate, ClientKey, Credentials, Item, Login as Entitled, LoginError, Metadata,
+    Options, Place, Remote, Token, Url, Want,
+};
+use ordin_helper_api::fetch::{self, Answer, Login, Request, Setup, is_metadata_path};
 use ordin_helper_api::{MAX_FDS, Session};
+use ordin_tuf::Fetch;
+use tokio::runtime::Runtime;
+
+/// The most descriptors a [`Setup`] comes with: a token, a certificate
+/// and its key.
+const SETUP_FDS: usize = 3;
 
 /// Serves one session: its setup, then each request until `ordind` stops
-/// asking.
+/// asking. A request that fails is answered so; a malformed one ends it.
 pub(crate) fn run(session: &mut Session) -> Result<(), String> {
-    let (setup, _): (Setup, _) = session.recv(0).map_err(|e| e.to_string())?;
-    let remote = remote(&setup)?;
+    let (setup, fds): (Setup, Vec<OwnedFd>) = session.recv(SETUP_FDS).map_err(|e| e.to_string())?;
+    let remote = remote(&setup, fds)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("no runtime: {e}"))?;
+    let mut serving = Serving {
+        remote,
+        runtime,
+        metadata: BTreeMap::new(),
+    };
     loop {
         let (request, fds): (Request, Vec<OwnedFd>) = match session.recv(MAX_FDS) {
             Ok(next) => next,
             Err(ordin_helper_api::Error::Closed) => return Ok(()),
             Err(e) => return Err(e.to_string()),
         };
-        let answer = match request {
-            Request::Files(files) => Answer::Files(runtime.block_on(get(&remote, files, fds))?),
-        };
+        let answer = serving.answer(request, fds)?;
         session.send(&answer, &[]).map_err(|e| e.to_string())?;
     }
 }
 
-/// The remote `setup` names.
-fn remote(setup: &Setup) -> Result<Remote, String> {
+/// The remote `setup` names, told the login its descriptors `fds` hold.
+fn remote(setup: &Setup, fds: Vec<OwnedFd>) -> Result<Remote, String> {
     let mirrors = setup
         .mirrors
         .iter()
         .map(|m| Url::parse(m).map_err(|e| format!("the mirror {m:?}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
+    let expected = setup.login.as_ref().map_or(0, Login::descriptors);
+    if fds.len() != expected {
+        return Err(format!(
+            "the setup came with {} descriptors, and its login needs {expected}",
+            fds.len()
+        ));
+    }
     let options = Options {
         roots: setup.roots.clone(),
         ..Options::default()
     };
-    Remote::new(&mirrors, options).map_err(|e| e.to_string())
+    let made = match &setup.login {
+        None => Remote::new(&mirrors, options),
+        Some(login) => Remote::entitled(&mirrors, entitled(login, fds)?, options),
+    };
+    made.map_err(|e| e.to_string())
+}
+
+/// What `login` says the repository's own URL is told, from the files
+/// `fds` hold, in its order.
+fn entitled(login: &Login, fds: Vec<OwnedFd>) -> Result<Entitled, String> {
+    let mut files = fds.into_iter().map(File::from);
+    let mut next = |what: &str| {
+        files
+            .next()
+            .ok_or_else(|| format!("the setup came without {what}"))
+    };
+    let failed = |what: &'static str| move |e: LoginError| format!("{what}: {e}");
+    match login {
+        Login::Web {
+            token: false,
+            client: false,
+        } => Err("a login to a web server needs a token, a certificate or both".to_owned()),
+        Login::Web { token, client } => {
+            let token = if *token {
+                Some(Token::handed(&next("a token")?).map_err(failed("the token"))?)
+            } else {
+                None
+            };
+            let certificate = if *client {
+                let certificate = next("a certificate")?;
+                let key = ClientKey::handed(&next("a private key")?)
+                    .map_err(failed("the private key"))?;
+                Some(
+                    ClientCertificate::read(&certificate, &key)
+                        .map_err(failed("the certificate"))?,
+                )
+            } else {
+                None
+            };
+            Ok(Entitled::Web { token, certificate })
+        }
+        Login::Registry { user } => Credentials::handed(user.clone(), &next("a password")?)
+            .map(Entitled::Registry)
+            .map_err(failed("the password")),
+    }
+}
+
+/// What a session serves from.
+struct Serving {
+    remote: Remote,
+    runtime: Runtime,
+    /// Each mirror's metadata, for the refresh it was last asked for.
+    metadata: BTreeMap<Url, (u32, Metadata)>,
+}
+
+impl Serving {
+    /// The answer to `request`, which came with `fds`; or why the session
+    /// ends, if it is malformed.
+    fn answer(&mut self, request: Request, fds: Vec<OwnedFd>) -> Result<Answer, String> {
+        match request {
+            Request::Files(files) => {
+                if files.len() != fds.len() {
+                    return Err(format!(
+                        "{} files were asked for, with {} descriptors to write them into",
+                        files.len(),
+                        fds.len()
+                    ));
+                }
+                Ok(match self.runtime.block_on(get(&self.remote, files, fds)) {
+                    Ok(lengths) => Answer::Files(lengths),
+                    Err(e) => Answer::Failed(e),
+                })
+            }
+            Request::Rank => {
+                none(&fds, "ranking the mirrors")?;
+                self.runtime.block_on(self.remote.rank());
+                Ok(self.mirrors())
+            }
+            Request::Distrust { mirror } => {
+                none(&fds, "distrusting a mirror")?;
+                Ok(match self.mirror(&mirror) {
+                    Ok(url) => {
+                        self.remote.distrust(&url);
+                        self.mirrors()
+                    }
+                    Err(why) => Answer::Failed(why),
+                })
+            }
+            Request::Metadata {
+                mirror,
+                path,
+                refresh,
+            } => {
+                let [out]: [OwnedFd; 1] = fds.try_into().map_err(|fds: Vec<OwnedFd>| {
+                    format!(
+                        "metadata is written into one descriptor, and came with {}",
+                        fds.len()
+                    )
+                })?;
+                Ok(self
+                    .metadata(&mirror, &path, refresh, File::from(out))
+                    .unwrap_or_else(Answer::Failed))
+            }
+        }
+    }
+
+    /// The mirrors, in the order they are tried now.
+    fn mirrors(&self) -> Answer {
+        Answer::Mirrors(
+            self.remote
+                .mirrors()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        )
+    }
+
+    /// The mirror `text` names, which must be one of the remote's.
+    fn mirror(&self, text: &str) -> Result<Url, String> {
+        self.remote
+            .mirrors()
+            .into_iter()
+            .find(|m| m.as_str() == text)
+            .ok_or_else(|| format!("{text:?} isn't one of the repository's mirrors"))
+    }
+
+    /// The file `path` of `mirror`'s metadata, for its refresh `refresh`,
+    /// written into `out`.
+    fn metadata(
+        &mut self,
+        mirror: &str,
+        path: &str,
+        refresh: u32,
+        mut out: File,
+    ) -> Result<Answer, String> {
+        if !is_metadata_path(path) {
+            return Err(format!("{path:?} isn't a file of a repository's metadata"));
+        }
+        let base = self.mirror(mirror)?;
+        let url = base
+            .join(path)
+            .map_err(|e| format!("{mirror}{path}: {e}"))?;
+        let fetcher = match self.metadata.get(&base) {
+            Some((asked, fetcher)) if *asked == refresh => fetcher.clone(),
+            _ => {
+                let fetcher = self.remote.metadata(&base);
+                self.metadata.insert(base, (refresh, fetcher.clone()));
+                fetcher
+            }
+        };
+        match self.runtime.block_on(fetcher.fetch(&url))? {
+            None => Ok(Answer::Metadata(None)),
+            Some(bytes) => {
+                write(&mut out, &bytes).map_err(|e| format!("writing {path}: {e}"))?;
+                Ok(Answer::Metadata(Some(bytes.len() as u64)))
+            }
+        }
+    }
+}
+
+/// Refuses descriptors with a request that takes none.
+fn none(fds: &[OwnedFd], what: &str) -> Result<(), String> {
+    if fds.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} takes no descriptors, and came with {}",
+            fds.len()
+        ))
+    }
 }
 
 /// Fetches `files`, each into the descriptor in its place in `fds`, and
@@ -60,13 +249,6 @@ async fn get(
     files: Vec<fetch::File>,
     fds: Vec<OwnedFd>,
 ) -> Result<Vec<u64>, String> {
-    if files.len() != fds.len() {
-        return Err(format!(
-            "{} files were asked for, with {} descriptors to write them into",
-            files.len(),
-            fds.len()
-        ));
-    }
     let mut outs: Vec<File> = fds.into_iter().map(File::from).collect();
     let mut lengths = vec![0; files.len()];
     let wants = files.into_iter().map(want).collect();

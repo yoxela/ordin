@@ -1959,6 +1959,7 @@ dependencies = [
  "ordin-fetch",
  "ordin-helper-api",
  "ordin-sandbox",
+ "ordin-tuf",
  "rcgen",
  "rustix",
  "rustls",

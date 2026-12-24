@@ -80,8 +80,21 @@ impl Credentials {
     /// The file can't be read, isn't kept as a secret is, or isn't one
     /// line.
     pub fn read(user: String, password: &File) -> Result<Self, LoginError> {
-        let bytes = secret(password, "a password file")?;
-        let password = line(&bytes)?;
+        Self::of(user, &secret(password, "a password file")?)
+    }
+
+    /// As [`Credentials::read`], from a descriptor handed on by a process
+    /// that checked the file it came from: see [`Token::handed`].
+    ///
+    /// # Errors
+    ///
+    /// The file can't be read, or isn't one line.
+    pub fn handed(user: String, password: &File) -> Result<Self, LoginError> {
+        Self::of(user, &whole(password)?)
+    }
+
+    fn of(user: String, bytes: &[u8]) -> Result<Self, LoginError> {
+        let password = line(bytes)?;
         if password.is_empty() || password.contains(char::is_control) {
             return Err(LoginError::Content("a password is one line, and not empty"));
         }
@@ -110,8 +123,25 @@ impl Token {
     /// The file can't be read, isn't kept as a secret is, or isn't one
     /// line of visible ASCII characters, which is all a header takes.
     pub fn read(file: &File) -> Result<Self, LoginError> {
-        let bytes = secret(file, "a token file")?;
-        let token = line(&bytes)?;
+        Self::of(&secret(file, "a token file")?)
+    }
+
+    /// As [`Token::read`], from a descriptor handed on by a process that
+    /// checked the file it came from, as `ordind` checks a host's
+    /// credential files before it hands them to a fetch helper. Who owns
+    /// the descriptor's file and its mode aren't checked: in a helper's
+    /// user namespace, root's files show as another user's.
+    ///
+    /// # Errors
+    ///
+    /// The file can't be read, or isn't one line of visible ASCII
+    /// characters.
+    pub fn handed(file: &File) -> Result<Self, LoginError> {
+        Self::of(&whole(file)?)
+    }
+
+    fn of(bytes: &[u8]) -> Result<Self, LoginError> {
+        let token = line(bytes)?;
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(LoginError::Content(
                 "a token is one line of ASCII characters without spaces, and not empty",
@@ -143,8 +173,22 @@ impl ClientKey {
     /// The file can't be read, isn't kept as a secret is, or doesn't hold
     /// one key that isn't encrypted.
     pub fn read(file: &File) -> Result<Self, LoginError> {
-        let bytes = secret(file, "a private key file")?;
-        let text = text(&bytes)?;
+        Self::of(&secret(file, "a private key file")?)
+    }
+
+    /// As [`ClientKey::read`], from a descriptor handed on by a process
+    /// that checked the file it came from: see [`Token::handed`].
+    ///
+    /// # Errors
+    ///
+    /// The file can't be read, or doesn't hold one key that isn't
+    /// encrypted.
+    pub fn handed(file: &File) -> Result<Self, LoginError> {
+        Self::of(&whole(file)?)
+    }
+
+    fn of(bytes: &[u8]) -> Result<Self, LoginError> {
+        let text = text(bytes)?;
         // PKCS#8 says so in its label, and the older forms in a header.
         if text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
             || text.contains("Proc-Type: 4,ENCRYPTED")
@@ -342,6 +386,42 @@ mod tests {
         }
         let dir = File::open("/").unwrap();
         assert_eq!(whole(&dir).unwrap_err(), LoginError::NotRegular);
+    }
+
+    #[test]
+    fn a_handed_secret_is_checked_for_what_it_holds_not_who_owns_it() {
+        // What anyone could read, which `read` refuses, as a descriptor
+        // handed on by whoever checked the file it came from.
+        let open = |bytes: &[u8]| file(bytes, 0o644);
+        let token = Token::handed(&open(b"a-token\n")).unwrap();
+        assert_eq!(token.as_str(), "a-token");
+        let credentials = Credentials::handed("me".into(), &open(b"a password")).unwrap();
+        assert_eq!(
+            (credentials.user.as_str(), credentials.password.as_str()),
+            ("me", "a password")
+        );
+        let one = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----";
+        assert_eq!(*ClientKey::handed(&open(one.as_bytes())).unwrap().0, one);
+        // What it holds is checked as `read` checks it.
+        let token = Token::handed(&open(b"a b")).unwrap_err().to_string();
+        assert!(token.starts_with("a token is one line"), "{token}");
+        let password = Credentials::handed("me".into(), &open(b"")).unwrap_err();
+        assert_eq!(
+            password,
+            LoginError::Content("a password is one line, and not empty")
+        );
+        let key = ClientKey::handed(&open(b"no key")).unwrap_err();
+        assert_eq!(
+            key,
+            LoginError::Content("doesn't hold one private key in PEM")
+        );
+        let over = vec![b'a'; usize::try_from(MAX_SECRET + 1).unwrap()];
+        assert_eq!(
+            Token::handed(&open(&over)).unwrap_err(),
+            LoginError::TooLarge
+        );
+        let dir = File::open("/").unwrap();
+        assert_eq!(Token::handed(&dir).unwrap_err(), LoginError::NotRegular);
     }
 
     #[test]

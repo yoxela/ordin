@@ -19,6 +19,7 @@ path = "src/main.rs"
 ordin-core = { path = "../ordin-core" }
 ordin-fetch = { path = "../ordin-fetch" }
 ordin-helper-api = { path = "../ordin-helper-api" }
+ordin-tuf = { path = "../ordin-tuf" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 
