@@ -362,6 +362,50 @@ mod probe {
         );
         say("store", outcome(File::create(store.join("object"))));
         say("socket", outcome(TcpStream::connect("127.0.0.1:9")));
+        trusted_state();
+    }
+
+    /// What `ordin-tuf` does to start a trusted state in a directory it
+    /// makes, each step said on its own (ORD-430). Reported, not yet
+    /// asserted: a `verify` helper is refused one of these.
+    fn trusted_state() {
+        use std::os::unix::fs::DirBuilderExt;
+        let state = Path::new("state");
+        say(
+            "state-mkdir",
+            outcome(
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(state),
+            ),
+        );
+        say("state-stat", outcome(fs::symlink_metadata(state)));
+        say(
+            "state-list",
+            outcome(fs::read_dir(state).map(Iterator::count)),
+        );
+        match tempfile::NamedTempFile::new_in(state) {
+            Err(e) => say("state-temp", outcome::<()>(Err(e))),
+            Ok(mut temp) => {
+                say("state-temp", "ok");
+                say(
+                    "state-temp-write",
+                    outcome(
+                        temp.write_all(b"root")
+                            .and_then(|()| temp.as_file().sync_all()),
+                    ),
+                );
+                say(
+                    "state-persist",
+                    outcome(temp.persist(state.join("root.json")).map_err(|e| e.error)),
+                );
+            }
+        }
+        say(
+            "state-sync",
+            outcome(File::open(state).and_then(|dir| dir.sync_all())),
+        );
     }
 
     fn file_size(dir: &Path) {
@@ -585,6 +629,10 @@ mod cases {
         let store = dir.path().join("store");
         must(fs::create_dir(&store), "making the store");
         let ran = probe("write-into", &[path(&into), path(&store)], Stdio::null());
+        // Reported for ORD-430 until they are asserted.
+        for (name, value) in ran.said.range("state-".to_owned().."state.".to_owned()) {
+            println!("write-into {name}={value}");
+        }
         assert!(ran.output.status.success(), "{:?}", ran.output);
         assert_eq!(ran.get("make"), "ok");
         assert_eq!(ran.get("mkdir"), "ok");
