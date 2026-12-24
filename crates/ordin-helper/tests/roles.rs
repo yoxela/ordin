@@ -632,6 +632,8 @@ mod roles {
         assert!(opened.passed_over.is_empty());
         let kept = fs::read_dir(scratch.path().join(verify::STATE)).unwrap();
         assert_ne!(kept.count(), 0, "the verified state should be kept");
+        let left = fs::read_dir(scratch.path().join("tmp")).unwrap();
+        assert_eq!(left.count(), 0, "no temporary file should be left");
     }
 
     #[test]

@@ -914,7 +914,8 @@ pub async fn refresh(
     let root = state
         .read(ROOT_FILE)?
         .ok_or_else(|| state_error(&dir.join(ROOT_FILE), "is missing"))?;
-    let datastore = tempfile::TempDir::new().map_err(|e| crate::meta::io(dir, &e))?;
+    let datastore =
+        tempfile::TempDir::new().map_err(|e| crate::meta::io(&tempfile::env::temp_dir(), &e))?;
     state.copy_to(datastore.path())?;
     let enforce = match freshness {
         Freshness::Enforce => ExpirationEnforcement::Safe,

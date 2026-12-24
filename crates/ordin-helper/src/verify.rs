@@ -6,16 +6,18 @@
 //!
 //! It works beneath the one directory it may write into, which is its
 //! working directory: the trusted state in [`STATE`], what it fetched in
-//! [`DOWNLOADS`]. Everything comes through [`Relayed`], which asks
+//! [`DOWNLOADS`], and every temporary file the libraries make in [`TEMP`].
+//! Everything comes through [`Relayed`], which asks
 //! `ordind` over the session, and everything that comes is checked by
 //! `ordin-repo` as it is read, whatever brought it.
 //!
 //! It speaks only in answer to a request: a fetch it needs is asked while
 //! `ordind` waits for the answer to one, never before the first.
 
-use std::fs::File;
+use std::fs::{DirBuilder, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -29,8 +31,14 @@ use ordin_repo::{Each, Error, Freshness, Pending, RootPin, Snapshot, Transport};
 use ordin_sign::TrustedRoot;
 use ordin_tuf::{Fetch, Fetched, MAX_FETCH};
 
+/// Where the libraries' temporary files go, beneath the directory it may
+/// write into: the system's temporary directory isn't there in its
+/// sandbox.
+const TEMP: &str = "tmp";
+
 /// Serves one session: its setup, then opening the snapshot.
 pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
+    temporary(Path::new(TEMP))?;
     let (setup, _): (Setup, Vec<OwnedFd>) = session.recv(0).map_err(|e| e.to_string())?;
     let pin: RootPin = setup
         .repository
@@ -70,6 +78,22 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
         None => Ok(()),
         Some(other) => Err(format!("{other:?} isn't asked of an open snapshot")),
     }
+}
+
+/// Makes `dir`, for the process's temporary files, and makes it the
+/// temporary directory every library's `tempfile` uses.
+fn temporary(dir: &Path) -> Result<(), String> {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("making {}: {e}", dir.display()))?;
+    tempfile::env::override_temp_dir(dir).map_err(|was| {
+        format!(
+            "the temporary directory was already {}, not {}",
+            was.display(),
+            dir.display()
+        )
+    })
 }
 
 /// The next request, or none if `ordind` has stopped asking.
