@@ -343,6 +343,15 @@ mod probe {
             })),
         );
         say(
+            "path-lock",
+            outcome(File::open("by-path/kept").and_then(|file| {
+                file.try_lock().map_err(|e| match e {
+                    std::fs::TryLockError::Error(e) => e,
+                    std::fs::TryLockError::WouldBlock => io::Error::other("held"),
+                })
+            })),
+        );
+        say(
             "path-write-gone",
             outcome(fs::write("by-path/gone", b"gone")),
         );
@@ -585,6 +594,7 @@ mod cases {
             "path-mkdir",
             "path-write",
             "path-read",
+            "path-lock",
             "path-write-gone",
             "path-remove",
         ] {

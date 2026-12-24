@@ -86,6 +86,9 @@ const COMMON: &[libc::c_long] = &[
     libc::SYS_fallocate,
     libc::SYS_fsync,
     libc::SYS_fdatasync,
+    // An advisory lock on a file it holds open, as a downloads directory
+    // takes against a second download into it.
+    libc::SYS_flock,
     libc::SYS_getcwd,
     // Memory.
     libc::SYS_mmap,
