@@ -188,7 +188,6 @@ mod roles {
         let request = Request::Metadata {
             mirror: mirror.to_owned(),
             path: path.to_owned(),
-            refresh: 1,
         };
         match answer(helper, &request, &[out.as_fd()]) {
             Answer::Metadata(None) => Ok(None),
@@ -404,6 +403,29 @@ mod roles {
             "{why}"
         );
         helper.finish().unwrap();
+    }
+
+    #[test]
+    fn fetch_ends_on_descriptors_a_request_doesnt_take() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let mirror = Server::start(&ca, |_| Reply::status(404));
+        let distrust = Request::Distrust {
+            mirror: mirror.url(),
+        };
+        for (request, what) in [
+            (Request::Rank, "ranking the mirrors"),
+            (distrust, "distrusting a mirror"),
+        ] {
+            let mut helper = fetch_helper(&launcher, &[&mirror], &ca).unwrap();
+            let stray = memfd();
+            helper.send(&request, &[stray.as_fd()]).unwrap();
+            let Err(Error::Failed(why)) = helper.recv::<Answer>(0) else {
+                panic!("the helper should have ended");
+            };
+            assert_eq!(why, format!("{what} takes no descriptors, and came with 1"));
+        }
+        assert!(mirror.requests().is_empty());
     }
 
     #[test]

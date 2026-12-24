@@ -104,6 +104,8 @@ pub enum Request {
     Rank,
     /// A file of TUF metadata, or the index files its targets name, from
     /// one mirror alone, written into the one descriptor handed with it.
+    /// All of one mirror's metadata in a session has one time limit, as
+    /// one `ordin_fetch::Remote::metadata` gives it: five minutes.
     Metadata {
         /// The mirror, one of [`Setup::mirrors`] as [`Answer::Mirrors`]
         /// gives it.
@@ -111,10 +113,6 @@ pub enum Request {
         /// Where it is: one name in `metadata/` or `snapshots/`, as
         /// [`is_metadata_path`] says.
         path: String,
-        /// Which refresh it is for. Each refresh of a mirror has one time
-        /// limit for all it fetches, as `ordin_fetch::Remote::metadata`
-        /// gives it, and a new number starts a new one.
-        refresh: u32,
     },
     /// Try this mirror after the others from now on: what it served was
     /// refused.

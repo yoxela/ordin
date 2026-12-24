@@ -121,8 +121,9 @@ fn entitled(login: &Login, fds: Vec<OwnedFd>) -> Result<Entitled, String> {
 struct Serving {
     remote: Remote,
     runtime: Runtime,
-    /// Each mirror's metadata, for the refresh it was last asked for.
-    metadata: BTreeMap<Url, (u32, Metadata)>,
+    /// Each mirror's metadata: one time limit for all a session asks of
+    /// it.
+    metadata: BTreeMap<Url, Metadata>,
 }
 
 impl Serving {
@@ -158,11 +159,7 @@ impl Serving {
                     Err(why) => Answer::Failed(why),
                 })
             }
-            Request::Metadata {
-                mirror,
-                path,
-                refresh,
-            } => {
+            Request::Metadata { mirror, path } => {
                 let [out]: [OwnedFd; 1] = fds.try_into().map_err(|fds: Vec<OwnedFd>| {
                     format!(
                         "metadata is written into one descriptor, and came with {}",
@@ -170,7 +167,7 @@ impl Serving {
                     )
                 })?;
                 Ok(self
-                    .metadata(&mirror, &path, refresh, File::from(out))
+                    .metadata(&mirror, &path, File::from(out))
                     .unwrap_or_else(Answer::Failed))
             }
         }
@@ -196,15 +193,8 @@ impl Serving {
             .ok_or_else(|| format!("{text:?} isn't one of the repository's mirrors"))
     }
 
-    /// The file `path` of `mirror`'s metadata, for its refresh `refresh`,
-    /// written into `out`.
-    fn metadata(
-        &mut self,
-        mirror: &str,
-        path: &str,
-        refresh: u32,
-        mut out: File,
-    ) -> Result<Answer, String> {
+    /// The file `path` of `mirror`'s metadata, written into `out`.
+    fn metadata(&mut self, mirror: &str, path: &str, mut out: File) -> Result<Answer, String> {
         if !is_metadata_path(path) {
             return Err(format!("{path:?} isn't a file of a repository's metadata"));
         }
@@ -212,14 +202,12 @@ impl Serving {
         let url = base
             .join(path)
             .map_err(|e| format!("{mirror}{path}: {e}"))?;
-        let fetcher = match self.metadata.get(&base) {
-            Some((asked, fetcher)) if *asked == refresh => fetcher.clone(),
-            _ => {
-                let fetcher = self.remote.metadata(&base);
-                self.metadata.insert(base, (refresh, fetcher.clone()));
-                fetcher
-            }
-        };
+        let remote = &self.remote;
+        let fetcher = self
+            .metadata
+            .entry(base)
+            .or_insert_with_key(|base| remote.metadata(base))
+            .clone();
         match self.runtime.block_on(fetcher.fetch(&url))? {
             None => Ok(Answer::Metadata(None)),
             Some(bytes) => {

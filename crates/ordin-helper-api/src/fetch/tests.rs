@@ -48,9 +48,8 @@ fn every_request_and_answer_has_one_form() {
             Request::Metadata {
                 mirror: "https://a.example/r/".to_owned(),
                 path: "metadata/timestamp.json".to_owned(),
-                refresh: 2,
             },
-            r#"{"metadata":{"mirror":"https://a.example/r/","path":"metadata/timestamp.json","refresh":2}}"#,
+            r#"{"metadata":{"mirror":"https://a.example/r/","path":"metadata/timestamp.json"}}"#,
         ),
         (
             Request::Distrust {
