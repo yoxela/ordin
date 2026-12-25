@@ -62,6 +62,30 @@ fn make(dir: &Path) -> Result<(), Error> {
         .map_err(|e| io(dir, e))
 }
 
+/// Removes the temporary files an interrupted download left, in `dir` and
+/// every directory under it. Symbolic links are never followed, and
+/// nothing but temporary files is removed.
+fn sweep(dir: &Path) -> Result<(), Error> {
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| io(&dir, e))? {
+            let entry = entry.map_err(|e| io(&dir, e))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| io(&path, e))?;
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(TEMP_PREFIX.as_bytes())
+            {
+                fs::remove_file(&path).map_err(|e| io(&path, e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Downloads {
     /// Opens `dir`, making it if it isn't there, or a temporary directory.
     /// What an interrupted download left half-written is removed.
@@ -100,16 +124,7 @@ impl Downloads {
             Err(TryLockError::WouldBlock) => return refused("another download is using it"),
             Err(TryLockError::Error(e)) => return Err(io(&at, e)),
         }
-        for entry in fs::read_dir(&dir).map_err(|e| io(&dir, e))? {
-            let entry = entry.map_err(|e| io(&dir, e))?;
-            if entry
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(TEMP_PREFIX.as_bytes())
-            {
-                fs::remove_file(entry.path()).map_err(|e| io(&entry.path(), e))?;
-            }
-        }
+        sweep(&dir)?;
         Ok(Self {
             dir,
             temporary,
@@ -124,9 +139,11 @@ impl Downloads {
         let dir = self.dir.join(at.dir());
         make(&dir)?;
         let path = dir.join(at.name());
+        // Beside the file it becomes, so that the rename stays in one
+        // directory: a helper's sandbox refuses renames between them.
         let mut file = tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
-            .tempfile_in(&self.dir)
+            .tempfile_in(&dir)
             .map_err(|e| io(&path, e))?;
         file.write_all(bytes).map_err(|e| io(&path, e))?;
         file.persist(&path).map_err(|e| io(&path, e.error))?;
@@ -309,9 +326,106 @@ fn passed_over(failed: &[(String, Error)]) -> Vec<PassedOver> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
+    use ordin_core::Digest;
     use ordin_fetch::Remote;
 
     use super::*;
+
+    /// An owner-only directory to download to, and the directory it is in.
+    fn downloads_dir() -> (tempfile::TempDir, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("downloads");
+        make(&dir).unwrap();
+        (t, dir)
+    }
+
+    #[test]
+    fn opening_removes_temporary_files_in_every_directory_and_nothing_else() {
+        let (t, dir) = downloads_dir();
+        let outside = t.path().join("outside");
+        make(&outside).unwrap();
+        fs::write(outside.join(".tmp-outside"), "outside").unwrap();
+        fs::write(outside.join("target"), "target").unwrap();
+        let temps = [
+            ".tmp-top",
+            "metadata/.tmp-a",
+            "objects/blake3/ab/.tmp-c",
+            "chunks/blake3/ab/cd/.tmp-d",
+        ];
+        let kept = [
+            "metadata/1.root.json",
+            "objects/blake3/ab/abcd",
+            "chunks/blake3/ab/cd/abcd",
+            "tmp-not-a-temporary",
+        ];
+        for f in temps.iter().chain(&kept) {
+            let p = dir.join(f);
+            make(p.parent().unwrap()).unwrap();
+            fs::write(&p, f).unwrap();
+        }
+        // A link to a directory isn't followed, and a temporary name that
+        // is a link is removed, not what it points to.
+        symlink(&outside, dir.join("objects/linked")).unwrap();
+        symlink(outside.join("target"), dir.join("metadata/.tmp-link")).unwrap();
+        drop(Downloads::open(Some(&dir)).unwrap());
+        for f in temps.iter().chain(&["metadata/.tmp-link"]) {
+            assert!(fs::symlink_metadata(dir.join(f)).is_err(), "{f}");
+        }
+        for f in kept {
+            assert_eq!(fs::read(dir.join(f)).unwrap(), f.as_bytes(), "{f}");
+        }
+        assert_eq!(fs::read(outside.join(".tmp-outside")).unwrap(), b"outside");
+        assert_eq!(fs::read(outside.join("target")).unwrap(), b"target");
+        assert!(fs::symlink_metadata(dir.join("objects/linked")).is_ok());
+    }
+
+    #[test]
+    fn a_directory_that_cant_be_read_is_an_error() {
+        let (_t, dir) = downloads_dir();
+        let unreadable = dir.join("objects");
+        make(&unreadable).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o300)).unwrap();
+        let opened = Downloads::open(Some(&dir));
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+        if rustix::process::geteuid().is_root() {
+            // Permissions don't hold root back.
+            assert!(opened.is_ok());
+        } else {
+            let e = opened.unwrap_err();
+            assert!(
+                matches!(e, Error::Io { ref path, .. } if path.ends_with("objects")),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_is_written_beside_where_it_goes() {
+        let (_t, dir) = downloads_dir();
+        let downloads = Downloads::open(Some(&dir)).unwrap();
+        let bytes = b"an object";
+        let needed = Needed::Object {
+            digest: Digest::blake3(bytes),
+            size: 9,
+        };
+        let at = needed.path();
+        let target = dir.join(at.dir());
+        make(&target).unwrap();
+        // With no temporary file allowed at the top, the write still
+        // succeeds, so it made its own beside the file.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let written = downloads.write(&needed, bytes);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        written.unwrap();
+        assert_eq!(fs::read(target.join(at.name())).unwrap(), bytes);
+        let left: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from(at.name())]);
+    }
 
     #[test]
     fn chunks_that_cant_be_removed_are_an_error() {
