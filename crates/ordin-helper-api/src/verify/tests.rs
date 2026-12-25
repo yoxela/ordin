@@ -117,8 +117,14 @@ fn a_sealed_memfd_cant_be_changed() {
     assert!(file.write_all(b"more").is_err());
     assert!(file.set_len(0).is_err());
     assert!(file.set_len(100).is_err());
+    // Exactly these, so no seal can be taken off or added either.
     let seals = rustix::fs::fcntl_get_seals(&fd).unwrap();
-    assert!(
-        seals.contains(SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE)
+    assert_eq!(
+        seals,
+        SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE
     );
+    assert!(rustix::fs::fcntl_add_seals(&fd, SealFlags::FUTURE_WRITE).is_err());
+    // No program ordind starts inherits it.
+    let flags = rustix::io::fcntl_getfd(&fd).unwrap();
+    assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
 }

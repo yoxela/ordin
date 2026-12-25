@@ -142,19 +142,26 @@ fn written(answer: &fetch::Answer, handed: usize) -> usize {
     }
 }
 
+/// How each memfd is made: closed in any program `ordind` starts, and
+/// sealable.
+const MEMFD: MemfdFlags = MemfdFlags::CLOEXEC.union(MemfdFlags::ALLOW_SEALING);
+
+/// The seals each memfd gets before it is handed on: nothing it holds can
+/// change, and no seal can be taken off or added.
+const SEALS: SealFlags = SealFlags::SEAL
+    .union(SealFlags::SHRINK)
+    .union(SealFlags::GROW)
+    .union(SealFlags::WRITE);
+
 /// A memfd the fetch helper writes one file into.
 fn memfd() -> Result<OwnedFd, Error> {
-    rustix::fs::memfd_create(
-        "ordin-fetched",
-        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )
-    .map_err(|e| Error::Io("making a memfd", e.into()))
+    rustix::fs::memfd_create("ordin-fetched", MEMFD)
+        .map_err(|e| Error::Io("making a memfd", e.into()))
 }
 
 /// Seals `fd`, so that nobody can change what it holds from now on.
 fn seal(fd: &OwnedFd) -> Result<(), Error> {
-    let seals = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
-    rustix::fs::fcntl_add_seals(fd, seals).map_err(|e| Error::Io("sealing a memfd", e.into()))
+    rustix::fs::fcntl_add_seals(fd, SEALS).map_err(|e| Error::Io("sealing a memfd", e.into()))
 }
 
 /// Sends `request` to the verify helper, and relays each of its asks to

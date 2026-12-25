@@ -14,6 +14,7 @@
 //! It speaks only in answer to a request: a fetch it needs is asked while
 //! `ordind` waits for the answer to one, never before the first.
 
+use std::fmt;
 use std::fs::{DirBuilder, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::OwnedFd;
@@ -62,7 +63,7 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
         Some(other) => return Err(format!("the snapshot is opened first, not asked {other:?}")),
         None => return Ok(()),
     }
-    let relayed = Relayed::new(Arc::clone(session))?;
+    let relayed = Relayed::new(Arc::clone(session) as Arc<dyn Link>)?;
     let snapshot = Snapshot::open(
         &relayed,
         Some(Path::new(DOWNLOADS)),
@@ -130,10 +131,31 @@ fn opened(snapshot: &Snapshot<'_>) -> Opened {
     }
 }
 
+/// How the relay reaches `ordind`: over the session, or, in tests, an
+/// `ordind` that answers as each test says.
+trait Link: fmt::Debug + Send + Sync {
+    /// Sends `answer`, with no descriptors: a verify helper hands nothing
+    /// on.
+    fn send(&self, answer: &Answer) -> Result<(), String>;
+
+    /// Takes `ordind`'s next request, with at most `max_fds` memfds.
+    fn recv(&self, max_fds: usize) -> Result<(Request, Vec<OwnedFd>), String>;
+}
+
+impl Link for Session {
+    fn send(&self, answer: &Answer) -> Result<(), String> {
+        Session::send(self, answer, &[]).map_err(|e| e.to_string())
+    }
+
+    fn recv(&self, max_fds: usize) -> Result<(Request, Vec<OwnedFd>), String> {
+        Session::recv(self, max_fds).map_err(|e| e.to_string())
+    }
+}
+
 /// A repository read through `ordind`, which asks a fetch helper.
 #[derive(Debug)]
 struct Relay {
-    session: Arc<Session>,
+    link: Arc<dyn Link>,
     /// Held for each exchange, so that two never interleave.
     turn: Mutex<()>,
     /// The mirrors, in the order the fetch helper last said.
@@ -156,13 +178,10 @@ impl Relay {
         if let Some(why) = lock(&self.broken)?.as_ref() {
             return Err(why.clone());
         }
-        self.session
-            .send(&Answer::Fetch(request), &[])
-            .map_err(|e| e.to_string())?;
-        match self.session.recv::<Request>(max_fds) {
-            Ok((Request::Fetched(answer), fds)) => Ok((answer, fds)),
-            Ok((other, _)) => Err(format!("ordind sent {other:?} while a fetch was awaited")),
-            Err(e) => Err(e.to_string()),
+        self.link.send(&Answer::Fetch(request))?;
+        match self.link.recv(max_fds)? {
+            (Request::Fetched(answer), fds) => Ok((answer, fds)),
+            (other, _) => Err(format!("ordind sent {other:?} while a fetch was awaited")),
         }
     }
 
@@ -203,10 +222,10 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
 struct Relayed(Arc<Relay>);
 
 impl Relayed {
-    /// A transport over `session`, which knows the mirrors.
-    fn new(session: Arc<Session>) -> Result<Self, String> {
+    /// A transport over `link`, which knows the mirrors.
+    fn new(link: Arc<dyn Link>) -> Result<Self, String> {
         let relay = Relay {
-            session,
+            link,
             turn: Mutex::new(()),
             mirrors: Mutex::new(Vec::new()),
             broken: Mutex::new(None),
@@ -355,3 +374,6 @@ impl Fetch for Metadata {
         Box::pin(async move { self.get(url) })
     }
 }
+
+#[cfg(test)]
+mod tests;

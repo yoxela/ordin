@@ -92,6 +92,16 @@ const ROLES: &[Role] = &[
         kind: Kinds::Compute,
         run: roles::whoami,
     },
+    Role {
+        name: "ask-files",
+        kind: Kinds::Compute,
+        run: roles::ask_files,
+    },
+    Role {
+        name: "serve-files",
+        kind: Kinds::Compute,
+        run: roles::serve_files,
+    },
 ];
 
 fn main() -> ExitCode {
@@ -259,6 +269,95 @@ mod roles {
         session.send(&results, &[]).map_err(text)
     }
 
+    /// A verify helper that, asked to open, asks for as many files as it
+    /// was told first, and answers with what came: how many, how many
+    /// were sealed against any change, and what they held.
+    pub(super) fn ask_files(session: &Arc<Session>) -> Result<(), String> {
+        use ordin_helper_api::{fetch, verify};
+        use rustix::fs::SealFlags;
+        let (count, _): (usize, _) = session.recv(0).map_err(text)?;
+        let (_, _): (verify::Request, _) = session.recv(0).map_err(text)?;
+        let file = fetch::File {
+            path: "objects/blake3/ab/cd".to_owned(),
+            tag: String::new(),
+            digest: ordin_core::Digest::blake3(b"x"),
+            max: 100,
+        };
+        let ask = fetch::Request::Files(vec![file; count]);
+        session
+            .send(&verify::Answer::Fetch(ask), &[])
+            .map_err(text)?;
+        let (fetched, fds): (verify::Request, _) = session.recv(MAX_FDS).map_err(text)?;
+        let sealed = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
+        let mut held = Vec::new();
+        let mut kept = 0;
+        for fd in &fds {
+            if rustix::fs::fcntl_get_seals(fd).map_err(text)? == sealed
+                && File::from(fd.try_clone().map_err(text)?)
+                    .write_all(b"changed")
+                    .is_err()
+            {
+                kept += 1;
+            }
+            let mut bytes = String::new();
+            let mut file = File::from(fd.try_clone().map_err(text)?);
+            io::Seek::seek(&mut file, io::SeekFrom::Start(0)).map_err(text)?;
+            file.read_to_string(&mut bytes).map_err(text)?;
+            held.push(bytes);
+        }
+        let opened = verify::Opened {
+            snapshot: format!(
+                "{} came, {kept} sealed, {fetched:?}: {}",
+                fds.len(),
+                held.join(",")
+            ),
+            index: ordin_core::Digest::blake3(b""),
+            versions: verify::Versions {
+                root: 0,
+                targets: 0,
+                snapshot: 0,
+                timestamp: 0,
+            },
+            stale: Vec::new(),
+            passed_over: Vec::new(),
+        };
+        session
+            .send(&verify::Answer::Opened(opened), &[])
+            .map_err(text)
+    }
+
+    /// A fetch helper that writes `file N` into each memfd it is handed
+    /// for files, and answers a ranking with how many asks for files it
+    /// had.
+    pub(super) fn serve_files(session: &Arc<Session>) -> Result<(), String> {
+        use ordin_helper_api::fetch;
+        let mut asked = 0;
+        loop {
+            match session.recv::<fetch::Request>(MAX_FDS) {
+                Ok((fetch::Request::Files(_), fds)) => {
+                    asked += 1;
+                    let mut lengths = Vec::new();
+                    for (n, fd) in fds.iter().enumerate() {
+                        let bytes = format!("file {n}");
+                        File::from(fd.try_clone().map_err(text)?)
+                            .write_all(bytes.as_bytes())
+                            .map_err(text)?;
+                        lengths.push(bytes.len() as u64);
+                    }
+                    session
+                        .send(&fetch::Answer::Files(lengths), &[])
+                        .map_err(text)?;
+                }
+                Ok((fetch::Request::Rank, _)) => session
+                    .send(&fetch::Answer::Mirrors(vec![format!("asked {asked}")]), &[])
+                    .map_err(text)?,
+                Ok((other, _)) => return Err(format!("asked {other:?}")),
+                Err(Error::Closed) => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
     pub(super) fn whoami(session: &Arc<Session>) -> Result<(), String> {
         let ids = [
             rustix::process::getuid().as_raw(),
@@ -400,6 +499,11 @@ mod cases {
         run_case("how_it_ended_comes_with_its_log", &env, noisy_exit);
         run_case("descriptors_it_shouldnt_send_end_it", &env, many_fds);
         run_case("a_frame_past_its_limit_ends_it", &env, big);
+        run_case(
+            "the_relay_hands_on_sealed_memfds_and_at_most_a_frames_worth",
+            &env,
+            relay,
+        );
         ExitCode::SUCCESS
     }
 
@@ -676,6 +780,63 @@ mod cases {
         );
         let error = failure(helper.recv::<String>(0));
         assert!(matches!(error, Error::Frame(_)), "{error}");
+    }
+
+    /// What the relay brings a verify helper that asks for `count` files,
+    /// and how many asks for files the fetch helper had after.
+    fn relayed(env: &Env, count: usize) -> (Result<String, Error>, String) {
+        use ordin_helper_api::{fetch, verify};
+        let mut asker = env.started("ask-files", Confinement::Compute, &[]);
+        let mut fetcher = env.started("serve-files", Confinement::Compute, &[]);
+        must(asker.send(&count, &[]), "telling it how many");
+        let came = match verify::relay(&mut asker, &mut fetcher, &verify::Request::Open) {
+            Ok(verify::Answer::Opened(opened)) => Ok(opened.snapshot),
+            Ok(other) => must(Err(format!("{other:?}")), "what it answered"),
+            Err(e) => Err(e),
+        };
+        must(
+            fetcher.send(&fetch::Request::Rank, &[]),
+            "asking the fetcher",
+        );
+        let (answer, _): (fetch::Answer, _) = must(fetcher.recv(0), "its count");
+        let asked = match answer {
+            fetch::Answer::Mirrors(asked) => asked,
+            other => must(Err(format!("{other:?}")), "what the fetcher answered"),
+        };
+        must(fetcher.finish(), "ending the fetcher");
+        (came, asked.join(""))
+    }
+
+    fn relay(env: &Env) {
+        // One file, and as many as a frame can hand on: each in a memfd of
+        // its own, sealed before the verify helper gets it.
+        for count in [1, MAX_FDS] {
+            let (came, asked) = relayed(env, count);
+            let files: Vec<String> = (0..count).map(|n| format!("file {n}")).collect();
+            let lengths: Vec<String> = files.iter().map(|f| f.len().to_string()).collect();
+            assert_eq!(
+                must(came, "relaying"),
+                format!(
+                    "{count} came, {count} sealed, Fetched(Files([{}])): {}",
+                    lengths.join(", "),
+                    files.join(",")
+                )
+            );
+            assert_eq!(asked, "asked 1");
+        }
+        // One more is refused before the fetch helper is asked anything.
+        let (came, asked) = relayed(env, MAX_FDS + 1);
+        let error = failure(came);
+        assert_eq!(
+            error.to_string(),
+            Error::Descriptors(format!(
+                "the verify helper asked for {} files at once, and at most {MAX_FDS} are",
+                MAX_FDS + 1
+            ))
+            .to_string()
+        );
+        assert!(matches!(error, Error::Descriptors(_)), "{error}");
+        assert_eq!(asked, "asked 0");
     }
 
     fn whoami(env: &Env) {
