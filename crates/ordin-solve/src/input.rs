@@ -134,6 +134,10 @@ pub enum Error {
     /// The request is for `noarch`, which no machine is.
     #[error("a request is for x86_64 or aarch64, not noarch")]
     Noarch,
+    /// A lock solved somewhere else isn't a valid answer to the request
+    /// ([`check`](crate::check)). The text is the first rule it breaks.
+    #[error("the lock isn't an answer to the request: {0}")]
+    Broken(String),
     /// The solver failed. This is a bug.
     #[error("the solver failed: {0}")]
     Internal(String),

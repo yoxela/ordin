@@ -131,6 +131,78 @@ pub fn reachable(snapshot: &Snapshot<'_>, request: &Request) -> Result<Reached, 
     })
 }
 
+/// A lock found to be a valid answer from a snapshot, with what it chose
+/// read and checked: what [`check_lock`] gives.
+#[derive(Debug)]
+pub struct Verified {
+    /// Each package the lock chose, as the index lists it, in the lock's
+    /// order.
+    pub chosen: Vec<Entry>,
+    /// Each package the lock chose, read and checked, in the lock's order.
+    pub packages: Vec<Package>,
+    /// The updates the snapshot holds of the packages chosen, which aren't
+    /// installed (until ORD-432): in their order, the highest level of
+    /// each first.
+    pub updates: Vec<Entry>,
+}
+
+/// Checks that `lock` is an answer to `request` from what it `reached` in
+/// `snapshot`, and reads and checks each package it chose (ORD-430):
+/// resolving checks the lock it solved so, and the verify helper the one
+/// the solve helper solved, which it doesn't take on trust.
+///
+/// The lock must be for `snapshot`, by name and index, and a valid answer
+/// from the candidates reached (`ordin_solve::check`). Each package it
+/// chose is then read, its manifest the one its entry lists, each
+/// signature and bundle for it, and one of its signers granted its name
+/// and all it provides by the snapshot's grants. The updates of each are
+/// found in the snapshot's index; their own files aren't read.
+///
+/// # Errors
+///
+/// The lock is for another snapshot or isn't a valid answer, a file
+/// couldn't be fetched, or a package fails its checks.
+pub fn check_lock(
+    snapshot: &Snapshot<'_>,
+    reached: Reached,
+    request: &Request,
+    lock: &Lock,
+) -> Result<Verified, Error> {
+    let opened = LockSnapshot {
+        name: snapshot.name().to_owned(),
+        index: snapshot.digest(),
+    };
+    if lock.snapshot.as_ref() != Some(&opened) {
+        let locked = lock.snapshot.as_ref().map_or_else(
+            || "no snapshot".to_owned(),
+            |s| format!("the snapshot {} with the index {}", s.name, s.index),
+        );
+        return Err(Error::Source(format!(
+            "the lock is for {locked}, not the snapshot {} with the index {}",
+            opened.name, opened.index
+        )));
+    }
+    ordin_solve::check(&reached.candidates, request, lock)?;
+    let Reached { mut entries, .. } = reached;
+    let chosen = lock
+        .packages
+        .iter()
+        .map(|p| {
+            entries
+                .remove(&p.manifest)
+                .ok_or_else(|| Error::Source(format!("{} {} wasn't reached", p.name, p.version)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let bases: Vec<&Entry> = chosen.iter().collect();
+    let updates = snapshot.updates(&bases)?;
+    let packages = snapshot.packages(chosen.clone())?;
+    Ok(Verified {
+        chosen,
+        packages,
+        updates,
+    })
+}
+
 /// What resolving against a snapshot gives.
 pub(crate) struct Chosen {
     /// The lock.
@@ -141,8 +213,8 @@ pub(crate) struct Chosen {
     pub updates: Vec<Update>,
 }
 
-/// Resolves `request` against `snapshot`, and reads and checks each
-/// package chosen. Update packages are never offered to the solver (until
+/// Resolves `request` against `snapshot`, checks the lock, and reads and
+/// checks each package chosen ([`check_lock`]). Update packages are never offered to the solver (until
 /// ORD-432 applies them on their bases); those of each package chosen are
 /// returned: the snapshot's, then those of the updates repository's
 /// snapshot `elsewhere` (ORD-341), each read and checked against both
@@ -152,23 +224,19 @@ pub(crate) fn resolve(
     elsewhere: Option<&Snapshot<'_>>,
     request: &Request,
 ) -> Result<Chosen, Error> {
-    let Reached {
-        mut entries,
-        candidates,
-    } = reachable(snapshot, request)?;
-    let mut lock = solve(&candidates, request)?;
+    let reached = reachable(snapshot, request)?;
+    let mut lock = solve(&reached.candidates, request)?;
     lock.snapshot = Some(LockSnapshot {
         name: snapshot.name().to_owned(),
         index: snapshot.digest(),
     });
-    let chosen: Vec<Entry> = lock
-        .packages
-        .iter()
-        .filter_map(|p| entries.remove(&p.manifest))
-        .collect();
+    let Verified {
+        chosen,
+        packages,
+        updates,
+    } = check_lock(snapshot, reached, request, &lock)?;
     let bases: Vec<&Entry> = chosen.iter().collect();
-    let mut updates: Vec<Update> = snapshot
-        .updates(&bases)?
+    let mut updates: Vec<Update> = updates
         .into_iter()
         .map(|entry| Update {
             name: entry.identity().name.clone(),
@@ -195,11 +263,7 @@ pub(crate) fn resolve(
         let at = |u: &Update| bases.iter().position(|b| b.identity().name == u.name);
         updates.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| b.version.cmp(&a.version)));
     }
-    let packages = snapshot
-        .packages(chosen)?
-        .into_iter()
-        .map(|p| (p.digest(), p))
-        .collect();
+    let packages = packages.into_iter().map(|p| (p.digest(), p)).collect();
     Ok(Chosen {
         lock,
         packages,

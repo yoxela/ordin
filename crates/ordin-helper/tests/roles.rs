@@ -1183,4 +1183,222 @@ mod roles {
         assert!(why.starts_with("Solve("), "{why}");
         assert!(why.ends_with(" is asked after the answer"), "{why}");
     }
+
+    /// A verify helper for `ask` against the repository `server` serves,
+    /// with its snapshot open and the candidates written, the fetch helper
+    /// it reads through, and the candidates, sealed.
+    fn candidated(
+        launcher: &Launcher,
+        ca: &Ca,
+        server: &Server,
+        scratch: &Path,
+        pin: Digest,
+        ask: &verify::Ask,
+    ) -> (Helper, Helper, OwnedFd) {
+        let (mut verify, mut fetch) = opened(launcher, ca, server, scratch, pin);
+        let candidates = memfd();
+        let request = verify::Request::Candidates(ask.clone());
+        let answer =
+            verify::relay(&mut verify, &mut fetch, &request, &[candidates.as_fd()]).unwrap();
+        assert!(
+            matches!(answer, verify::Answer::Candidates(_)),
+            "the candidates were answered with {answer:?}"
+        );
+        verify::seal(&candidates).unwrap();
+        (verify, fetch, candidates)
+    }
+
+    #[test]
+    fn verify_checks_the_lock_solve_gives_as_resolving_checks_it() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let server = Server::directory(&ca, &repo);
+        let scratch = scratch();
+        let ask = asking(&["web"]);
+        let (mut verify, mut fetch, candidates) =
+            candidated(&launcher, &ca, &server, scratch.path(), pin, &ask);
+
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let snapshot = direct(&repo, state.path(), pin, &sigstore);
+        let out = memfd();
+        let mut solver = solve_helper(&launcher).unwrap();
+        let problem = problem(ask.clone(), &snapshot);
+        let solved = solving(&mut solver, &problem, &[candidates.as_fd(), out.as_fd()]).unwrap();
+        solver.finish().unwrap();
+        assert!(matches!(solved, solve::Answer::Solved { .. }), "{solved:?}");
+        // As ordind hands it on: sealed, so that what is checked is what
+        // it holds.
+        verify::seal(&out).unwrap();
+        let answer = verify::relay(
+            &mut verify,
+            &mut fetch,
+            &verify::Request::Check,
+            &[out.as_fd()],
+        )
+        .unwrap();
+        verify.finish().unwrap();
+        fetch.finish().unwrap();
+        let verify::Answer::Checked(checked) = answer else {
+            panic!("the lock was answered with {answer:?}");
+        };
+
+        // What resolving from the repository's directory finds.
+        let (lock, digest) = ordin_plan::Lock::from_bytes(&contents(out)).unwrap();
+        assert_eq!(checked.lock, digest);
+        let request = resolving(&ask);
+        let resolved = ordin_install::Source::Repository(&snapshot, None)
+            .resolve(&request)
+            .unwrap();
+        assert_eq!(lock, resolved.lock);
+        let reached = ordin_install::reachable(&snapshot, &request).unwrap();
+        let verified = ordin_install::check_lock(&snapshot, reached, &request, &lock).unwrap();
+        let signed: Vec<verify::Signed> = verified
+            .packages
+            .iter()
+            .map(|p| verify::Signed {
+                manifest: p.digest(),
+                signer: p.signer(),
+            })
+            .collect();
+        assert_eq!(checked.packages, signed);
+        let locked: Vec<Digest> = lock.packages.iter().map(|p| p.manifest).collect();
+        let manifests: Vec<Digest> = checked.packages.iter().map(|p| p.manifest).collect();
+        assert_eq!(manifests, locked);
+        let updates: Vec<(String, String, Digest)> = checked
+            .updates
+            .iter()
+            .map(|u| (u.name.clone(), u.version.clone(), u.package))
+            .collect();
+        let expected: Vec<(String, String, Digest)> = resolved
+            .updates
+            .iter()
+            .map(|u| (u.name.clone(), u.version.to_string(), u.package))
+            .collect();
+        assert_eq!(updates, expected);
+        assert_eq!(
+            updates.iter().map(|u| u.1.as_str()).collect::<Vec<_>>(),
+            ["1-1+u1"]
+        );
+    }
+
+    #[test]
+    fn verify_refuses_a_lock_it_isnt_handed_rightly_or_that_isnt_the_answer() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let server = Server::directory(&ca, &repo);
+        let failed = |result: Result<verify::Answer, Error>| match result {
+            Err(Error::Failed(why)) => why,
+            other => panic!("it should have failed, not {other:?}"),
+        };
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let snapshot = direct(&repo, state.path(), pin, &sigstore);
+        let ask = asking(&["web"]);
+        let lock = ordin_install::Source::Repository(&snapshot, None)
+            .resolve(&resolving(&ask))
+            .unwrap()
+            .lock;
+        let here = format!(
+            "not the snapshot {} with the index {}",
+            snapshot.name(),
+            snapshot.digest()
+        );
+        let bytes = |lock: &ordin_plan::Lock| lock.to_canonical_bytes().unwrap();
+        let unbound = ordin_plan::Lock {
+            snapshot: None,
+            ..lock.clone()
+        };
+        let mut short = lock.clone();
+        short.packages.retain(|p| p.name.as_str() == "web");
+        let mut more = lock.clone();
+        let lonely = ordin_install::Source::Repository(&snapshot, None)
+            .resolve(&resolving(&asking(&["lonely"])))
+            .unwrap()
+            .lock;
+        more.packages.extend(lonely.packages);
+        more.packages.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let good = bytes(&lock);
+        let unsealed = holding(&good);
+        let not_a_lock = sealed(b"{}");
+        let none: Vec<OwnedFd> = Vec::new();
+        for (fds, wanted) in [
+            (none, "a lock comes in one memfd".to_owned()),
+            (
+                vec![unsealed],
+                "the memfd that holds the lock isn't sealed".to_owned(),
+            ),
+            (vec![not_a_lock], "the lock: ".to_owned()),
+            (
+                vec![sealed(&bytes(&unbound))],
+                format!("the lock is for no snapshot, {here}"),
+            ),
+            (
+                vec![sealed(&bytes(&short))],
+                "the lock isn't an answer to the request: \
+                 'lib', which web 1-1 requires, doesn't hold"
+                    .to_owned(),
+            ),
+            (
+                vec![sealed(&bytes(&more))],
+                "the lock isn't an answer to the request: lonely 1-1 isn't a candidate".to_owned(),
+            ),
+        ] {
+            let scratch_dir = scratch();
+            let (mut verify, mut fetch, _) =
+                candidated(&launcher, &ca, &server, scratch_dir.path(), pin, &ask);
+            let lent: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
+            let why = failed(verify::relay(
+                &mut verify,
+                &mut fetch,
+                &verify::Request::Check,
+                &lent,
+            ));
+            assert!(why.starts_with(&wanted), "{why}");
+            fetch.finish().unwrap();
+        }
+
+        // Before the candidates.
+        let scratch_dir = scratch();
+        let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch_dir.path(), pin);
+        let early = sealed(&good);
+        let why = failed(verify::relay(
+            &mut verify,
+            &mut fetch,
+            &verify::Request::Check,
+            &[early.as_fd()],
+        ));
+        assert_eq!(why, "Check isn't asked of an open snapshot");
+        fetch.finish().unwrap();
+
+        // Asked twice.
+        let scratch_dir = scratch();
+        let (mut verify, mut fetch, _) =
+            candidated(&launcher, &ca, &server, scratch_dir.path(), pin, &ask);
+        let first = sealed(&good);
+        let answer = verify::relay(
+            &mut verify,
+            &mut fetch,
+            &verify::Request::Check,
+            &[first.as_fd()],
+        )
+        .unwrap();
+        assert!(matches!(answer, verify::Answer::Checked(_)), "{answer:?}");
+        let again = sealed(&good);
+        let why = failed(verify::relay(
+            &mut verify,
+            &mut fetch,
+            &verify::Request::Check,
+            &[again.as_fd()],
+        ));
+        assert_eq!(why, "Check is asked after the check");
+        fetch.finish().unwrap();
+    }
 }

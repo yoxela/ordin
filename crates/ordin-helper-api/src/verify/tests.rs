@@ -91,6 +91,54 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
 }
 
 #[test]
+fn a_check_and_what_it_found_have_one_form() {
+    assert_eq!(
+        serde_json::to_string(&Request::Check).unwrap(),
+        r#""check""#
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(r#""check""#).unwrap(),
+        Request::Check
+    );
+    let web = Digest::blake3(b"web");
+    let update = Digest::blake3(b"web+u1");
+    let lock = Digest::blake3(b"lock");
+    let checked = Answer::Checked(Checked {
+        lock,
+        packages: vec![Signed {
+            manifest: web,
+            signer: "key:abc".to_owned(),
+        }],
+        updates: vec![Update {
+            name: "web".to_owned(),
+            version: "1.0-1+u1".to_owned(),
+            package: update,
+        }],
+    });
+    let text = serde_json::to_string(&checked).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            r#"{{"checked":{{"lock":"{lock}","packages":[{{"manifest":"{web}","signer":"key:abc"}}],"updates":[{{"name":"web","version":"1.0-1+u1","package":"{update}"}}]}}}}"#
+        )
+    );
+    assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), checked);
+    // A check carries nothing but its memfd, and what was found nothing
+    // more than it says.
+    for text in [
+        r#"{"check":{"length":3}}"#,
+        r#"{"checked":{"lock":"x","packages":[],"updates":[]}}"#,
+        r#"{"checked":{"packages":[],"updates":[]}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Request>(text).is_err()
+                && serde_json::from_str::<Answer>(text).is_err(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn each_file_asked_for_gets_a_memfd_and_only_written_ones_are_handed_on() {
     let file = fetch::File {
         path: "objects/blake3/ab/cd".to_owned(),

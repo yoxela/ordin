@@ -21,4 +21,6 @@ The solver stops after the request's budget, and a panic inside resolvo is caugh
 
 resolvo's answer isn't taken on trust. Version 0.12.2 can drop a conditional requirement and return a solution that breaks it ([resolvo#316](https://github.com/mamba-org/resolvo/issues/316)), so every lock is checked against the request, the wishes and each package's requirements and conflicts as written, without the solver's model. One that breaks a rule is solved again with every `a if b` written as `a or not b`, which doesn't use resolvo's conditions, and checked again. If that breaks a rule too, the result is an error, never the lock.
 
+`check(candidates, request, lock)` runs the same check on a lock solved somewhere else, as the `verify` helper does on the `solve` helper's (ORD-430): its machine, request and policy must be the request's, and its packages must break no rule. Wishes only add packages, whose own rules are checked like any other's, so they aren't asked for.
+
 The tests include the real dependencies of 24 Debian server packages, in `tests/data/trixie-server.jsonl`, written by `cargo xtask solve-sample --update`.

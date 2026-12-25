@@ -15,7 +15,13 @@
 //! `ordind` waits for the answer to one, never before the first. It is
 //! asked to open the snapshot, then once for the candidates of a request:
 //! the index entries of every package the request reaches, found as
-//! resolving finds them, written into the memfd that comes with it.
+//! resolving finds them, written into the memfd that comes with it. Then
+//! once to check the lock the solve helper solved from them: it must be
+//! for the snapshot opened, a valid answer to the request from those
+//! candidates (`ordin_solve::check`), and every package it chose is read
+//! and checked as resolving checks it, its signer against the snapshot's
+//! grants. The solve helper reads what the repository sent, so its answer
+//! is never taken on trust.
 
 use std::fmt;
 use std::fs::{DirBuilder, File};
@@ -25,13 +31,17 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use ordin_core::Digest;
 use ordin_depexpr::Expr;
 use ordin_fetch::{Item, Url, Want};
 use ordin_helper_api::fetch::{self, is_metadata_path};
 use ordin_helper_api::verify::{
-    Answer, Ask, Candidates, DOWNLOADS, Opened, PassedOver, Request, STATE, Setup, Versions,
+    Answer, Ask, Candidates, Checked, DOWNLOADS, Opened, PassedOver, Request, STATE, Setup, Signed,
+    Update, Versions,
 };
 use ordin_helper_api::{Error as HelperError, MAX_FDS, Session};
+use ordin_install::{Reached, Verified};
+use ordin_plan::Lock;
 use ordin_repo::index::entries_to_json;
 use ordin_repo::{Each, Error, Freshness, Pending, RootPin, Snapshot, Transport};
 use ordin_sign::TrustedRoot;
@@ -45,7 +55,8 @@ use crate::memfd;
 /// the environment says.
 const TEMP: &str = "tmp";
 
-/// Serves one session: its setup, then opening the snapshot.
+/// Serves one session: its setup, opening the snapshot, the candidates,
+/// and the check of a lock.
 pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     temporary(Path::new(TEMP))?;
     let (setup, _): (Setup, Vec<OwnedFd>) = session.recv(0).map_err(|e| e.to_string())?;
@@ -95,15 +106,28 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
         }
         Some((other, _)) => return Err(format!("{other:?} isn't asked of an open snapshot")),
     };
-    let written = candidates(&snapshot, &ask, out)?;
+    let request = request(&ask)?;
+    let (written, reached) = candidates(&snapshot, &request, out)?;
     session
         .send(&Answer::Candidates(written), &[])
         .map_err(|e| e.to_string())?;
     // One memfd, as more candidates would come with, so that what was
     // asked is named.
+    let lock = match next(session, 1)? {
+        None => return Ok(()),
+        Some((Request::Check, fds)) => {
+            let [lock]: [OwnedFd; 1] = fds.try_into().map_err(|_| "a lock comes in one memfd")?;
+            lock
+        }
+        Some((other, _)) => return Err(format!("{other:?} is asked after the candidates")),
+    };
+    let checked = check(&snapshot, &request, reached, lock)?;
+    session
+        .send(&Answer::Checked(checked), &[])
+        .map_err(|e| e.to_string())?;
     match next(session, 1)? {
         None => Ok(()),
-        Some((other, _)) => Err(format!("{other:?} is asked after the candidates")),
+        Some((other, _)) => Err(format!("{other:?} is asked after the check")),
     }
 }
 
@@ -124,9 +148,15 @@ pub(crate) fn request(ask: &Ask) -> Result<ordin_solve::Request, String> {
 }
 
 /// Writes into `out`, which must be empty, the index entries of every
-/// package `ask` reaches in `snapshot`, other than updates.
-fn candidates(snapshot: &Snapshot<'_>, ask: &Ask, out: OwnedFd) -> Result<Candidates, String> {
-    let reached = ordin_install::reachable(snapshot, &request(ask)?).map_err(|e| e.to_string())?;
+/// package `request` reaches in `snapshot`, other than updates; and
+/// returns, besides, what it reached, for the check of the lock solved
+/// from them.
+fn candidates(
+    snapshot: &Snapshot<'_>,
+    request: &ordin_solve::Request,
+    out: OwnedFd,
+) -> Result<(Candidates, Reached), String> {
+    let reached = ordin_install::reachable(snapshot, request).map_err(|e| e.to_string())?;
     let entries: Vec<_> = reached
         .entries
         .values()
@@ -134,10 +164,51 @@ fn candidates(snapshot: &Snapshot<'_>, ask: &Ask, out: OwnedFd) -> Result<Candid
         .collect();
     let bytes = entries_to_json(entries.iter().copied()).map_err(|e| e.to_string())?;
     memfd::fill(out, &bytes, "the candidates")?;
-    Ok(Candidates {
+    let written = Candidates {
         count: entries.len() as u64,
         length: bytes.len() as u64,
-    })
+    };
+    Ok((written, reached))
+}
+
+/// Checks the lock in the sealed memfd `fd`, which the solve helper
+/// solved for `request` from what `reached` offered it in `snapshot`, as
+/// resolving checks its own (`ordin_install::check_lock`).
+fn check(
+    snapshot: &Snapshot<'_>,
+    request: &ordin_solve::Request,
+    reached: Reached,
+    fd: OwnedFd,
+) -> Result<Checked, String> {
+    let bytes = memfd::read_sealed(fd, ordin_plan::MAX_SIZE as u64, "the lock")?;
+    let (lock, digest) = Lock::from_bytes(&bytes).map_err(|e| format!("the lock: {e}"))?;
+    let verified =
+        ordin_install::check_lock(snapshot, reached, request, &lock).map_err(|e| e.to_string())?;
+    Ok(checked(digest, verified))
+}
+
+/// What `ordind` is told of the lock `digest` names, once it is verified.
+fn checked(digest: Digest, verified: Verified) -> Checked {
+    Checked {
+        lock: digest,
+        packages: verified
+            .packages
+            .iter()
+            .map(|p| Signed {
+                manifest: p.digest(),
+                signer: p.signer(),
+            })
+            .collect(),
+        updates: verified
+            .updates
+            .iter()
+            .map(|entry| Update {
+                name: entry.identity().name.clone(),
+                version: entry.identity().version.to_string(),
+                package: entry.manifest,
+            })
+            .collect(),
+    }
 }
 
 /// Makes `dir`, for the process's temporary files, and makes it the

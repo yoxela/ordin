@@ -16,7 +16,11 @@
 //! Once the snapshot is open, it is asked once for the candidates of a
 //! request, [`Request::Candidates`]: the index entries of every package the
 //! request reaches, written into a memfd `ordind` hands it, as
-//! `ordin_repo::index::entries_to_json` writes them.
+//! `ordin_repo::index::entries_to_json` writes them. Then once to check
+//! the lock the solve helper solved from them, [`Request::Check`]: a lock
+//! is believed only once the verify helper finds it a valid answer from
+//! the candidates it wrote, for the snapshot it opened, and every package
+//! it chose signed by a signer the snapshot's grants allow.
 //!
 //! Nothing the fetch helper brings is trusted: the verify helper checks it
 //! all. Nor does `ordind` read what the two pass between them, beyond
@@ -77,6 +81,10 @@ pub enum Request {
     /// updates, into the one memfd that comes with it: answered with
     /// [`Answer::Candidates`]. It comes after [`Request::Open`], once.
     Candidates(Ask),
+    /// Check the lock in the one sealed memfd that comes with it, as the
+    /// solve helper wrote it from the candidates: answered with
+    /// [`Answer::Checked`]. It comes after [`Request::Candidates`], once.
+    Check,
 }
 
 /// What a request asks for: what the solve helper resolves, and so what
@@ -103,6 +111,45 @@ pub enum Answer {
     Opened(Opened),
     /// The candidates were written.
     Candidates(Candidates),
+    /// The lock was checked, and holds.
+    Checked(Checked),
+}
+
+/// What the verify helper found of a lock it checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checked {
+    /// The identity of the lock checked: the BLAKE3 digest of its bytes,
+    /// for `ordind` to match against the lock it holds.
+    pub lock: Digest,
+    /// Each package the lock chose, in its order, checked.
+    pub packages: Vec<Signed>,
+    /// The updates the snapshot holds of the packages chosen, which aren't
+    /// installed (until ORD-432): in the packages' order, the highest
+    /// level of each first.
+    pub updates: Vec<Update>,
+}
+
+/// A package a lock chose, as it was checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signed {
+    /// Its manifest's digest: its identity.
+    pub manifest: Digest,
+    /// The signer the snapshot's grants allow it from.
+    pub signer: String,
+}
+
+/// An update package of a package a lock chose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    /// The name it updates.
+    pub name: String,
+    /// Its version, with its update level.
+    pub version: String,
+    /// Its manifest's digest.
+    pub package: Digest,
 }
 
 /// What the verify helper wrote for [`Request::Candidates`].

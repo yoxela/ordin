@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
 //! Laws, on small random universes: every lock the solver gives is valid,
-//! and the solver finds a lock exactly when some set of packages is one,
-//! which a search through every set decides.
+//! and passes the check a lock solved elsewhere must pass, and the solver
+//! finds a lock exactly when some set of packages is one, which a search
+//! through every set decides.
 
 use std::collections::BTreeSet;
 
@@ -201,11 +202,14 @@ proptest! {
         let text = describe(&cands, &request);
         let mut hard_only = Request::new(Arch::X86_64, request.clone());
         hard_only.soft = false;
+        let soft_too = Request::new(Arch::X86_64, request);
         let hard = solve(&cands, &hard_only);
-        let soft = solve(&cands, &Request::new(Arch::X86_64, request));
+        let soft = solve(&cands, &soft_too);
         match (hard, soft) {
             (Ok(hard), Ok(soft)) => {
                 check(&soft, &cands);
+                prop_assert_eq!(ordin_solve::check(&cands, &hard_only, &hard), Ok(()));
+                prop_assert_eq!(ordin_solve::check(&cands, &soft_too, &soft), Ok(()));
                 for h in &hard.packages {
                     prop_assert!(
                         soft.packages.iter().any(|p| p.name == h.name
@@ -236,9 +240,11 @@ proptest! {
         let request: Vec<Expr> = request.iter().map(|e| e.parse().unwrap()).collect();
         let exists = some_solution(&cands, &request);
         let text = describe(&cands, &request);
-        match solve(&cands, &Request::new(Arch::X86_64, request.clone())) {
+        let asked = Request::new(Arch::X86_64, request.clone());
+        match solve(&cands, &asked) {
             Ok(lock) => {
                 check(&lock, &cands);
+                prop_assert_eq!(ordin_solve::check(&cands, &asked, &lock), Ok(()));
                 prop_assert!(exists, "the solver found a lock the search didn't:\n{}", text);
             }
             Err(Error::Unsolvable(why)) => {
