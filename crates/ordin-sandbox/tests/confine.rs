@@ -328,8 +328,8 @@ mod probe {
                     .map_err(io::Error::from),
             ),
         );
-        // By relative path, as code that works by path does: the directory
-        // is the working directory.
+        // By path, as code that works by path does: the directory is the
+        // root and the working directory, and `..` from it is itself.
         say("path-mkdir", outcome(fs::create_dir("by-path")));
         say("path-write", outcome(fs::write("by-path/kept", b"kept")));
         say(
@@ -362,12 +362,19 @@ mod probe {
         );
         say("store", outcome(File::create(store.join("object"))));
         say("socket", outcome(TcpStream::connect("127.0.0.1:9")));
+        say(
+            "cwd",
+            std::env::current_dir().map_or_else(
+                |e| format!("err:{}", e.raw_os_error().unwrap_or(-1)),
+                |cwd| cwd.display().to_string(),
+            ),
+        );
         trusted_state();
     }
 
     /// What `ordin-tuf` does to start a trusted state in a directory it
-    /// makes, each step said on its own (ORD-430). Reported, not yet
-    /// asserted: a `verify` helper is refused one of these.
+    /// makes, each step said on its own (ORD-430): `tempfile` finds the
+    /// working directory first.
     fn trusted_state() {
         use std::os::unix::fs::DirBuilderExt;
         let state = Path::new("state");
@@ -629,10 +636,6 @@ mod cases {
         let store = dir.path().join("store");
         must(fs::create_dir(&store), "making the store");
         let ran = probe("write-into", &[path(&into), path(&store)], Stdio::null());
-        // Reported for ORD-430 until they are asserted.
-        for (name, value) in ran.said.range("state-".to_owned().."state.".to_owned()) {
-            println!("write-into {name}={value}");
-        }
         assert!(ran.output.status.success(), "{:?}", ran.output);
         assert_eq!(ran.get("make"), "ok");
         assert_eq!(ran.get("mkdir"), "ok");
@@ -648,7 +651,9 @@ mod cases {
         ] {
             assert_eq!(ran.get(by_path), "ok", "{by_path}");
         }
-        assert_eq!(ran.get("path-above"), err(libc::EACCES));
+        // `..` from the root is the root: the file is made inside.
+        assert_eq!(ran.get("path-above"), "ok");
+        assert!(into.join("escaped-by-path").is_file());
         assert_eq!(
             must(fs::read(into.join("by-path/kept")), "the file"),
             b"kept"
@@ -657,6 +662,19 @@ mod cases {
         assert!(!dir.path().join("escaped-by-path").exists());
         assert_eq!(ran.get("store"), err(libc::ENOENT));
         assert_eq!(ran.get("socket"), err(libc::EPERM));
+        assert_eq!(ran.get("cwd"), "/");
+        for state in [
+            "state-mkdir",
+            "state-stat",
+            "state-list",
+            "state-temp",
+            "state-temp-write",
+            "state-persist",
+            "state-sync",
+        ] {
+            assert_eq!(ran.get(state), "ok", "{state}");
+        }
+        assert!(into.join("state/root.json").is_file());
         assert!(into.join("sub").is_dir());
         assert!(!into.join("made").exists());
         assert!(!dir.path().join("escaped").exists());

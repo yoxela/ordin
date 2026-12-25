@@ -13,8 +13,10 @@
 //!
 //! - has its own user, mount, IPC, UTS and cgroup namespaces, and a network
 //!   namespace of its own unless it has network access;
-//! - sees an empty, read-only file system, unless it has network access,
-//!   when it sees the system's but may read only what it was told it may;
+//! - sees an empty, read-only file system, or, if it may write into a
+//!   directory, that directory as its whole file system, unless it has
+//!   network access, when it sees the system's but may read only what it
+//!   was told it may;
 //! - holds no capabilities, can't gain any, and can't be dumped or traced;
 //! - lives within the limits it was given;
 //! - may use, under Landlock, no file but those beneath the one directory
@@ -52,9 +54,9 @@ mod tests;
 /// It is the first that confines signals and abstract sockets.
 const ABI_NEEDED: ABI = ABI::V6;
 
-/// Where the empty root is made, before the process moves into it. Any
+/// Where a new root is mounted, before the process moves into it. Any
 /// directory would do; this one is on every system.
-const EMPTY_ROOT_AT: &str = "/tmp";
+const NEW_ROOT_AT: &str = "/tmp";
 
 // The flags each step uses, as constants: each is a set of separate bits.
 
@@ -78,6 +80,14 @@ const PRIVATE: MountPropagationFlags =
 /// The empty root can't be written, and nothing in it could be run or be a
 /// device or a set-ID program.
 const EMPTY_ROOT: MountFlags = MountFlags::RDONLY
+    .union(MountFlags::NOSUID)
+    .union(MountFlags::NODEV)
+    .union(MountFlags::NOEXEC);
+
+/// Nothing in a directory that is a process's root could be run or be a
+/// device or a set-ID program. A bind remount keeps the mount's other
+/// flags, among them any a user namespace may not change.
+const OWN_ROOT: MountFlags = MountFlags::BIND
     .union(MountFlags::NOSUID)
     .union(MountFlags::NODEV)
     .union(MountFlags::NOEXEC);
@@ -106,8 +116,9 @@ pub enum Kind<'a> {
         read: &'a [&'a Path],
     },
     /// Make, write, read and remove files and directories beneath this
-    /// directory, which becomes the working directory, so that relative
-    /// paths name what is beneath it.
+    /// directory, which becomes the process's root and working directory,
+    /// so that every path, relative or absolute, names what is beneath it,
+    /// and code that asks for the working directory gets `/`.
     WriteInto(BorrowedFd<'a>),
 }
 
@@ -216,16 +227,17 @@ pub fn enter(profile: &Profile<'_>) -> Result<(), Error> {
         _ => Vec::new(),
     };
     let network = matches!(profile.kind, Kind::Network { .. });
-    namespaces(network)?;
-    if !network {
-        empty_root()?;
-    }
     if let Kind::WriteInto(dir) = profile.kind {
-        // Its directory isn't in the empty root, so code that works by path
-        // works there by relative path. Landlock, below, allows nothing
-        // outside it, `..` included, as it would through the descriptor.
+        // The working directory goes with the process into its new mount
+        // namespace, where it is mounted as the root.
         rustix::process::fchdir(dir)
             .map_err(|e| step("moving into the directory it may write into")(errno(e)))?;
+    }
+    namespaces(network)?;
+    match profile.kind {
+        Kind::Compute => empty_root()?,
+        Kind::WriteInto(_) => own_root()?,
+        Kind::Network { .. } => {}
     }
     drop_capabilities()?;
     limits(&profile.limits)?;
@@ -351,21 +363,36 @@ fn namespaces(network: bool) -> Result<(), Error> {
 fn empty_root() -> Result<(), Error> {
     rustix::mount::mount(
         "tmpfs",
-        EMPTY_ROOT_AT,
+        NEW_ROOT_AT,
         "tmpfs",
         EMPTY_ROOT,
         c"size=4k,nr_inodes=1,mode=0555",
     )
     .map_err(|e| step("mounting the empty root")(errno(e)))?;
-    let enter = step("moving into the empty root");
-    rustix::process::chdir(EMPTY_ROOT_AT).map_err(|e| enter(errno(e)))?;
+    pivot("moving into the empty root")
+}
+
+/// Moves the process into its working directory, the one it may write
+/// into, as its root, and lets go of the system's. Landlock, applied
+/// after, still allows nothing but what is beneath the directory.
+fn own_root() -> Result<(), Error> {
+    rustix::mount::mount_bind(".", NEW_ROOT_AT)
+        .map_err(|e| step("mounting its directory as its root")(errno(e)))?;
+    rustix::mount::mount_remount(NEW_ROOT_AT, OWN_ROOT, "")
+        .map_err(|e| step("making nothing in its root runnable")(errno(e)))?;
+    pivot("moving into its directory")
+}
+
+/// Moves the process into the root mounted at [`NEW_ROOT_AT`], as the step
+/// `what`, and lets go of the system's.
+fn pivot(what: &'static str) -> Result<(), Error> {
+    rustix::process::chdir(NEW_ROOT_AT).map_err(|e| step(what)(errno(e)))?;
     // With the old root stacked under the new one, both at ".", the old
     // one is then detached from beneath it.
-    rustix::process::pivot_root(".", ".")
-        .map_err(|e| step("moving into the empty root")(errno(e)))?;
+    rustix::process::pivot_root(".", ".").map_err(|e| step(what)(errno(e)))?;
     rustix::mount::unmount(".", UnmountFlags::DETACH)
         .map_err(|e| step("letting go of the system's root")(errno(e)))?;
-    rustix::process::chdir("/").map_err(|e| step("moving into the empty root")(errno(e)))
+    rustix::process::chdir("/").map_err(|e| step(what)(errno(e)))
 }
 
 /// Gives up every capability, which in the new user namespace the process

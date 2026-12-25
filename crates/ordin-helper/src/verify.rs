@@ -5,11 +5,11 @@
 //! no network. See `ordin_helper_api::verify`.
 //!
 //! It works beneath the one directory it may write into, which is its
-//! working directory: the trusted state in [`STATE`], what it fetched in
-//! [`DOWNLOADS`], and every temporary file the libraries make in [`TEMP`].
-//! Everything comes through [`Relayed`], which asks
-//! `ordind` over the session, and everything that comes is checked by
-//! `ordin-repo` as it is read, whatever brought it.
+//! root and working directory: the trusted state in [`STATE`], what it
+//! fetched in [`DOWNLOADS`], and every temporary file the libraries make
+//! in [`TEMP`]. Everything comes through [`Relayed`], which asks `ordind`
+//! over the session, and everything that comes is checked by `ordin-repo`
+//! as it is read, whatever brought it.
 //!
 //! It speaks only in answer to a request: a fetch it needs is asked while
 //! `ordind` waits for the answer to one, never before the first.
@@ -32,8 +32,9 @@ use ordin_sign::TrustedRoot;
 use ordin_tuf::{Fetch, Fetched, MAX_FETCH};
 
 /// Where the libraries' temporary files go, beneath the directory it may
-/// write into: the system's temporary directory isn't there in its
-/// sandbox.
+/// write into, which is its root: the directory starts empty, so this is
+/// made first, and every library's `tempfile` is pointed at it whatever
+/// the environment says.
 const TEMP: &str = "tmp";
 
 /// Serves one session: its setup, then opening the snapshot.

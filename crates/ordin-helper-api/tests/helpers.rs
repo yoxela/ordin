@@ -177,9 +177,9 @@ mod roles {
         .map_err(io::Error::from)
         .and_then(|f| File::from(f).write_all(b"written"));
         let elsewhere = File::create("/tmp/elsewhere");
-        // What code that works by path finds in the directory, reported
-        // for ORD-430 until it is asserted: tempfile makes a relative
-        // directory absolute through the working directory first.
+        // What code that works by path finds: the directory is its root
+        // and working directory, so tempfile, which makes a relative
+        // directory absolute through the working directory, works too.
         let cwd = match std::env::current_dir() {
             Ok(path) => format!("cwd:{}", path.display()),
             Err(e) => format!("cwd-err:{}", e.raw_os_error().unwrap_or(-1)),
@@ -453,10 +453,16 @@ mod cases {
         let mut helper = env.started("write", Confinement::WriteInto, &[handed.as_fd()]);
         must(helper.send(&"result", &[]), "sending");
         let (results, _): (Vec<String>, _) = must(helper.recv(0), "receiving");
-        assert_eq!(results[..2], ["ok", &format!("err:{}", libc::ENOENT)]);
-        for said in &results[2..] {
-            println!("write-into {said}");
-        }
+        assert_eq!(
+            results,
+            [
+                "ok",
+                &format!("err:{}", libc::ENOENT),
+                "cwd:/",
+                "temp-in-dot:ok",
+                "relative:ok"
+            ]
+        );
         must(helper.finish(), "ending it");
         assert_eq!(
             must(fs::read_to_string(into.join("result")), "the result"),
