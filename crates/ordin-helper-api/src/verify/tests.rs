@@ -152,3 +152,23 @@ fn a_sealed_memfd_cant_be_changed() {
     let flags = rustix::io::fcntl_getfd(&fd).unwrap();
     assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
 }
+
+#[test]
+fn only_a_memfd_sealed_as_seal_seals_it_is_sealed() {
+    use std::os::fd::AsFd;
+    let fd = memfd().unwrap();
+    assert!(!sealed(fd.as_fd()).unwrap());
+    // Some of the seals aren't enough.
+    rustix::fs::fcntl_add_seals(&fd, SealFlags::WRITE | SealFlags::SHRINK).unwrap();
+    assert!(!sealed(fd.as_fd()).unwrap());
+    let fd = memfd().unwrap();
+    seal(&fd).unwrap();
+    assert!(sealed(fd.as_fd()).unwrap());
+    // What can't have seals is an error, not unsealed.
+    let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+    let e = sealed(socket.as_fd()).unwrap_err();
+    assert!(
+        e.to_string().starts_with("reading a memfd's seals: "),
+        "{e}"
+    );
+}

@@ -70,9 +70,13 @@ fn needs(candidate: &Candidate, arch: Arch, soft: bool) -> BTreeSet<Key> {
     keys
 }
 
-/// The candidate the index's `entry` lists, and the keys under which to
-/// look for what it may need for `request`.
-fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<Key>), Error> {
+/// The candidate the index's `entry` lists, as resolving offers it to the
+/// solver (ORD-430): the solve helper makes its candidates so too.
+///
+/// # Errors
+///
+/// The entry's fields aren't a listing.
+pub fn candidate(entry: &Entry) -> Result<Candidate, Error> {
     let listing = Listing::from_fields(&entry.fields).map_err(|e| {
         Error::Source(format!(
             "the repository's index lists package {} ({}) wrongly: {e}",
@@ -80,9 +84,7 @@ fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<Ke
             entry.identity()
         ))
     })?;
-    let candidate = Candidate::from_listing(listing, entry.manifest, 0);
-    let keys = needs(&candidate, request.arch, request.soft);
-    Ok((candidate, keys))
+    Ok(Candidate::from_listing(listing, entry.manifest, 0))
 }
 
 /// What a request reaches in a snapshot: the packages that could be part
@@ -118,7 +120,8 @@ pub fn reachable(snapshot: &Snapshot<'_>, request: &Request) -> Result<Reached, 
         if entry.is_update() {
             return Ok(BTreeSet::new());
         }
-        let (candidate, keys) = candidate(entry, request)?;
+        let candidate = candidate(entry)?;
+        let keys = needs(&candidate, request.arch, request.soft);
         candidates.push(candidate);
         Ok::<_, Error>(keys)
     })?;

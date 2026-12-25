@@ -21,6 +21,7 @@ ordin-depexpr = { path = "../ordin-depexpr" }
 ordin-fetch = { path = "../ordin-fetch" }
 ordin-helper-api = { path = "../ordin-helper-api" }
 ordin-install = { path = "../ordin-install" }
+ordin-plan = { path = "../ordin-plan" }
 ordin-repo = { path = "../ordin-repo" }
 ordin-sign = { path = "../ordin-sign" }
 ordin-solve = { path = "../ordin-solve" }

@@ -187,15 +187,37 @@ const SEALS: SealFlags = SealFlags::SEAL
     .union(SealFlags::GROW)
     .union(SealFlags::WRITE);
 
-/// A memfd the fetch helper writes one file into.
-fn memfd() -> Result<OwnedFd, Error> {
+/// A memfd for one helper to write into and another to read: a file the
+/// fetch helper fetches, or the candidates the verify helper writes for
+/// the solve helper.
+///
+/// # Errors
+///
+/// The system refused to make one.
+pub fn memfd() -> Result<OwnedFd, Error> {
     rustix::fs::memfd_create("ordin-fetched", MEMFD)
         .map_err(|e| Error::Io("making a memfd", e.into()))
 }
 
 /// Seals `fd`, so that nobody can change what it holds from now on.
-fn seal(fd: &OwnedFd) -> Result<(), Error> {
+///
+/// # Errors
+///
+/// `fd` isn't a memfd [`memfd`] made, or is sealed already.
+pub fn seal(fd: &OwnedFd) -> Result<(), Error> {
     rustix::fs::fcntl_add_seals(fd, SEALS).map_err(|e| Error::Io("sealing a memfd", e.into()))
+}
+
+/// Whether `fd` is sealed as [`seal`] seals it: what it holds can't change,
+/// whoever else has it.
+///
+/// # Errors
+///
+/// `fd` isn't a file whose seals can be read.
+pub fn sealed(fd: BorrowedFd<'_>) -> Result<bool, Error> {
+    let seals = rustix::fs::fcntl_get_seals(fd)
+        .map_err(|e| Error::Io("reading a memfd's seals", e.into()))?;
+    Ok(seals.contains(SEALS))
 }
 
 /// Sends `request` to the verify helper with `fds`, and relays each of its

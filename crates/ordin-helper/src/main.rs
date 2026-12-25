@@ -8,16 +8,19 @@
 //! itself, and only then does its role's work: see `ordin-helper-api`.
 //!
 //! Its roles come with the stories that use them: `fetch` (the transport),
-//! `verify` (a repository checked without the network), with `solve` to
-//! follow, with plans (ORD-430); unpack with
-//! apply (ORD-431), the `/etc` merge with ORD-530, and payload
-//! identification with ORD-841. It refuses a start for any other role.
+//! `verify` (a repository checked without the network) and `solve` (a
+//! request resolved against the candidates `verify` found), with plans
+//! (ORD-430); unpack with apply (ORD-431), the `/etc` merge with ORD-530,
+//! and payload identification with ORD-841. It refuses a start for any
+//! other role.
 
 use std::process::ExitCode;
 
 use ordin_helper_api::{Kinds, Role};
 
 mod fetch;
+mod memfd;
+mod solve;
 mod verify;
 
 /// The roles this helper serves.
@@ -26,6 +29,11 @@ const ROLES: &[Role] = &[
         name: ordin_helper_api::fetch::ROLE,
         kind: Kinds::Network,
         run: fetch::run,
+    },
+    Role {
+        name: ordin_helper_api::solve::ROLE,
+        kind: Kinds::Compute,
+        run: solve::run,
     },
     Role {
         name: ordin_helper_api::verify::ROLE,

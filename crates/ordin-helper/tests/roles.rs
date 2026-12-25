@@ -35,10 +35,12 @@ mod roles {
     use ordin_archive::{Options as WriteOptions, Package, Source as Open, write};
     use ordin_core::{Account, Arch, Digest, Facet, Mode};
     use ordin_helper_api::fetch::{self, Answer, Login, Request, Setup};
-    use ordin_helper_api::{Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start, verify};
+    use ordin_helper_api::{
+        Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start, solve, verify,
+    };
     use ordin_manifest::Manifest;
     use ordin_repo::grants::{Grants, Namespace};
-    use ordin_repo::index::entries_from_json;
+    use ordin_repo::index::{entries_from_json, entries_to_json};
     use ordin_repo::{
         Freshness, InitKeys, Lifetimes, LocalDir, OfflineKeys, OnlineKeys, RoleKey, RootPin,
         Snapshot, init, publish,
@@ -969,5 +971,216 @@ mod roles {
         assert!(why.starts_with("Candidates("), "{why}");
         assert!(why.ends_with(" is asked after the candidates"), "{why}");
         fetch.finish().unwrap();
+    }
+
+    /// The snapshot of the repository in `repo`, read from its directory
+    /// with the root `pin` names, as a host that reads it itself sees it.
+    fn direct<'s>(
+        repo: &Path,
+        state: &Path,
+        pin: Digest,
+        sigstore: &'s TrustedRoot,
+    ) -> Snapshot<'s> {
+        let pin = pin.to_string().parse().unwrap();
+        Snapshot::open_local(repo, state, &pin, Freshness::Enforce, sigstore).unwrap()
+    }
+
+    /// What `ask` asks the solver, as `ordin resolve` asks it.
+    fn resolving(ask: &verify::Ask) -> ordin_solve::Request {
+        let requires = ask.requires.iter().map(|r| r.parse().unwrap()).collect();
+        let mut request = ordin_solve::Request::new(ask.arch, requires);
+        request.soft = ask.soft;
+        request
+    }
+
+    /// A solve helper.
+    fn solve_helper(launcher: &Launcher) -> Result<Helper, Error> {
+        let start = Start {
+            protocol: PROTOCOL,
+            role: solve::ROLE.to_owned(),
+            confinement: Confinement::Compute,
+            limits: Limits::default(),
+            fds: 0,
+        };
+        launcher.start(&start, &[])
+    }
+
+    /// The problem of `ask` against `snapshot`.
+    fn problem(ask: verify::Ask, snapshot: &Snapshot<'_>) -> solve::Problem {
+        solve::Problem {
+            ask,
+            snapshot: solve::Snapshot {
+                name: snapshot.name().to_owned(),
+                index: snapshot.digest(),
+            },
+        }
+    }
+
+    /// Asks `helper` to solve `problem` with `fds`, and returns its answer.
+    fn solving(
+        helper: &mut Helper,
+        problem: &solve::Problem,
+        fds: &[BorrowedFd<'_>],
+    ) -> Result<solve::Answer, Error> {
+        helper.send(&solve::Request::Solve(problem.clone()), fds)?;
+        let (answer, back): (solve::Answer, Vec<OwnedFd>) = helper.recv(0)?;
+        assert!(back.is_empty());
+        Ok(answer)
+    }
+
+    /// A memfd holding `bytes`, sealed, as ordind hands the candidates on.
+    fn sealed(bytes: &[u8]) -> OwnedFd {
+        let fd = holding(bytes);
+        verify::seal(&fd).unwrap();
+        fd
+    }
+
+    #[test]
+    fn solve_gives_the_lock_resolving_gives() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let server = Server::directory(&ca, &repo);
+        let scratch = scratch();
+        let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch.path(), pin);
+        let ask = asking(&["web"]);
+        let candidates = memfd();
+        let request = verify::Request::Candidates(ask.clone());
+        verify::relay(&mut verify, &mut fetch, &request, &[candidates.as_fd()]).unwrap();
+        verify.finish().unwrap();
+        fetch.finish().unwrap();
+        verify::seal(&candidates).unwrap();
+
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let snapshot = direct(&repo, state.path(), pin, &sigstore);
+        let problem = problem(ask.clone(), &snapshot);
+        let out = memfd();
+        let mut helper = solve_helper(&launcher).unwrap();
+        let answer = solving(&mut helper, &problem, &[candidates.as_fd(), out.as_fd()]).unwrap();
+        helper.finish().unwrap();
+        let bytes = contents(out);
+        assert_eq!(
+            answer,
+            solve::Answer::Solved {
+                length: bytes.len() as u64
+            }
+        );
+
+        // Byte for byte the lock `ordin resolve` makes from the directory.
+        let resolved = ordin_install::Source::Repository(&snapshot, None)
+            .resolve(&resolving(&ask))
+            .unwrap();
+        assert_eq!(bytes, resolved.lock.to_canonical_bytes().unwrap());
+        let names: Vec<&str> = resolved
+            .lock
+            .packages
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["lib", "web"]);
+    }
+
+    #[test]
+    fn solve_says_why_a_request_cant_be_met() {
+        let Some(launcher) = launcher() else { return };
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let snapshot = direct(&repo, state.path(), pin, &sigstore);
+        // Only `arm` provides it, and it isn't for this machine.
+        let ask = asking(&["web", "cap:arm"]);
+        let reached = ordin_install::reachable(&snapshot, &resolving(&ask)).unwrap();
+        let listed = entries_to_json(reached.entries.values().filter(|e| !e.is_update())).unwrap();
+        let candidates = sealed(&listed);
+        let out = memfd();
+        let mut helper = solve_helper(&launcher).unwrap();
+        let problem = problem(ask, &snapshot);
+        let answer = solving(&mut helper, &problem, &[candidates.as_fd(), out.as_fd()]).unwrap();
+        helper.finish().unwrap();
+        let why = String::from_utf8(contents(out)).unwrap();
+        assert_eq!(
+            answer,
+            solve::Answer::Unmet {
+                length: why.len() as u64
+            }
+        );
+        assert!(why.starts_with("the request can't be met:\n"), "{why}");
+        assert!(why.contains("cap:arm"), "{why}");
+    }
+
+    #[test]
+    fn solve_refuses_what_it_isnt_handed_rightly() {
+        let Some(launcher) = launcher() else { return };
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let snapshot = direct(&repo, state.path(), pin, &sigstore);
+        let ask = asking(&["web"]);
+        let problem = problem(ask.clone(), &snapshot);
+        let reached = ordin_install::reachable(&snapshot, &resolving(&ask)).unwrap();
+        let bases = entries_to_json(reached.entries.values().filter(|e| !e.is_update())).unwrap();
+        // The update of `lib` is reached, and never offered.
+        let update = reached.entries.values().find(|e| e.is_update()).unwrap();
+        let with_update = entries_to_json(reached.entries.values()).unwrap();
+        let failed = |result: Result<solve::Answer, Error>| match result {
+            Err(Error::Failed(why)) => why,
+            other => panic!("it should have failed, not {other:?}"),
+        };
+
+        let unsealed = holding(&bases);
+        let held = holding(b"already");
+        let updated = sealed(&with_update);
+        let not_a_list = sealed(b"{}");
+        let good = sealed(&bases);
+        for (fds, wanted) in [
+            (
+                vec![good.as_fd()],
+                "a problem comes with two memfds: the candidates, and one for the answer"
+                    .to_owned(),
+            ),
+            (
+                vec![unsealed.as_fd(), memfd().as_fd()],
+                "the memfd that holds the candidates isn't sealed".to_owned(),
+            ),
+            (
+                vec![good.as_fd(), held.as_fd()],
+                "the memfd for the answer holds 7 bytes, and must be empty".to_owned(),
+            ),
+            (
+                vec![updated.as_fd(), memfd().as_fd()],
+                format!(
+                    "the candidates hold the update {}, and updates are never offered",
+                    update.manifest
+                ),
+            ),
+            (
+                vec![not_a_list.as_fd(), memfd().as_fd()],
+                "the candidates: ".to_owned(),
+            ),
+        ] {
+            let mut helper = solve_helper(&launcher).unwrap();
+            let why = failed(solving(&mut helper, &problem, &fds));
+            assert!(why.starts_with(&wanted), "{why}");
+        }
+
+        // Asked twice.
+        let mut helper = solve_helper(&launcher).unwrap();
+        let out = memfd();
+        solving(&mut helper, &problem, &[good.as_fd(), out.as_fd()]).unwrap();
+        let again = memfd();
+        let why = failed(solving(
+            &mut helper,
+            &problem,
+            &[good.as_fd(), again.as_fd()],
+        ));
+        assert!(why.starts_with("Solve("), "{why}");
+        assert!(why.ends_with(" is asked after the answer"), "{why}");
     }
 }

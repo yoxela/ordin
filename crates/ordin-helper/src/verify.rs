@@ -19,7 +19,7 @@
 
 use std::fmt;
 use std::fs::{DirBuilder, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
@@ -36,6 +36,8 @@ use ordin_repo::index::entries_to_json;
 use ordin_repo::{Each, Error, Freshness, Pending, RootPin, Snapshot, Transport};
 use ordin_sign::TrustedRoot;
 use ordin_tuf::{Fetch, Fetched, MAX_FETCH};
+
+use crate::memfd;
 
 /// Where the libraries' temporary files go, beneath the directory it may
 /// write into, which is its root: the directory starts empty, so this is
@@ -105,8 +107,9 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     }
 }
 
-/// What `ask` asks the solver, as resolving asks it.
-fn request(ask: &Ask) -> Result<ordin_solve::Request, String> {
+/// What `ask` asks the solver, as resolving asks it: the solve helper
+/// solves the same.
+pub(crate) fn request(ask: &Ask) -> Result<ordin_solve::Request, String> {
     let requires = ask
         .requires
         .iter()
@@ -130,15 +133,7 @@ fn candidates(snapshot: &Snapshot<'_>, ask: &Ask, out: OwnedFd) -> Result<Candid
         .filter(|e| !e.is_update())
         .collect();
     let bytes = entries_to_json(entries.iter().copied()).map_err(|e| e.to_string())?;
-    let mut file = File::from(out);
-    let held = file.metadata().map_err(|e| e.to_string())?.len();
-    if held != 0 {
-        return Err(format!(
-            "the memfd for the candidates holds {held} bytes, and must be empty"
-        ));
-    }
-    file.write_all(&bytes)
-        .map_err(|e| format!("writing the candidates: {e}"))?;
+    memfd::fill(out, &bytes, "the candidates")?;
     Ok(Candidates {
         count: entries.len() as u64,
         length: bytes.len() as u64,

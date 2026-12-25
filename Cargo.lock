@@ -1963,6 +1963,7 @@ dependencies = [
  "ordin-helper-api",
  "ordin-install",
  "ordin-manifest",
+ "ordin-plan",
  "ordin-repo",
  "ordin-sandbox",
  "ordin-sign",
