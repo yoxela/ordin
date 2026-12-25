@@ -12,22 +12,27 @@
 //! as it is read, whatever brought it.
 //!
 //! It speaks only in answer to a request: a fetch it needs is asked while
-//! `ordind` waits for the answer to one, never before the first.
+//! `ordind` waits for the answer to one, never before the first. It is
+//! asked to open the snapshot, then once for the candidates of a request:
+//! the index entries of every package the request reaches, found as
+//! resolving finds them, written into the memfd that comes with it.
 
 use std::fmt;
 use std::fs::{DirBuilder, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use ordin_depexpr::Expr;
 use ordin_fetch::{Item, Url, Want};
 use ordin_helper_api::fetch::{self, is_metadata_path};
 use ordin_helper_api::verify::{
-    Answer, DOWNLOADS, Opened, PassedOver, Request, STATE, Setup, Versions,
+    Answer, Ask, Candidates, DOWNLOADS, Opened, PassedOver, Request, STATE, Setup, Versions,
 };
 use ordin_helper_api::{Error as HelperError, MAX_FDS, Session};
+use ordin_repo::index::entries_to_json;
 use ordin_repo::{Each, Error, Freshness, Pending, RootPin, Snapshot, Transport};
 use ordin_sign::TrustedRoot;
 use ordin_tuf::{Fetch, Fetched, MAX_FETCH};
@@ -58,9 +63,11 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     } else {
         Freshness::Enforce
     };
-    match next(session)? {
-        Some(Request::Open) => {}
-        Some(other) => return Err(format!("the snapshot is opened first, not asked {other:?}")),
+    match next(session, 0)? {
+        Some((Request::Open, _)) => {}
+        Some((other, _)) => {
+            return Err(format!("the snapshot is opened first, not asked {other:?}"));
+        }
         None => return Ok(()),
     }
     let relayed = Relayed::new(Arc::clone(session) as Arc<dyn Link>)?;
@@ -76,10 +83,66 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     session
         .send(&Answer::Opened(opened(&snapshot)), &[])
         .map_err(|e| e.to_string())?;
-    match next(session)? {
+    let (ask, out) = match next(session, 1)? {
+        None => return Ok(()),
+        Some((Request::Candidates(ask), fds)) => {
+            let [out]: [OwnedFd; 1] = fds
+                .try_into()
+                .map_err(|_| "the candidates come with one memfd to write them into")?;
+            (ask, out)
+        }
+        Some((other, _)) => return Err(format!("{other:?} isn't asked of an open snapshot")),
+    };
+    let written = candidates(&snapshot, &ask, out)?;
+    session
+        .send(&Answer::Candidates(written), &[])
+        .map_err(|e| e.to_string())?;
+    // One memfd, as more candidates would come with, so that what was
+    // asked is named.
+    match next(session, 1)? {
         None => Ok(()),
-        Some(other) => Err(format!("{other:?} isn't asked of an open snapshot")),
+        Some((other, _)) => Err(format!("{other:?} is asked after the candidates")),
     }
+}
+
+/// What `ask` asks the solver, as resolving asks it.
+fn request(ask: &Ask) -> Result<ordin_solve::Request, String> {
+    let requires = ask
+        .requires
+        .iter()
+        .map(|text| {
+            text.parse::<Expr>()
+                .map_err(|e| format!("the requirement {text:?}: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut request = ordin_solve::Request::new(ask.arch, requires);
+    request.soft = ask.soft;
+    Ok(request)
+}
+
+/// Writes into `out`, which must be empty, the index entries of every
+/// package `ask` reaches in `snapshot`, other than updates.
+fn candidates(snapshot: &Snapshot<'_>, ask: &Ask, out: OwnedFd) -> Result<Candidates, String> {
+    let reached = ordin_install::reachable(snapshot, &request(ask)?).map_err(|e| e.to_string())?;
+    let entries: Vec<_> = reached
+        .entries
+        .values()
+        .filter(|e| !e.is_update())
+        .collect();
+    let bytes = entries_to_json(entries.iter().copied()).map_err(|e| e.to_string())?;
+    let mut file = File::from(out);
+    let held = file.metadata().map_err(|e| e.to_string())?.len();
+    if held != 0 {
+        return Err(format!(
+            "the memfd for the candidates holds {held} bytes, and must be empty"
+        ));
+    }
+    file.write_all(&bytes)
+        .map_err(|e| format!("writing the candidates: {e}"))?;
+    Ok(Candidates {
+        count: entries.len() as u64,
+        length: bytes.len() as u64,
+    })
 }
 
 /// Makes `dir`, for the process's temporary files, and makes it the
@@ -98,10 +161,11 @@ fn temporary(dir: &Path) -> Result<(), String> {
     })
 }
 
-/// The next request, or none if `ordind` has stopped asking.
-fn next(session: &Session) -> Result<Option<Request>, String> {
-    match session.recv::<Request>(0) {
-        Ok((request, _)) => Ok(Some(request)),
+/// The next request, with at most `max_fds` descriptors, or none if
+/// `ordind` has stopped asking.
+fn next(session: &Session, max_fds: usize) -> Result<Option<(Request, Vec<OwnedFd>)>, String> {
+    match session.recv::<Request>(max_fds) {
+        Ok(next) => Ok(Some(next)),
         Err(HelperError::Closed) => Ok(None),
         Err(e) => Err(e.to_string()),
     }

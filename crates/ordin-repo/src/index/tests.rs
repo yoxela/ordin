@@ -778,3 +778,148 @@ fn a_shard_lists_what_may_supplement_beside_what_provides() {
     );
     assert!(read(&with("[]")).ends_with("'s supplements aren't an object"));
 }
+
+/// A list's text with `from` written as `to`.
+fn list_with(entries: &[Entry], from: &str, to: &str) -> Vec<u8> {
+    let text = String::from_utf8(entries_to_json(entries).unwrap()).unwrap();
+    assert!(text.contains(from), "{from:?} isn't in {text}");
+    text.replacen(from, to, 1).into_bytes()
+}
+
+#[test]
+fn a_list_of_entries_reads_back_in_the_order_of_their_digests() {
+    // Packages 10 on: lower digests are the fixture's signatures'.
+    let entries: Vec<Entry> = (10..15).map(|n| entry(&format!("p{n}"), n)).collect();
+    let mut sorted = entries.clone();
+    sorted.sort_by_key(|e| e.manifest);
+    assert_ne!(sorted, entries, "the digests should be out of order");
+    // Whatever order they come in, they are written in one.
+    let mut reversed = entries.clone();
+    reversed.reverse();
+    let bytes = entries_to_json(&entries).unwrap();
+    assert_eq!(entries_to_json(&reversed).unwrap(), bytes);
+    assert_eq!(entries_from_json(&bytes).unwrap(), sorted);
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.starts_with(r#"{"entries":[{"chunk-index":"#), "{text}");
+    assert!(text.ends_with(r#"],"ordin-repo-entries":1}"#), "{text}");
+    // Each entry as a shard holds it.
+    let mut shard = Shard::new(shard_of("cap:x = 1"));
+    shard
+        .keys
+        .insert("cap:x = 1".to_owned(), vec![entry("a", 10)]);
+    let held = String::from_utf8(shard.to_json()).unwrap();
+    let one = String::from_utf8(entries_to_json(&[entry("a", 10)]).unwrap()).unwrap();
+    let inner = &one[r#"{"entries":["#.len()..one.len() - r#"],"ordin-repo-entries":1}"#.len()];
+    assert!(held.contains(inner), "{held}\n{inner}");
+    // And none is a list too.
+    let none = entries_to_json(&[]).unwrap();
+    assert_eq!(none, br#"{"entries":[],"ordin-repo-entries":1}"#);
+    assert_eq!(entries_from_json(&none).unwrap(), []);
+}
+
+#[test]
+fn a_list_of_entries_breaking_a_rule_is_refused() {
+    let entries: Vec<Entry> = (10..13).map(|n| entry(&format!("p{n}"), n)).collect();
+    let mut sorted = entries.clone();
+    sorted.sort_by_key(|e| e.manifest);
+    let error = |bytes: &[u8]| entries_from_json(bytes).unwrap_err().0;
+
+    // The same package twice is never written,
+    let twice = [entry("a", 10), entry("b", 11), entry("a", 10)];
+    let why = entries_to_json(&twice).unwrap_err().0;
+    assert_eq!(why, format!("package {} is in the list twice", digest(10)));
+    // nor read, nor out of order.
+    let (first, second) = (sorted[0].manifest, sorted[1].manifest);
+    let swapped = list_with(&sorted, &second.to_string(), &first.to_string());
+    assert_eq!(
+        error(&swapped),
+        format!("entry 1 of the list of entries, package {first}, isn't after package {first}")
+    );
+    let text = String::from_utf8(entries_to_json(&sorted).unwrap()).unwrap();
+    let (a, b) = (
+        entries_to_json(&sorted[..1]).unwrap(),
+        entries_to_json(&sorted[1..2]).unwrap(),
+    );
+    let body = |bytes: &[u8]| {
+        let t = String::from_utf8(bytes.to_vec()).unwrap();
+        t[r#"{"entries":["#.len()..t.len() - r#"],"ordin-repo-entries":1}"#.len()].to_owned()
+    };
+    let backwards = format!(
+        r#"{{"entries":[{},{}],"ordin-repo-entries":1}}"#,
+        body(&b),
+        body(&a)
+    );
+    assert_eq!(
+        error(backwards.as_bytes()),
+        format!("entry 1 of the list of entries, package {first}, isn't after package {second}")
+    );
+
+    for (bytes, why) in [
+        (
+            text.replacen(r#""ordin-repo-entries":1"#, r#""ordin-repo-entries":2"#, 1),
+            "the list of entries is format 2, and only format 1 is read".to_owned(),
+        ),
+        (
+            text.replacen(
+                r#""ordin-repo-entries":1"#,
+                r#""ordin-repo-entries":1,"x":1"#,
+                1,
+            ),
+            r#"the list of entries has an unknown member "x""#.to_owned(),
+        ),
+        (
+            r#"{"ordin-repo-entries":1}"#.to_owned(),
+            r#"the list of entries has no "entries""#.to_owned(),
+        ),
+        (
+            r#"{"entries":{},"ordin-repo-entries":1}"#.to_owned(),
+            "the list of entries's entries is an object, not an array".to_owned(),
+        ),
+        (
+            r#"{"entries":[1],"ordin-repo-entries":1}"#.to_owned(),
+            "entry 0 of the list of entries is an integer, not an object".to_owned(),
+        ),
+        (
+            text.replacen(r#"{"entries":"#, r#"{ "entries":"#, 1),
+            "the list of entries isn't canonical JSON from byte 1".to_owned(),
+        ),
+        (
+            "[]".to_owned(),
+            "the list of entries is an array, not an object".to_owned(),
+        ),
+    ] {
+        assert_eq!(error(bytes.as_bytes()), why, "{bytes}");
+    }
+    assert_eq!(error(b"\xff"), "the list of entries isn't UTF-8".to_owned());
+    // An entry that isn't one, as a shard would refuse it.
+    let unnamed = list_with(&sorted, r#""name":"p"#, r#""nam":"p"#);
+    assert_eq!(
+        error(&unnamed),
+        format!(
+            r#"the entry for {}'s fields has no "name""#,
+            sorted[0].manifest
+        )
+    );
+}
+
+#[test]
+fn a_list_of_entries_is_no_larger_than_a_shard() {
+    let over = vec![b' '; usize::try_from(MAX_ENTRIES_LIST).unwrap() + 1];
+    assert_eq!(
+        entries_from_json(&over).unwrap_err().0,
+        format!(
+            "the list of entries is {} bytes; it may be at most {MAX_ENTRIES_LIST}",
+            MAX_ENTRIES_LIST + 1
+        )
+    );
+    assert!(check_entries(usize::try_from(MAX_PACKAGES).unwrap()).is_ok());
+    assert_eq!(
+        check_entries(usize::try_from(MAX_PACKAGES).unwrap() + 1)
+            .unwrap_err()
+            .0,
+        format!(
+            "the list has {} entries, and at most {MAX_PACKAGES} may be",
+            MAX_PACKAGES + 1
+        )
+    );
+}

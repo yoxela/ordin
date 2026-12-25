@@ -13,13 +13,18 @@
 //! with [`Request::Fetched`], the files in sealed memfds. [`relay`] does
 //! that, for `ordind` and for tests alike.
 //!
+//! Once the snapshot is open, it is asked once for the candidates of a
+//! request, [`Request::Candidates`]: the index entries of every package the
+//! request reaches, written into a memfd `ordind` hands it, as
+//! `ordin_repo::index::entries_to_json` writes them.
+//!
 //! Nothing the fetch helper brings is trusted: the verify helper checks it
 //! all. Nor does `ordind` read what the two pass between them, beyond
 //! counting the files.
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use ordin_core::Digest;
+use ordin_core::{Arch, Digest};
 use rustix::fs::{MemfdFlags, SealFlags};
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +73,23 @@ pub enum Request {
     /// The fetch helper's answer to the helper's last [`Answer::Fetch`],
     /// with the memfds it wrote, sealed.
     Fetched(fetch::Answer),
+    /// Write the index entries of every package `Ask` reaches, other than
+    /// updates, into the one memfd that comes with it: answered with
+    /// [`Answer::Candidates`]. It comes after [`Request::Open`], once.
+    Candidates(Ask),
+}
+
+/// What a request asks for: what the solve helper resolves, and so what
+/// the verify helper finds the candidates of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    /// The machine.
+    pub arch: Arch,
+    /// What must hold, each a dependency expression.
+    pub requires: Vec<String>,
+    /// Whether what is recommended, and what may supplement, is wanted.
+    pub soft: bool,
 }
 
 /// What a verify helper sends `ordind`.
@@ -79,6 +101,18 @@ pub enum Answer {
     Fetch(fetch::Request),
     /// The snapshot opened.
     Opened(Opened),
+    /// The candidates were written.
+    Candidates(Candidates),
+}
+
+/// What the verify helper wrote for [`Request::Candidates`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Candidates {
+    /// How many entries.
+    pub count: u64,
+    /// How many bytes, from the memfd's start.
+    pub length: u64,
 }
 
 /// The current snapshot, as a refresh verified it.
@@ -164,8 +198,8 @@ fn seal(fd: &OwnedFd) -> Result<(), Error> {
     rustix::fs::fcntl_add_seals(fd, SEALS).map_err(|e| Error::Io("sealing a memfd", e.into()))
 }
 
-/// Sends `request` to the verify helper, and relays each of its asks to
-/// the fetch helper, until it answers.
+/// Sends `request` to the verify helper with `fds`, and relays each of its
+/// asks to the fetch helper, until it answers.
 ///
 /// Each file the fetch helper is asked for gets a memfd of its own, which
 /// is sealed before the verify helper is handed it.
@@ -175,8 +209,13 @@ fn seal(fd: &OwnedFd) -> Result<(), Error> {
 /// Either helper failed, ended or sent something malformed, or a memfd
 /// couldn't be made or sealed. A verify helper that asks for more files
 /// at once than a frame can hand on is malformed.
-pub fn relay(verify: &mut Helper, fetch: &mut Helper, request: &Request) -> Result<Answer, Error> {
-    verify.send(request, &[])?;
+pub fn relay(
+    verify: &mut Helper,
+    fetch: &mut Helper,
+    request: &Request,
+    fds: &[BorrowedFd<'_>],
+) -> Result<Answer, Error> {
+    verify.send(request, fds)?;
     loop {
         let (answer, _): (Answer, Vec<OwnedFd>) = verify.recv(0)?;
         let Answer::Fetch(ask) = answer else {

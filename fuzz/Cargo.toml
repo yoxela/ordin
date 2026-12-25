@@ -97,6 +97,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "repository_entries_parse"
+path = "fuzz_targets/repository_entries_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "repo_grants_parse"
 path = "fuzz_targets/repo_grants_parse.rs"
 test = false

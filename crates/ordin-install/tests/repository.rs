@@ -593,6 +593,51 @@ mod repository {
     }
 
     #[test]
+    fn a_request_reaches_only_what_could_be_its_answer() {
+        let f = related();
+        let state = tempfile::tempdir().unwrap();
+        let snapshot = snapshot_of(&f, &state.path().join("state"));
+        for (arch, requires, soft, reached) in [
+            // What `app` needs, may need, or must not have installed, and
+            // nothing it would only recommend or be supplemented by.
+            (
+                Arch::X86_64,
+                &["app"][..],
+                false,
+                &["alog", "app", "blog", "boot", "lib", "one", "tool", "two"][..],
+            ),
+            // A package that can't be installed on the machine is found,
+            // and nothing is followed from it.
+            (Arch::X86_64, &["cap:arm"], false, &["arm"]),
+            (Arch::Aarch64, &["cap:arm"], false, &["arm", "deep"]),
+            // What nothing provides is looked for, and not found.
+            (Arch::X86_64, &["broken"], false, &["broken"]),
+            // With soft dependencies, what may supplement with nothing
+            // installed comes too; `lonely` needs nothing, and what its
+            // `supplements` names isn't followed.
+            (Arch::X86_64, &["deep"], false, &["deep"]),
+            (Arch::X86_64, &["deep"], true, &["deep", "lonely"]),
+        ] {
+            let mut request =
+                Request::new(arch, requires.iter().map(|r| r.parse().unwrap()).collect());
+            request.soft = soft;
+            let found = ordin_install::reachable(&snapshot, &request).unwrap();
+            let names: BTreeSet<String> = found
+                .entries
+                .values()
+                .map(|e| e.identity().name.clone())
+                .collect();
+            let wanted: BTreeSet<String> = reached.iter().map(|n| (*n).to_owned()).collect();
+            assert_eq!(names, wanted, "{arch} {requires:?} soft {soft}");
+            // Each is offered to the solver, once.
+            let mut offered: Vec<Digest> = found.candidates.iter().map(|c| c.manifest).collect();
+            offered.sort();
+            let listed: Vec<Digest> = found.entries.keys().copied().collect();
+            assert_eq!(offered, listed, "{arch} {requires:?} soft {soft}");
+        }
+    }
+
+    #[test]
     fn updates_are_found_for_what_is_chosen_and_never_installed() {
         let f = Fixture::new();
         let lib = [("lib", noise(2, 200))];

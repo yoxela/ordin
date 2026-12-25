@@ -20,9 +20,10 @@ mod server;
 
 #[cfg(test)]
 mod roles {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::env;
     use std::fs::{self, File};
-    use std::io::Write;
+    use std::io::{self, Cursor, Write};
     use std::io::{Read, Seek, SeekFrom};
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::path::{Path, PathBuf};
@@ -30,15 +31,21 @@ mod roles {
     use std::time::Duration;
 
     use crate::server::{Ca, Reply, Server};
-    use jiff::Timestamp;
-    use ordin_core::Digest;
+    use jiff::{SignedDuration, Timestamp};
+    use ordin_archive::{Options as WriteOptions, Package, Source as Open, write};
+    use ordin_core::{Account, Arch, Digest, Facet, Mode};
     use ordin_helper_api::fetch::{self, Answer, Login, Request, Setup};
     use ordin_helper_api::{Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start, verify};
+    use ordin_manifest::Manifest;
     use ordin_repo::grants::{Grants, Namespace};
+    use ordin_repo::index::entries_from_json;
     use ordin_repo::{
-        Freshness, InitKeys, Lifetimes, LocalDir, OfflineKeys, RoleKey, RootPin, Snapshot, init,
+        Freshness, InitKeys, Lifetimes, LocalDir, OfflineKeys, OnlineKeys, RoleKey, RootPin,
+        Snapshot, init, publish,
     };
     use ordin_sign::{SecretKey, TrustedRoot};
+    use ordin_tree::chunk::ChunkParams;
+    use ordin_tree::{Dir, Entry, File as TreeFile, Kind, Tree, TreePath, Xattrs, file_digests};
 
     /// The helpers' launcher, or none where the kernel can't confine them,
     /// which is then said, and is a failure where the sandbox is required.
@@ -529,6 +536,97 @@ mod roles {
     /// A repository with no packages, made as `ordin repo init` makes one
     /// in `dir`, and the pin of its first root.
     fn repository(dir: &Path) -> Digest {
+        repository_of(dir, |_| Vec::new())
+    }
+
+    /// File content by path.
+    struct Files(BTreeMap<String, Vec<u8>>);
+
+    impl Open for Files {
+        type Reader = Cursor<Vec<u8>>;
+        fn open(&mut self, path: &TreePath, _: &TreeFile) -> io::Result<Self::Reader> {
+            Ok(Cursor::new(
+                self.0.get(path.as_str()).cloned().unwrap_or_default(),
+            ))
+        }
+    }
+
+    /// A tree with the file `/usr/lib/NAME` holding `bytes`.
+    fn tree(name: &str, bytes: &[u8]) -> Tree {
+        let dir = |path: &str| Entry {
+            path: path.parse().unwrap(),
+            kind: Kind::Dir(Dir {
+                mode: Mode::new(0o755).unwrap(),
+                owner: Account::root(),
+                group: Account::root(),
+                xattrs: Xattrs::new(),
+            }),
+        };
+        let d = file_digests(bytes).unwrap();
+        let file = Entry {
+            path: format!("/usr/lib/{name}").parse().unwrap(),
+            kind: Kind::File(TreeFile {
+                mode: Mode::new(0o644).unwrap(),
+                owner: Account::root(),
+                group: Account::root(),
+                size: d.size,
+                content: d.content,
+                fsverity: d.fsverity,
+                xattrs: Xattrs::new(),
+                capabilities: None,
+            }),
+        };
+        Tree::new(vec![dir("/usr"), dir("/usr/lib"), file]).unwrap()
+    }
+
+    /// The `.ordin` file of the package `name` for `arch`, an update at
+    /// `level` if it isn't 0, with one file of its own, `extra` manifest
+    /// members (each ending in a comma), signed by `key`.
+    fn package(name: &str, arch: &str, level: u32, extra: &str, key: &SecretKey) -> Vec<u8> {
+        let (kind, update) = match level {
+            0 => ("base", String::new()),
+            n => ("update", format!(r#","update":{n}"#)),
+        };
+        let bytes = format!("{name} at level {level}").into_bytes();
+        let text = format!("The license of {name}.\n").into_bytes();
+        let runtime = tree(name, &bytes);
+        let trees = BTreeMap::from([("runtime".parse::<Facet>().unwrap(), runtime.clone())]);
+        let manifest = Manifest::from_json(&format!(
+            r#"{{"ordin":1,"name":"{name}","version":{{"upstream":"1","release":"1"{update}}},"kind":"{kind}","arch":"{arch}","summary":"A test package","license":{{"spdx":"MIT","texts":{{"MIT":"{}"}}}},{extra}"facets":{{"runtime":{{"tree":"{}","size":{}}}}}}}"#,
+            Digest::blake3(&text),
+            runtime.digest().unwrap(),
+            bytes.len(),
+        ))
+        .unwrap();
+        let signature = key.sign(&manifest.digest().unwrap()).unwrap();
+        let spool = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        write(
+            &Package {
+                manifest: &manifest,
+                trees: &trees,
+                licenses: &BTreeMap::from([("MIT".to_owned(), text)]),
+                chunking: ChunkParams::new(64, 256, 1024, 256, 1).unwrap(),
+                signatures: &[signature],
+                bundles: &[],
+            },
+            &mut Files(BTreeMap::from([(format!("/usr/lib/{name}"), bytes)])),
+            &WriteOptions::default(),
+            spool.path(),
+            &mut out,
+        )
+        .unwrap();
+        out
+    }
+
+    /// A repository made as `ordin repo init` makes one in `dir`, with the
+    /// packages `packages` makes, signed by the key it is given, published
+    /// as `ordin repo publish` publishes them; and the pin of its first
+    /// root.
+    fn repository_of(
+        dir: &Path,
+        packages: impl FnOnce(&SecretKey) -> Vec<(&'static str, Vec<u8>)>,
+    ) -> Digest {
         let role = || RoleKey::new(SecretKey::generate().unwrap());
         let keys = InitKeys {
             root: OfflineKeys::one(role()),
@@ -555,6 +653,36 @@ mod roles {
             &Lifetimes::default(),
         )
         .unwrap();
+        let packages = packages(&signer);
+        if !packages.is_empty() {
+            let spool = dir.with_extension("packages");
+            fs::create_dir(&spool).unwrap();
+            let files: Vec<PathBuf> = packages
+                .iter()
+                .map(|(name, bytes)| {
+                    let path = spool.join(format!("{name}.ordin"));
+                    fs::write(&path, bytes).unwrap();
+                    path
+                })
+                .collect();
+            let online = OnlineKeys {
+                index: keys.index.clone(),
+                snapshot: keys.snapshot.clone(),
+                timestamp: keys.timestamp.clone(),
+            };
+            let later = Timestamp::now()
+                .checked_add(SignedDuration::from_secs(2))
+                .unwrap();
+            publish(
+                &mut out,
+                &files,
+                &online,
+                &TrustedRoot::public_good().unwrap(),
+                later,
+                &Lifetimes::default(),
+            )
+            .unwrap();
+        }
         let root = fs::read(dir.join("metadata/1.root.json")).unwrap();
         RootPin::of(&root).to_string().parse().unwrap()
     }
@@ -602,7 +730,7 @@ mod roles {
         let scratch = scratch();
         let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
         let mut verify = verify_helper(&launcher, scratch.path(), pin).unwrap();
-        let answer = verify::relay(&mut verify, &mut fetch, &verify::Request::Open).unwrap();
+        let answer = verify::relay(&mut verify, &mut fetch, &verify::Request::Open, &[]).unwrap();
         let verify::Answer::Opened(opened) = answer else {
             panic!("the snapshot was answered with {answer:?}");
         };
@@ -649,11 +777,197 @@ mod roles {
         let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
         let mut verify = verify_helper(&launcher, scratch.path(), other).unwrap();
         let Err(Error::Failed(why)) =
-            verify::relay(&mut verify, &mut fetch, &verify::Request::Open)
+            verify::relay(&mut verify, &mut fetch, &verify::Request::Open, &[])
         else {
             panic!("a root the pin doesn't name should be refused");
         };
         assert!(why.contains("is the pinned root"), "{why}");
+        fetch.finish().unwrap();
+    }
+
+    /// A repository where `web` needs `lib`, which has an update; `arm`,
+    /// for another machine, needs `deep`; and `lonely` is needed by
+    /// nothing.
+    fn related(dir: &Path) -> Digest {
+        repository_of(dir, |key| {
+            vec![
+                (
+                    "web",
+                    package("web", "x86_64", 0, r#""requires":["lib"],"#, key),
+                ),
+                ("lib", package("lib", "x86_64", 0, "", key)),
+                ("lib-u1", package("lib", "x86_64", 1, "", key)),
+                (
+                    "arm",
+                    package(
+                        "arm",
+                        "aarch64",
+                        0,
+                        r#""provides":["cap:arm"],"requires":["deep"],"#,
+                        key,
+                    ),
+                ),
+                ("deep", package("deep", "noarch", 0, "", key)),
+                ("lonely", package("lonely", "x86_64", 0, "", key)),
+            ]
+        })
+    }
+
+    /// The request for `requires` on x86_64, with no soft dependencies.
+    fn asking(requires: &[&str]) -> verify::Ask {
+        verify::Ask {
+            arch: Arch::X86_64,
+            requires: requires.iter().map(|r| (*r).to_owned()).collect(),
+            soft: false,
+        }
+    }
+
+    /// A verify helper for the repository in `repo`, with its snapshot
+    /// open, and the fetch helper it reads through.
+    fn opened(
+        launcher: &Launcher,
+        ca: &Ca,
+        server: &Server,
+        scratch: &Path,
+        pin: Digest,
+    ) -> (Helper, Helper) {
+        let mut fetch = fetch_helper(launcher, &[server], ca).unwrap();
+        let mut verify = verify_helper(launcher, scratch, pin).unwrap();
+        let answer = verify::relay(&mut verify, &mut fetch, &verify::Request::Open, &[]).unwrap();
+        assert!(
+            matches!(answer, verify::Answer::Opened(_)),
+            "the snapshot was answered with {answer:?}"
+        );
+        (verify, fetch)
+    }
+
+    #[test]
+    fn verify_writes_the_candidates_a_request_reaches() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let server = Server::directory(&ca, &repo);
+        let scratch = scratch();
+        let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch.path(), pin);
+        let out = memfd();
+        let request = verify::Request::Candidates(asking(&["web", "cap:arm"]));
+        let answer = verify::relay(&mut verify, &mut fetch, &request, &[out.as_fd()]).unwrap();
+        let verify::Answer::Candidates(written) = answer else {
+            panic!("the candidates were answered with {answer:?}");
+        };
+        verify.finish().unwrap();
+        fetch.finish().unwrap();
+        let bytes = contents(out);
+        assert_eq!(written.length, bytes.len() as u64);
+        let entries = entries_from_json(&bytes).unwrap();
+        assert_eq!(written.count, entries.len() as u64);
+        // What `web` needs, and `arm`, which can't be installed here and
+        // so needs nothing; not `lib`'s update, nor what nothing needs.
+        let names: BTreeSet<&str> = entries.iter().map(|e| e.identity().name.as_str()).collect();
+        assert_eq!(names, BTreeSet::from(["arm", "lib", "web"]));
+        assert!(entries.iter().all(|e| !e.is_update()));
+
+        // As resolving from the repository's directory finds them.
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let pin = pin.to_string().parse().unwrap();
+        let direct =
+            Snapshot::open_local(&repo, state.path(), &pin, Freshness::Enforce, &sigstore).unwrap();
+        let mut request = ordin_solve::Request::new(
+            Arch::X86_64,
+            vec!["web".parse().unwrap(), "cap:arm".parse().unwrap()],
+        );
+        request.soft = false;
+        let reached = ordin_install::reachable(&direct, &request).unwrap();
+        let expected: Vec<_> = reached
+            .entries
+            .into_values()
+            .filter(|e| !e.is_update())
+            .collect();
+        assert_eq!(entries, expected);
+        // Only the shards those keys are in were fetched.
+        let shards: BTreeSet<String> = server
+            .requests()
+            .into_iter()
+            .map(|r| r.path)
+            .filter(|p| p.starts_with("objects/"))
+            .collect();
+        assert!(!shards.is_empty());
+        let left = fs::read_dir(scratch.path().join("tmp")).unwrap();
+        assert_eq!(left.count(), 0, "no temporary file should be left");
+    }
+
+    #[test]
+    fn verify_refuses_candidates_asked_out_of_turn_or_wrongly() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let server = Server::directory(&ca, &repo);
+        let failed = |result: Result<verify::Answer, Error>| match result {
+            Err(Error::Failed(why)) => why,
+            other => panic!("it should have failed, not {other:?}"),
+        };
+
+        // Before the snapshot is open.
+        let scratch_dir = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
+        let mut verify = verify_helper(&launcher, scratch_dir.path(), pin).unwrap();
+        let early = verify::Request::Candidates(asking(&["web"]));
+        let why = failed(verify::relay(&mut verify, &mut fetch, &early, &[]));
+        assert!(
+            why.starts_with("the snapshot is opened first, not asked Candidates("),
+            "{why}"
+        );
+        fetch.finish().unwrap();
+
+        // Without a memfd, into one that isn't empty, and for what isn't a
+        // requirement.
+        let held = holding(b"already");
+        let none: &[BorrowedFd<'_>] = &[];
+        for (requires, fds, wanted) in [
+            (
+                &["web"][..],
+                none,
+                "the candidates come with one memfd to write them into",
+            ),
+            (
+                &["web"],
+                &[held.as_fd()][..],
+                "the memfd for the candidates holds 7 bytes, and must be empty",
+            ),
+            (
+                &["web", "a b c"],
+                &[memfd().as_fd()][..],
+                "the requirement \"a b c\": ",
+            ),
+        ] {
+            let scratch_dir = scratch();
+            let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch_dir.path(), pin);
+            let request = verify::Request::Candidates(asking(requires));
+            let why = failed(verify::relay(&mut verify, &mut fetch, &request, fds));
+            assert!(why.starts_with(wanted), "{why}");
+            fetch.finish().unwrap();
+        }
+
+        // Asked twice.
+        let scratch_dir = scratch();
+        let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch_dir.path(), pin);
+        let out = memfd();
+        let request = verify::Request::Candidates(asking(&["web"]));
+        verify::relay(&mut verify, &mut fetch, &request, &[out.as_fd()]).unwrap();
+        let again = memfd();
+        let why = failed(verify::relay(
+            &mut verify,
+            &mut fetch,
+            &request,
+            &[again.as_fd()],
+        ));
+        assert!(why.starts_with("Candidates("), "{why}");
+        assert!(why.ends_with(" is asked after the candidates"), "{why}");
         fetch.finish().unwrap();
     }
 }

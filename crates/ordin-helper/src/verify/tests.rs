@@ -376,3 +376,30 @@ fn metadata_is_asked_only_of_its_mirror_and_comes_whole() {
     expected.extend(std::iter::repeat_n(ask, 5));
     assert_eq!(ordind.sent(), expected);
 }
+
+#[test]
+fn an_ask_is_what_resolving_would_be_asked() {
+    let ask = Ask {
+        arch: ordin_core::Arch::Aarch64,
+        requires: vec!["web".to_owned(), "cap:log >= 2 or other".to_owned()],
+        soft: false,
+    };
+    let asked = request(&ask).unwrap();
+    assert_eq!(asked.arch, ordin_core::Arch::Aarch64);
+    assert_eq!(
+        asked.requires,
+        [
+            "web".parse::<Expr>().unwrap(),
+            "cap:log >= 2 or other".parse().unwrap()
+        ]
+    );
+    assert!(!asked.soft);
+    let soft = Ask { soft: true, ..ask };
+    assert!(request(&soft).unwrap().soft);
+    let wrong = Ask {
+        requires: vec!["web".to_owned(), "a b c".to_owned()],
+        ..soft
+    };
+    let why = request(&wrong).unwrap_err();
+    assert!(why.starts_with("the requirement \"a b c\": "), "{why}");
+}

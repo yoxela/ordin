@@ -85,6 +85,49 @@ fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<Ke
     Ok((candidate, keys))
 }
 
+/// What a request reaches in a snapshot: the packages that could be part
+/// of its answer, and nothing else.
+#[derive(Clone, Debug)]
+pub struct Reached {
+    /// Every package listed under a key the request reaches, update
+    /// packages among them, by manifest digest.
+    pub entries: BTreeMap<Digest, Entry>,
+    /// The candidates the solver is offered: each package that isn't an
+    /// update, in the order it was found.
+    pub candidates: Vec<Candidate>,
+}
+
+/// The packages `request` reaches in `snapshot` (ORD-430): those listed
+/// under what it asks for, then under what each of those may need, and so
+/// on, reading only the shards those keys are in. Updates are listed, and
+/// nothing is followed from them: they aren't offered to the solver.
+/// Resolving reads the snapshot so, and so does the verify helper, for
+/// the solve helper.
+///
+/// # Errors
+///
+/// A shard couldn't be fetched or breaks its format, or the index lists
+/// a package wrongly.
+pub fn reachable(snapshot: &Snapshot<'_>, request: &Request) -> Result<Reached, Error> {
+    let mut start: BTreeSet<Key> = reach(&request.requires, true).collect();
+    if request.soft {
+        start.insert(Key::Supplements(ALWAYS.to_owned()));
+    }
+    let mut candidates = Vec::new();
+    let entries = snapshot.closure(start, |entry| {
+        if entry.is_update() {
+            return Ok(BTreeSet::new());
+        }
+        let (candidate, keys) = candidate(entry, request)?;
+        candidates.push(candidate);
+        Ok::<_, Error>(keys)
+    })?;
+    Ok(Reached {
+        entries,
+        candidates,
+    })
+}
+
 /// What resolving against a snapshot gives.
 pub(crate) struct Chosen {
     /// The lock.
@@ -106,19 +149,10 @@ pub(crate) fn resolve(
     elsewhere: Option<&Snapshot<'_>>,
     request: &Request,
 ) -> Result<Chosen, Error> {
-    let mut start: BTreeSet<Key> = reach(&request.requires, true).collect();
-    if request.soft {
-        start.insert(Key::Supplements(ALWAYS.to_owned()));
-    }
-    let mut candidates = Vec::new();
-    let mut entries = snapshot.closure(start, |entry| {
-        if entry.is_update() {
-            return Ok(BTreeSet::new());
-        }
-        let (candidate, keys) = candidate(entry, request)?;
-        candidates.push(candidate);
-        Ok::<_, Error>(keys)
-    })?;
+    let Reached {
+        mut entries,
+        candidates,
+    } = reachable(snapshot, request)?;
     let mut lock = solve(&candidates, request)?;
     lock.snapshot = Some(LockSnapshot {
         name: snapshot.name().to_owned(),

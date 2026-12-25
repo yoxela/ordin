@@ -34,6 +34,15 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
             Request::Fetched(fetch::Answer::Metadata(None)),
             r#"{"fetched":{"metadata":null}}"#.to_owned(),
         ),
+        (
+            Request::Candidates(Ask {
+                arch: Arch::Aarch64,
+                requires: vec!["web".to_owned(), "cap:log >= 2".to_owned()],
+                soft: true,
+            }),
+            r#"{"candidates":{"arch":"aarch64","requires":["web","cap:log >= 2"],"soft":true}}"#
+                .to_owned(),
+        ),
     ] {
         assert_eq!(serde_json::to_string(&request).unwrap(), text);
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
@@ -64,6 +73,21 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
     assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), opened);
     let ask = Answer::Fetch(fetch::Request::Rank);
     assert_eq!(serde_json::to_string(&ask).unwrap(), r#"{"fetch":"rank"}"#);
+    let written = Answer::Candidates(Candidates {
+        count: 3,
+        length: 4096,
+    });
+    let text = r#"{"candidates":{"count":3,"length":4096}}"#;
+    assert_eq!(serde_json::to_string(&written).unwrap(), text);
+    assert_eq!(serde_json::from_str::<Answer>(text).unwrap(), written);
+    // An architecture Ordin doesn't know, and a member it doesn't, are
+    // refused.
+    for text in [
+        r#"{"candidates":{"arch":"riscv64","requires":[],"soft":false}}"#,
+        r#"{"candidates":{"arch":"x86_64","requires":[],"soft":false,"installed":[]}}"#,
+    ] {
+        assert!(serde_json::from_str::<Request>(text).is_err(), "{text}");
+    }
 }
 
 #[test]

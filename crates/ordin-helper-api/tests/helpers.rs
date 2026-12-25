@@ -789,7 +789,7 @@ mod cases {
         let mut asker = env.started("ask-files", Confinement::Compute, &[]);
         let mut fetcher = env.started("serve-files", Confinement::Compute, &[]);
         must(asker.send(&count, &[]), "telling it how many");
-        let came = match verify::relay(&mut asker, &mut fetcher, &verify::Request::Open) {
+        let came = match verify::relay(&mut asker, &mut fetcher, &verify::Request::Open, &[]) {
             Ok(verify::Answer::Opened(opened)) => Ok(opened.snapshot),
             Ok(other) => must(Err(format!("{other:?}")), "what it answered"),
             Err(e) => Err(e),
