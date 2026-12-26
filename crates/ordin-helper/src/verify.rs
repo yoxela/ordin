@@ -6,8 +6,10 @@
 //!
 //! It works beneath the one directory it may write into, which is its
 //! root and working directory: the trusted state in [`STATE`], what it
-//! fetched in [`DOWNLOADS`], and every temporary file the libraries make
-//! in [`TEMP`]. Everything comes through [`Relayed`], which asks `ordind`
+//! fetched in [`DOWNLOADS`], the updates repository's in [`UPDATES_STATE`]
+//! and [`UPDATES_DOWNLOADS`] if there is one, and every temporary file the
+//! libraries make in [`TEMP`]. The updates repository is read through a
+//! relay of its own, whose asks go to its own fetch helper. Everything comes through [`Relayed`], which asks `ordind`
 //! over the session, and everything that comes is checked by `ordin-repo`
 //! as it is read, whatever brought it.
 //!
@@ -36,8 +38,8 @@ use ordin_depexpr::Expr;
 use ordin_fetch::{Item, Url, Want};
 use ordin_helper_api::fetch::{self, is_metadata_path};
 use ordin_helper_api::verify::{
-    Answer, Ask, Candidates, Checked, DOWNLOADS, Opened, PassedOver, Request, STATE, Setup, Signed,
-    Update, Versions,
+    Answer, Ask, Candidates, Checked, Current, DOWNLOADS, Opened, PassedOver, Request, STATE,
+    Setup, Signed, UPDATES_DOWNLOADS, UPDATES_STATE, Update, Versions,
 };
 use ordin_helper_api::{Error as HelperError, MAX_FDS, Session};
 use ordin_install::{Reached, Verified};
@@ -60,12 +62,12 @@ const TEMP: &str = "tmp";
 pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     temporary(Path::new(TEMP))?;
     let (setup, _): (Setup, Vec<OwnedFd>) = session.recv(0).map_err(|e| e.to_string())?;
-    let pin: RootPin = setup
-        .repository
-        .pin
-        .to_string()
-        .parse()
-        .map_err(|e| format!("the pin: {e}"))?;
+    let pin = root_pin(&setup.repository.pin, "the pin")?;
+    let updates_pin = setup
+        .updates
+        .as_ref()
+        .map(|u| root_pin(&u.pin, "the updates repository's pin"))
+        .transpose()?;
     let sigstore = match &setup.trusted_root {
         None => TrustedRoot::public_good(),
         Some(json) => TrustedRoot::from_json(json.as_bytes()),
@@ -93,8 +95,30 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
         &sigstore,
     )
     .map_err(|e| e.to_string())?;
+    let updates_relayed = match updates_pin {
+        Some(_) => Some(relayed.updates()?),
+        None => None,
+    };
+    let elsewhere = match (&updates_relayed, &updates_pin) {
+        (Some(transport), Some(pin)) => Some(
+            Snapshot::open(
+                transport,
+                Some(Path::new(UPDATES_DOWNLOADS)),
+                Path::new(UPDATES_STATE),
+                pin,
+                freshness,
+                &sigstore,
+            )
+            .map_err(|e| format!("the updates repository: {e}"))?,
+        ),
+        _ => None,
+    };
+    let opened = Opened {
+        repository: current(&snapshot),
+        updates: elsewhere.as_ref().map(current),
+    };
     session
-        .send(&Answer::Opened(opened(&snapshot)), &[])
+        .send(&Answer::Opened(opened), &[])
         .map_err(|e| e.to_string())?;
     let (ask, out) = match next(session, 1)? {
         None => return Ok(()),
@@ -121,7 +145,7 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
         }
         Some((other, _)) => return Err(format!("{other:?} is asked after the candidates")),
     };
-    let checked = check(&snapshot, &request, reached, lock)?;
+    let checked = check(&snapshot, elsewhere.as_ref(), &request, reached, lock)?;
     session
         .send(&Answer::Checked(checked), &[])
         .map_err(|e| e.to_string())?;
@@ -173,9 +197,12 @@ fn candidates(
 
 /// Checks the lock in the sealed memfd `fd`, which the solve helper
 /// solved for `request` from what `reached` offered it in `snapshot`, as
-/// resolving checks its own (`ordin_install::check_lock`).
+/// resolving checks its own (`ordin_install::check_lock`); and finds the
+/// updates of what it chose, in `snapshot` and in the updates repository's
+/// `elsewhere` (`ordin_install::updates_for`).
 fn check(
     snapshot: &Snapshot<'_>,
+    elsewhere: Option<&Snapshot<'_>>,
     request: &ordin_solve::Request,
     reached: Reached,
     fd: OwnedFd,
@@ -184,11 +211,14 @@ fn check(
     let (lock, digest) = Lock::from_bytes(&bytes).map_err(|e| format!("the lock: {e}"))?;
     let verified =
         ordin_install::check_lock(snapshot, reached, request, &lock).map_err(|e| e.to_string())?;
-    Ok(checked(digest, verified))
+    let updates = ordin_install::updates_for(snapshot, elsewhere, &verified)
+        .map_err(|e| format!("the updates repository: {e}"))?;
+    Ok(checked(digest, &verified, &updates))
 }
 
-/// What `ordind` is told of the lock `digest` names, once it is verified.
-fn checked(digest: Digest, verified: Verified) -> Checked {
+/// What `ordind` is told of the lock `digest` names, once it is verified,
+/// and of the `updates` found for it.
+fn checked(digest: Digest, verified: &Verified, updates: &[ordin_install::Update]) -> Checked {
     Checked {
         lock: digest,
         packages: verified
@@ -199,13 +229,13 @@ fn checked(digest: Digest, verified: Verified) -> Checked {
                 signer: p.signer(),
             })
             .collect(),
-        updates: verified
-            .updates
+        updates: updates
             .iter()
-            .map(|entry| Update {
-                name: entry.identity().name.clone(),
-                version: entry.identity().version.to_string(),
-                package: entry.manifest,
+            .map(|u| Update {
+                name: u.name.clone(),
+                version: u.version.to_string(),
+                package: u.package,
+                from_updates_repository: u.from_updates_repository,
             })
             .collect(),
     }
@@ -237,10 +267,15 @@ fn next(session: &Session, max_fds: usize) -> Result<Option<(Request, Vec<OwnedF
     }
 }
 
-/// What `ordind` is told of the snapshot.
-fn opened(snapshot: &Snapshot<'_>) -> Opened {
+/// The root `pin` names, as a [`RootPin`]: `what`, if it isn't one.
+fn root_pin(pin: &Digest, what: &str) -> Result<RootPin, String> {
+    pin.to_string().parse().map_err(|e| format!("{what}: {e}"))
+}
+
+/// What `ordind` is told of a snapshot.
+fn current(snapshot: &Snapshot<'_>) -> Current {
     let versions = snapshot.versions();
-    Opened {
+    Current {
         snapshot: snapshot.name().to_owned(),
         index: snapshot.digest(),
         versions: Versions {
@@ -286,8 +321,12 @@ impl Link for Session {
 #[derive(Debug)]
 struct Relay {
     link: Arc<dyn Link>,
-    /// Held for each exchange, so that two never interleave.
-    turn: Mutex<()>,
+    /// Held for each exchange, so that two never interleave: one turn for
+    /// the repository and the updates repository alike, which share the
+    /// link.
+    turn: Arc<Mutex<()>>,
+    /// How an ask of this repository's fetch helper is put to `ordind`.
+    ask_as: fn(fetch::Request) -> Answer,
     /// The mirrors, in the order the fetch helper last said.
     mirrors: Mutex<Vec<Url>>,
     /// Why ranking or distrusting the mirrors failed, if it did: every
@@ -308,7 +347,7 @@ impl Relay {
         if let Some(why) = lock(&self.broken)?.as_ref() {
             return Err(why.clone());
         }
-        self.link.send(&Answer::Fetch(request))?;
+        self.link.send(&(self.ask_as)(request))?;
         match self.link.recv(max_fds)? {
             (Request::Fetched(answer), fds) => Ok((answer, fds)),
             (other, _) => Err(format!("ordind sent {other:?} while a fetch was awaited")),
@@ -352,11 +391,32 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
 struct Relayed(Arc<Relay>);
 
 impl Relayed {
-    /// A transport over `link`, which knows the mirrors.
+    /// A transport for the repository over `link`, which knows the
+    /// mirrors.
     fn new(link: Arc<dyn Link>) -> Result<Self, String> {
+        Self::asking(link, Arc::new(Mutex::new(())), Answer::Fetch)
+    }
+
+    /// A transport for the updates repository, over the same link, taking
+    /// the same turns: its asks are for the updates repository's fetch
+    /// helper, never the repository's.
+    fn updates(&self) -> Result<Self, String> {
+        Self::asking(
+            Arc::clone(&self.0.link),
+            Arc::clone(&self.0.turn),
+            Answer::FetchUpdates,
+        )
+    }
+
+    fn asking(
+        link: Arc<dyn Link>,
+        turn: Arc<Mutex<()>>,
+        ask_as: fn(fetch::Request) -> Answer,
+    ) -> Result<Self, String> {
         let relay = Relay {
             link,
-            turn: Mutex::new(()),
+            turn,
+            ask_as,
             mirrors: Mutex::new(Vec::new()),
             broken: Mutex::new(None),
         };

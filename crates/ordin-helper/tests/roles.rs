@@ -42,8 +42,8 @@ mod roles {
     use ordin_repo::grants::{Grants, Namespace};
     use ordin_repo::index::{entries_from_json, entries_to_json};
     use ordin_repo::{
-        Freshness, InitKeys, Lifetimes, LocalDir, OfflineKeys, OnlineKeys, RoleKey, RootPin,
-        Snapshot, init, publish,
+        Freshness, GrantKeys, InitKeys, Lifetimes, LocalDir, OfflineKeys, OnlineKeys, RoleKey,
+        RootPin, Snapshot, init, publish_with_bases, set_grants,
     };
     use ordin_sign::{SecretKey, TrustedRoot};
     use ordin_tree::chunk::ChunkParams;
@@ -629,6 +629,32 @@ mod roles {
         dir: &Path,
         packages: impl FnOnce(&SecretKey) -> Vec<(&'static str, Vec<u8>)>,
     ) -> Digest {
+        let signer = SecretKey::generate().unwrap();
+        let packages = packages(&signer);
+        repository_with(dir, &granting(&signer, &["*"]), &packages, None).0
+    }
+
+    /// Grants that let `signer` publish `provides`.
+    fn granting(signer: &SecretKey, provides: &[&str]) -> Grants {
+        Grants::new(vec![Namespace {
+            name: "all".to_owned(),
+            provides: provides.iter().map(|p| (*p).to_owned()).collect(),
+            keys: vec![signer.public_key()],
+            identities: Vec::new(),
+        }])
+        .unwrap()
+    }
+
+    /// A repository made in `dir` with `grants`, and `packages` published
+    /// into it as `ordin repo publish --bases-in` publishes them if
+    /// `bases` names another repository's snapshot; the pin of its first
+    /// root, and its keys.
+    fn repository_with(
+        dir: &Path,
+        grants: &Grants,
+        packages: &[(&'static str, Vec<u8>)],
+        bases: Option<&Snapshot<'_>>,
+    ) -> (Digest, InitKeys) {
         let role = || RoleKey::new(SecretKey::generate().unwrap());
         let keys = InitKeys {
             root: OfflineKeys::one(role()),
@@ -637,25 +663,16 @@ mod roles {
             snapshot: role(),
             timestamp: role(),
         };
-        let signer = SecretKey::generate().unwrap();
-        let grants = Grants::new(vec![Namespace {
-            name: "all".to_owned(),
-            provides: vec!["*".to_owned()],
-            keys: vec![signer.public_key()],
-            identities: Vec::new(),
-        }])
-        .unwrap();
         fs::create_dir(dir).unwrap();
         let mut out = LocalDir::create(dir).unwrap();
         init(
             &mut out,
             &keys,
-            &grants,
+            grants,
             Timestamp::now(),
             &Lifetimes::default(),
         )
         .unwrap();
-        let packages = packages(&signer);
         if !packages.is_empty() {
             let spool = dir.with_extension("packages");
             fs::create_dir(&spool).unwrap();
@@ -672,21 +689,26 @@ mod roles {
                 snapshot: keys.snapshot.clone(),
                 timestamp: keys.timestamp.clone(),
             };
-            let later = Timestamp::now()
-                .checked_add(SignedDuration::from_secs(2))
-                .unwrap();
-            publish(
+            publish_with_bases(
                 &mut out,
                 &files,
                 &online,
                 &TrustedRoot::public_good().unwrap(),
-                later,
+                soon(2),
                 &Lifetimes::default(),
+                bases,
             )
             .unwrap();
         }
         let root = fs::read(dir.join("metadata/1.root.json")).unwrap();
-        RootPin::of(&root).to_string().parse().unwrap()
+        (RootPin::of(&root).to_string().parse().unwrap(), keys)
+    }
+
+    /// A time `seconds` from now.
+    fn soon(seconds: i64) -> Timestamp {
+        Timestamp::now()
+            .checked_add(SignedDuration::from_secs(seconds))
+            .unwrap()
     }
 
     /// A directory for a verify helper to write into, which belongs to the
@@ -703,6 +725,18 @@ mod roles {
     /// A verify helper writing into `scratch`, for the repository whose
     /// root `pin` names.
     fn verify_helper(launcher: &Launcher, scratch: &Path, pin: Digest) -> Result<Helper, Error> {
+        verify_helper_with(launcher, scratch, pin, None)
+    }
+
+    /// A verify helper writing into `scratch`, for the repository whose
+    /// root `pin` names, and the updates repository whose root `updates`
+    /// names, if there is one.
+    fn verify_helper_with(
+        launcher: &Launcher,
+        scratch: &Path,
+        pin: Digest,
+        updates: Option<Digest>,
+    ) -> Result<Helper, Error> {
         let start = Start {
             protocol: PROTOCOL,
             role: verify::ROLE.to_owned(),
@@ -714,6 +748,7 @@ mod roles {
         let mut helper = launcher.start(&start, &[dir.as_fd()])?;
         let setup = verify::Setup {
             repository: verify::Repository { pin },
+            updates: updates.map(|pin| verify::Repository { pin }),
             allow_stale: false,
             trusted_root: None,
         };
@@ -732,8 +767,13 @@ mod roles {
         let scratch = scratch();
         let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
         let mut verify = verify_helper(&launcher, scratch.path(), pin).unwrap();
-        let answer = verify::relay(&mut verify, &mut fetch, &verify::Request::Open, &[]).unwrap();
-        let verify::Answer::Opened(opened) = answer else {
+        let answer =
+            verify::relay(&mut verify, &mut fetch, None, &verify::Request::Open, &[]).unwrap();
+        let verify::Answer::Opened(verify::Opened {
+            repository: opened,
+            updates: None,
+        }) = answer
+        else {
             panic!("the snapshot was answered with {answer:?}");
         };
         verify.finish().unwrap();
@@ -779,7 +819,7 @@ mod roles {
         let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
         let mut verify = verify_helper(&launcher, scratch.path(), other).unwrap();
         let Err(Error::Failed(why)) =
-            verify::relay(&mut verify, &mut fetch, &verify::Request::Open, &[])
+            verify::relay(&mut verify, &mut fetch, None, &verify::Request::Open, &[])
         else {
             panic!("a root the pin doesn't name should be refused");
         };
@@ -835,7 +875,8 @@ mod roles {
     ) -> (Helper, Helper) {
         let mut fetch = fetch_helper(launcher, &[server], ca).unwrap();
         let mut verify = verify_helper(launcher, scratch, pin).unwrap();
-        let answer = verify::relay(&mut verify, &mut fetch, &verify::Request::Open, &[]).unwrap();
+        let answer =
+            verify::relay(&mut verify, &mut fetch, None, &verify::Request::Open, &[]).unwrap();
         assert!(
             matches!(answer, verify::Answer::Opened(_)),
             "the snapshot was answered with {answer:?}"
@@ -855,7 +896,8 @@ mod roles {
         let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch.path(), pin);
         let out = memfd();
         let request = verify::Request::Candidates(asking(&["web", "cap:arm"]));
-        let answer = verify::relay(&mut verify, &mut fetch, &request, &[out.as_fd()]).unwrap();
+        let answer =
+            verify::relay(&mut verify, &mut fetch, None, &request, &[out.as_fd()]).unwrap();
         let verify::Answer::Candidates(written) = answer else {
             panic!("the candidates were answered with {answer:?}");
         };
@@ -919,7 +961,7 @@ mod roles {
         let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
         let mut verify = verify_helper(&launcher, scratch_dir.path(), pin).unwrap();
         let early = verify::Request::Candidates(asking(&["web"]));
-        let why = failed(verify::relay(&mut verify, &mut fetch, &early, &[]));
+        let why = failed(verify::relay(&mut verify, &mut fetch, None, &early, &[]));
         assert!(
             why.starts_with("the snapshot is opened first, not asked Candidates("),
             "{why}"
@@ -950,7 +992,7 @@ mod roles {
             let scratch_dir = scratch();
             let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch_dir.path(), pin);
             let request = verify::Request::Candidates(asking(requires));
-            let why = failed(verify::relay(&mut verify, &mut fetch, &request, fds));
+            let why = failed(verify::relay(&mut verify, &mut fetch, None, &request, fds));
             assert!(why.starts_with(wanted), "{why}");
             fetch.finish().unwrap();
         }
@@ -960,11 +1002,12 @@ mod roles {
         let (mut verify, mut fetch) = opened(&launcher, &ca, &server, scratch_dir.path(), pin);
         let out = memfd();
         let request = verify::Request::Candidates(asking(&["web"]));
-        verify::relay(&mut verify, &mut fetch, &request, &[out.as_fd()]).unwrap();
+        verify::relay(&mut verify, &mut fetch, None, &request, &[out.as_fd()]).unwrap();
         let again = memfd();
         let why = failed(verify::relay(
             &mut verify,
             &mut fetch,
+            None,
             &request,
             &[again.as_fd()],
         ));
@@ -1048,7 +1091,14 @@ mod roles {
         let ask = asking(&["web"]);
         let candidates = memfd();
         let request = verify::Request::Candidates(ask.clone());
-        verify::relay(&mut verify, &mut fetch, &request, &[candidates.as_fd()]).unwrap();
+        verify::relay(
+            &mut verify,
+            &mut fetch,
+            None,
+            &request,
+            &[candidates.as_fd()],
+        )
+        .unwrap();
         verify.finish().unwrap();
         fetch.finish().unwrap();
         verify::seal(&candidates).unwrap();
@@ -1198,8 +1248,14 @@ mod roles {
         let (mut verify, mut fetch) = opened(launcher, ca, server, scratch, pin);
         let candidates = memfd();
         let request = verify::Request::Candidates(ask.clone());
-        let answer =
-            verify::relay(&mut verify, &mut fetch, &request, &[candidates.as_fd()]).unwrap();
+        let answer = verify::relay(
+            &mut verify,
+            &mut fetch,
+            None,
+            &request,
+            &[candidates.as_fd()],
+        )
+        .unwrap();
         assert!(
             matches!(answer, verify::Answer::Candidates(_)),
             "the candidates were answered with {answer:?}"
@@ -1236,6 +1292,7 @@ mod roles {
         let answer = verify::relay(
             &mut verify,
             &mut fetch,
+            None,
             &verify::Request::Check,
             &[out.as_fd()],
         )
@@ -1358,6 +1415,7 @@ mod roles {
             let why = failed(verify::relay(
                 &mut verify,
                 &mut fetch,
+                None,
                 &verify::Request::Check,
                 &lent,
             ));
@@ -1372,6 +1430,7 @@ mod roles {
         let why = failed(verify::relay(
             &mut verify,
             &mut fetch,
+            None,
             &verify::Request::Check,
             &[early.as_fd()],
         ));
@@ -1386,6 +1445,7 @@ mod roles {
         let answer = verify::relay(
             &mut verify,
             &mut fetch,
+            None,
             &verify::Request::Check,
             &[first.as_fd()],
         )
@@ -1395,10 +1455,305 @@ mod roles {
         let why = failed(verify::relay(
             &mut verify,
             &mut fetch,
+            None,
             &verify::Request::Check,
             &[again.as_fd()],
         ));
         assert_eq!(why, "Check is asked after the check");
         fetch.finish().unwrap();
+    }
+
+    /// A vendor's two repositories (ORD-341): its bases, `web` and `lib`,
+    /// with `lib`'s first update, in one; and in the other, which grants
+    /// the vendor only their names, `lib`'s first and second updates and
+    /// `web`'s first.
+    struct Paired {
+        bases: PathBuf,
+        bases_pin: Digest,
+        updates: PathBuf,
+        updates_pin: Digest,
+        updates_keys: InitKeys,
+        vendor: SecretKey,
+    }
+
+    fn paired(top: &Path) -> Paired {
+        let vendor = SecretKey::generate().unwrap();
+        let bases = top.join("bases");
+        let (bases_pin, _) = repository_with(
+            &bases,
+            &granting(&vendor, &["*"]),
+            &[
+                (
+                    "web",
+                    package("web", "x86_64", 0, r#""requires":["lib"],"#, &vendor),
+                ),
+                ("lib", package("lib", "x86_64", 0, "", &vendor)),
+                ("lib-u1", package("lib", "x86_64", 1, "", &vendor)),
+            ],
+            None,
+        );
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let of = direct(&bases, state.path(), bases_pin, &sigstore);
+        let updates = top.join("updates");
+        let (updates_pin, updates_keys) = repository_with(
+            &updates,
+            &granting(&vendor, &["lib", "web"]),
+            &[
+                ("lib-u1", package("lib", "x86_64", 1, "", &vendor)),
+                ("lib-u2", package("lib", "x86_64", 2, "", &vendor)),
+                ("web-u1", package("web", "x86_64", 1, "", &vendor)),
+            ],
+            Some(&of),
+        );
+        Paired {
+            bases,
+            bases_pin,
+            updates,
+            updates_pin,
+            updates_keys,
+            vendor,
+        }
+    }
+
+    /// Every file below `dir`, by its path there.
+    fn paths(dir: &Path) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut dirs = vec![dir.to_owned()];
+        while let Some(at) = dirs.pop() {
+            for entry in fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    let name = path.strip_prefix(dir).unwrap().to_str().unwrap();
+                    out.insert(name.to_owned());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn verify_finds_updates_in_the_updates_repository_as_resolving_does() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let p = paired(top.path());
+        let bases_server = Server::directory(&ca, &p.bases);
+        let updates_server = Server::directory(&ca, &p.updates);
+        let scratch = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&bases_server], &ca).unwrap();
+        let mut updates_fetch = fetch_helper(&launcher, &[&updates_server], &ca).unwrap();
+        let mut verify =
+            verify_helper_with(&launcher, scratch.path(), p.bases_pin, Some(p.updates_pin))
+                .unwrap();
+        let mut relay = |request: &verify::Request, fds: &[BorrowedFd<'_>]| {
+            verify::relay(
+                &mut verify,
+                &mut fetch,
+                Some(&mut updates_fetch),
+                request,
+                fds,
+            )
+            .unwrap()
+        };
+        let answer = relay(&verify::Request::Open, &[]);
+        let verify::Answer::Opened(verify::Opened {
+            repository,
+            updates: Some(updates),
+        }) = answer
+        else {
+            panic!("the snapshots were answered with {answer:?}");
+        };
+        let ask = asking(&["web"]);
+        let candidates = memfd();
+        relay(
+            &verify::Request::Candidates(ask.clone()),
+            &[candidates.as_fd()],
+        );
+        verify::seal(&candidates).unwrap();
+
+        let states = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let bases = direct(
+            &p.bases,
+            &states.path().join("bases"),
+            p.bases_pin,
+            &sigstore,
+        );
+        let elsewhere = direct(
+            &p.updates,
+            &states.path().join("updates"),
+            p.updates_pin,
+            &sigstore,
+        );
+        assert_eq!(
+            (repository.snapshot.as_str(), repository.index),
+            (bases.name(), bases.digest())
+        );
+        assert_eq!(
+            (updates.snapshot.as_str(), updates.index),
+            (elsewhere.name(), elsewhere.digest())
+        );
+        let out = memfd();
+        let mut solver = solve_helper(&launcher).unwrap();
+        let problem = problem(ask.clone(), &bases);
+        solving(&mut solver, &problem, &[candidates.as_fd(), out.as_fd()]).unwrap();
+        solver.finish().unwrap();
+        verify::seal(&out).unwrap();
+        let answer = relay(&verify::Request::Check, &[out.as_fd()]);
+        drop(relay);
+        verify.finish().unwrap();
+        fetch.finish().unwrap();
+        updates_fetch.finish().unwrap();
+        let verify::Answer::Checked(checked) = answer else {
+            panic!("the lock was answered with {answer:?}");
+        };
+
+        // As `ordin resolve --updates-repo` finds them.
+        let resolved = ordin_install::Source::Repository(&bases, Some(&elsewhere))
+            .resolve(&resolving(&ask))
+            .unwrap();
+        let found: Vec<(String, String, Digest, bool)> = checked
+            .updates
+            .iter()
+            .map(|u| {
+                let at = (u.name.clone(), u.version.clone(), u.package);
+                (at.0, at.1, at.2, u.from_updates_repository)
+            })
+            .collect();
+        let expected: Vec<(String, String, Digest, bool)> = resolved
+            .updates
+            .iter()
+            .map(|u| {
+                (
+                    u.name.clone(),
+                    u.version.to_string(),
+                    u.package,
+                    u.from_updates_repository,
+                )
+            })
+            .collect();
+        assert_eq!(found, expected);
+        let listed: Vec<String> = found
+            .iter()
+            .map(|(name, version, _, there)| format!("{name} {version} {there}"))
+            .collect();
+        assert_eq!(
+            listed,
+            ["lib 1-1+u2 true", "lib 1-1+u1 false", "web 1-1+u1 true"]
+        );
+        // Each repository's trusted state is kept apart.
+        for dir in [verify::STATE, verify::UPDATES_STATE] {
+            let kept = fs::read_dir(scratch.path().join(dir)).unwrap();
+            assert_ne!(kept.count(), 0, "{dir} should hold a verified state");
+        }
+        // And neither server was asked for a file only the other holds.
+        let (in_bases, in_updates) = (paths(&p.bases), paths(&p.updates));
+        for (server, own, other) in [
+            (&bases_server, &in_bases, &in_updates),
+            (&updates_server, &in_updates, &in_bases),
+        ] {
+            let asked: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+            assert!(!asked.is_empty());
+            for path in asked {
+                assert!(
+                    own.contains(&path) || !other.contains(&path),
+                    "{path} was asked of the wrong repository"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn verify_refuses_an_updates_repository_it_cant_trust() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let p = paired(top.path());
+        let bases_server = Server::directory(&ca, &p.bases);
+        let updates_server = Server::directory(&ca, &p.updates);
+        let failed = |result: Result<verify::Answer, Error>| match result {
+            Err(Error::Failed(why)) => why,
+            other => panic!("it should have failed, not {other:?}"),
+        };
+
+        // A pin that names no root of the updates repository.
+        let scratch_dir = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&bases_server], &ca).unwrap();
+        let mut updates_fetch = fetch_helper(&launcher, &[&updates_server], &ca).unwrap();
+        let wrong: Digest = format!("sha256:{}", "0".repeat(64)).parse().unwrap();
+        let mut verify =
+            verify_helper_with(&launcher, scratch_dir.path(), p.bases_pin, Some(wrong)).unwrap();
+        let why = failed(verify::relay(
+            &mut verify,
+            &mut fetch,
+            Some(&mut updates_fetch),
+            &verify::Request::Open,
+            &[],
+        ));
+        assert!(why.starts_with("the updates repository: "), "{why}");
+        fetch.finish().unwrap();
+        updates_fetch.finish().unwrap();
+
+        // An update whose signer the updates repository no longer grants
+        // its name, though the bases' repository does.
+        let keys = GrantKeys {
+            targets: p.updates_keys.targets.keys.clone(),
+            index: p.updates_keys.index.clone(),
+            snapshot: p.updates_keys.snapshot.clone(),
+            timestamp: p.updates_keys.timestamp.clone(),
+        };
+        let mut out = LocalDir::open(&p.updates).unwrap();
+        set_grants(
+            &mut out,
+            &granting(&p.vendor, &["web"]),
+            &keys,
+            soon(3),
+            &Lifetimes::default(),
+        )
+        .unwrap();
+        let scratch_dir = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&bases_server], &ca).unwrap();
+        let mut updates_fetch = fetch_helper(&launcher, &[&updates_server], &ca).unwrap();
+        let mut verify = verify_helper_with(
+            &launcher,
+            scratch_dir.path(),
+            p.bases_pin,
+            Some(p.updates_pin),
+        )
+        .unwrap();
+        let mut relay = |request: &verify::Request, fds: &[BorrowedFd<'_>]| {
+            verify::relay(
+                &mut verify,
+                &mut fetch,
+                Some(&mut updates_fetch),
+                request,
+                fds,
+            )
+        };
+        relay(&verify::Request::Open, &[]).unwrap();
+        let ask = asking(&["web"]);
+        let candidates = memfd();
+        relay(
+            &verify::Request::Candidates(ask.clone()),
+            &[candidates.as_fd()],
+        )
+        .unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let bases = direct(&p.bases, state.path(), p.bases_pin, &sigstore);
+        let lock = ordin_install::Source::Repository(&bases, None)
+            .resolve(&resolving(&ask))
+            .unwrap()
+            .lock;
+        let held = sealed(&lock.to_canonical_bytes().unwrap());
+        let why = failed(relay(&verify::Request::Check, &[held.as_fd()]));
+        assert!(why.starts_with("the updates repository: "), "{why}");
+        assert!(why.contains("isn't granted \"lib\""), "{why}");
+        drop(relay);
+        fetch.finish().unwrap();
+        updates_fetch.finish().unwrap();
     }
 }

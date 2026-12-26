@@ -270,12 +270,13 @@ mod roles {
     }
 
     /// A verify helper that, asked to open, asks for as many files as it
-    /// was told first, and answers with what came: how many, how many
-    /// were sealed against any change, and what they held.
+    /// was told first, of the updates repository if it was told so, and
+    /// answers with what came: how many, how many were sealed against any
+    /// change, and what they held.
     pub(super) fn ask_files(session: &Arc<Session>) -> Result<(), String> {
         use ordin_helper_api::{fetch, verify};
         use rustix::fs::SealFlags;
-        let (count, _): (usize, _) = session.recv(0).map_err(text)?;
+        let ((count, of_updates), _): ((usize, bool), _) = session.recv(0).map_err(text)?;
         let (_, _): (verify::Request, _) = session.recv(0).map_err(text)?;
         let file = fetch::File {
             path: "objects/blake3/ab/cd".to_owned(),
@@ -284,9 +285,12 @@ mod roles {
             max: 100,
         };
         let ask = fetch::Request::Files(vec![file; count]);
-        session
-            .send(&verify::Answer::Fetch(ask), &[])
-            .map_err(text)?;
+        let ask = if of_updates {
+            verify::Answer::FetchUpdates(ask)
+        } else {
+            verify::Answer::Fetch(ask)
+        };
+        session.send(&ask, &[]).map_err(text)?;
         let (fetched, fds): (verify::Request, _) = session.recv(MAX_FDS).map_err(text)?;
         let sealed = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
         let mut held = Vec::new();
@@ -305,7 +309,7 @@ mod roles {
             file.read_to_string(&mut bytes).map_err(text)?;
             held.push(bytes);
         }
-        let opened = verify::Opened {
+        let current = verify::Current {
             snapshot: format!(
                 "{} came, {kept} sealed, {fetched:?}: {}",
                 fds.len(),
@@ -320,6 +324,10 @@ mod roles {
             },
             stale: Vec::new(),
             passed_over: Vec::new(),
+        };
+        let opened = verify::Opened {
+            repository: current,
+            updates: None,
         };
         session
             .send(&verify::Answer::Opened(opened), &[])
@@ -782,18 +790,9 @@ mod cases {
         assert!(matches!(error, Error::Frame(_)), "{error}");
     }
 
-    /// What the relay brings a verify helper that asks for `count` files,
-    /// and how many asks for files the fetch helper had after.
-    fn relayed(env: &Env, count: usize) -> (Result<String, Error>, String) {
-        use ordin_helper_api::{fetch, verify};
-        let mut asker = env.started("ask-files", Confinement::Compute, &[]);
-        let mut fetcher = env.started("serve-files", Confinement::Compute, &[]);
-        must(asker.send(&count, &[]), "telling it how many");
-        let came = match verify::relay(&mut asker, &mut fetcher, &verify::Request::Open, &[]) {
-            Ok(verify::Answer::Opened(opened)) => Ok(opened.snapshot),
-            Ok(other) => must(Err(format!("{other:?}")), "what it answered"),
-            Err(e) => Err(e),
-        };
+    /// How many asks for files a fetch helper had, which it then ends.
+    fn asked_of(mut fetcher: Helper) -> String {
+        use ordin_helper_api::fetch;
         must(
             fetcher.send(&fetch::Request::Rank, &[]),
             "asking the fetcher",
@@ -804,28 +803,59 @@ mod cases {
             other => must(Err(format!("{other:?}")), "what the fetcher answered"),
         };
         must(fetcher.finish(), "ending the fetcher");
-        (came, asked.join(""))
+        asked.join("")
+    }
+
+    /// What the relay brings a verify helper that asks for `count` files,
+    /// of the updates repository if `of_updates`, with a fetch helper for
+    /// the updates repository if `with_updates`; and how many asks for
+    /// files each fetch helper had after, the repository's then the
+    /// updates repository's.
+    fn relayed(
+        env: &Env,
+        count: usize,
+        of_updates: bool,
+        with_updates: bool,
+    ) -> (Result<String, Error>, String, Option<String>) {
+        use ordin_helper_api::verify;
+        let mut asker = env.started("ask-files", Confinement::Compute, &[]);
+        let mut fetcher = env.started("serve-files", Confinement::Compute, &[]);
+        let mut updates =
+            with_updates.then(|| env.started("serve-files", Confinement::Compute, &[]));
+        must(asker.send(&(count, of_updates), &[]), "telling it how many");
+        let came = match verify::relay(
+            &mut asker,
+            &mut fetcher,
+            updates.as_mut(),
+            &verify::Request::Open,
+            &[],
+        ) {
+            Ok(verify::Answer::Opened(opened)) => Ok(opened.repository.snapshot),
+            Ok(other) => must(Err(format!("{other:?}")), "what it answered"),
+            Err(e) => Err(e),
+        };
+        (came, asked_of(fetcher), updates.map(asked_of))
     }
 
     fn relay(env: &Env) {
         // One file, and as many as a frame can hand on: each in a memfd of
         // its own, sealed before the verify helper gets it.
-        for count in [1, MAX_FDS] {
-            let (came, asked) = relayed(env, count);
+        let came_as = |count: usize| {
             let files: Vec<String> = (0..count).map(|n| format!("file {n}")).collect();
             let lengths: Vec<String> = files.iter().map(|f| f.len().to_string()).collect();
-            assert_eq!(
-                must(came, "relaying"),
-                format!(
-                    "{count} came, {count} sealed, Fetched(Files([{}])): {}",
-                    lengths.join(", "),
-                    files.join(",")
-                )
-            );
+            format!(
+                "{count} came, {count} sealed, Fetched(Files([{}])): {}",
+                lengths.join(", "),
+                files.join(",")
+            )
+        };
+        for count in [1, MAX_FDS] {
+            let (came, asked, _) = relayed(env, count, false, false);
+            assert_eq!(must(came, "relaying"), came_as(count));
             assert_eq!(asked, "asked 1");
         }
         // One more is refused before the fetch helper is asked anything.
-        let (came, asked) = relayed(env, MAX_FDS + 1);
+        let (came, asked, _) = relayed(env, MAX_FDS + 1, false, false);
         let error = failure(came);
         assert_eq!(
             error.to_string(),
@@ -836,6 +866,28 @@ mod cases {
             .to_string()
         );
         assert!(matches!(error, Error::Descriptors(_)), "{error}");
+        assert_eq!(asked, "asked 0");
+        // Each repository's asks reach only its own fetch helper.
+        let (came, asked, updates) = relayed(env, 2, true, true);
+        assert_eq!(must(came, "relaying"), came_as(2));
+        assert_eq!(
+            (asked.as_str(), updates.as_deref()),
+            ("asked 0", Some("asked 1"))
+        );
+        let (came, asked, updates) = relayed(env, 2, false, true);
+        assert_eq!(must(came, "relaying"), came_as(2));
+        assert_eq!(
+            (asked.as_str(), updates.as_deref()),
+            ("asked 1", Some("asked 0"))
+        );
+        // And the updates repository is never asked of the repository's.
+        let (came, asked, _) = relayed(env, 1, true, false);
+        let error = failure(came);
+        assert_eq!(
+            error.to_string(),
+            "a frame: the verify helper asked the updates repository, and there is none"
+        );
+        assert!(matches!(error, Error::Frame(_)), "{error}");
         assert_eq!(asked, "asked 0");
     }
 

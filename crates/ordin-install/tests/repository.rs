@@ -24,7 +24,7 @@ mod repository {
     use ordin_fetch::Remote;
     use ordin_install::{
         Error, Installed, LocalDir, Options, Owners, Source, Trust, Verified, Verity, check_lock,
-        install, reachable,
+        install, reachable, updates_for,
     };
     use ordin_manifest::Manifest;
     use ordin_repo::grants::{Grants, Namespace};
@@ -809,6 +809,14 @@ mod repository {
             listed(&paired.updates),
             ["lib 1-1+u2 true", "lib 1-1+u1 false", "web 1-1+u1 true"]
         );
+        // The verify helper finds them as resolving does, from the lock.
+        let reached = reachable(&bases, &request).unwrap();
+        let verified = check_lock(&bases, reached, &request, &paired.lock).unwrap();
+        assert_eq!(
+            updates_for(&bases, Some(&elsewhere), &verified).unwrap(),
+            paired.updates
+        );
+        assert_eq!(updates_for(&bases, None, &verified).unwrap(), alone.updates);
         // Installing installs the bases alone, and reports the same.
         let root = entitled.root("host");
         let installed = install(

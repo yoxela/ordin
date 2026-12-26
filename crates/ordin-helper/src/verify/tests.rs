@@ -166,6 +166,66 @@ fn the_mirrors_are_in_the_order_the_fetch_helper_last_said() {
 }
 
 #[test]
+fn the_updates_repository_is_asked_only_as_the_updates_repository() {
+    let (repository, ordind) = relayed(vec![
+        // The updates repository's mirrors, then its ranking, then the
+        // repository's ranking.
+        fetched(mirrors(&[B]), Vec::new()),
+        fetched(mirrors(&[B]), Vec::new()),
+        fetched(mirrors(&[B, A]), Vec::new()),
+    ]);
+    let updates = repository.updates().unwrap();
+    // Each keeps its own mirrors, and both take the same turns.
+    assert_eq!(urls(&updates), [B]);
+    assert_eq!(urls(&repository), [A, B]);
+    assert!(Arc::ptr_eq(&repository.0.turn, &updates.0.turn));
+    block_on(updates.rank());
+    block_on(repository.rank());
+    assert_eq!(urls(&updates), [B]);
+    assert_eq!(urls(&repository), [B, A]);
+    assert_eq!(
+        ordind.sent(),
+        [
+            Answer::Fetch(fetch::Request::Mirrors),
+            Answer::FetchUpdates(fetch::Request::Mirrors),
+            Answer::FetchUpdates(fetch::Request::Rank),
+            Answer::Fetch(fetch::Request::Rank),
+        ]
+    );
+    // Its files and metadata are asked as its own too.
+    let (repository, ordind) = relayed(vec![
+        fetched(mirrors(&[B]), Vec::new()),
+        fetched(fetch::Answer::Files(vec![1]), vec![holding(b"x")]),
+        fetched(fetch::Answer::Metadata(None), Vec::new()),
+    ]);
+    let updates = repository.updates().unwrap();
+    let want = blob("objects/x", b"x");
+    let asked_for = asked(&want);
+    assert_eq!(
+        fetch_all(&updates, vec![want]).unwrap(),
+        [(0, b"x".to_vec())]
+    );
+    let b = Url::parse(B).unwrap();
+    let timestamp = b.join("metadata/timestamp.json").unwrap();
+    assert_eq!(
+        block_on(updates.metadata(&b).fetch(&timestamp)).unwrap(),
+        None
+    );
+    assert_eq!(
+        ordind.sent(),
+        [
+            Answer::Fetch(fetch::Request::Mirrors),
+            Answer::FetchUpdates(fetch::Request::Mirrors),
+            Answer::FetchUpdates(fetch::Request::Files(vec![asked_for])),
+            Answer::FetchUpdates(fetch::Request::Metadata {
+                mirror: B.to_owned(),
+                path: "metadata/timestamp.json".to_owned(),
+            }),
+        ]
+    );
+}
+
+#[test]
 fn once_the_mirrors_order_is_lost_nothing_more_is_asked() {
     for (answer, why) in [
         (

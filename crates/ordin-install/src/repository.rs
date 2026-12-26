@@ -203,6 +203,55 @@ pub fn check_lock(
     })
 }
 
+/// The updates of the packages `verified` chose from `snapshot`, which
+/// aren't installed (until ORD-432): the snapshot's, then those of the
+/// updates repository's snapshot `elsewhere` (ORD-341), each read and
+/// checked against both repositories' grants. They are in the packages'
+/// order, the highest level of each first, wherever it was found; one
+/// that both hold is given once, as the snapshot's. Resolving finds them
+/// so, and the verify helper too.
+///
+/// # Errors
+///
+/// A shard or a file of an update in `elsewhere` can't be fetched or read,
+/// or an update there fails its checks.
+pub fn updates_for(
+    snapshot: &Snapshot<'_>,
+    elsewhere: Option<&Snapshot<'_>>,
+    verified: &Verified,
+) -> Result<Vec<Update>, Error> {
+    let mut updates: Vec<Update> = verified
+        .updates
+        .iter()
+        .map(|entry| Update {
+            name: entry.identity().name.clone(),
+            version: entry.identity().version.clone(),
+            package: entry.manifest,
+            from_updates_repository: false,
+        })
+        .collect();
+    if let Some(elsewhere) = elsewhere {
+        let bases: Vec<&Entry> = verified.chosen.iter().collect();
+        let here: BTreeSet<Digest> = updates.iter().map(|u| u.package).collect();
+        for package in elsewhere.updates_of(snapshot, &bases)? {
+            if !here.contains(&package.digest()) {
+                let manifest = package.manifest();
+                updates.push(Update {
+                    name: manifest.name.to_string(),
+                    version: manifest.version.clone(),
+                    package: package.digest(),
+                    from_updates_repository: true,
+                });
+            }
+        }
+        // In the bases' order, the highest level of each first, wherever
+        // it was found.
+        let at = |u: &Update| bases.iter().position(|b| b.identity().name == u.name);
+        updates.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| b.version.cmp(&a.version)));
+    }
+    Ok(updates)
+}
+
 /// What resolving against a snapshot gives.
 pub(crate) struct Chosen {
     /// The lock.
@@ -230,40 +279,13 @@ pub(crate) fn resolve(
         name: snapshot.name().to_owned(),
         index: snapshot.digest(),
     });
-    let Verified {
-        chosen,
-        packages,
-        updates,
-    } = check_lock(snapshot, reached, request, &lock)?;
-    let bases: Vec<&Entry> = chosen.iter().collect();
-    let mut updates: Vec<Update> = updates
+    let verified = check_lock(snapshot, reached, request, &lock)?;
+    let updates = updates_for(snapshot, elsewhere, &verified)?;
+    let packages = verified
+        .packages
         .into_iter()
-        .map(|entry| Update {
-            name: entry.identity().name.clone(),
-            version: entry.identity().version.clone(),
-            package: entry.manifest,
-            from_updates_repository: false,
-        })
+        .map(|p| (p.digest(), p))
         .collect();
-    if let Some(elsewhere) = elsewhere {
-        let here: BTreeSet<Digest> = updates.iter().map(|u| u.package).collect();
-        for package in elsewhere.updates_of(snapshot, &bases)? {
-            if !here.contains(&package.digest()) {
-                let manifest = package.manifest();
-                updates.push(Update {
-                    name: manifest.name.to_string(),
-                    version: manifest.version.clone(),
-                    package: package.digest(),
-                    from_updates_repository: true,
-                });
-            }
-        }
-        // In the bases' order, the highest level of each first, wherever
-        // it was found.
-        let at = |u: &Update| bases.iter().position(|b| b.identity().name == u.name);
-        updates.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| b.version.cmp(&a.version)));
-    }
-    let packages = packages.into_iter().map(|p| (p.digest(), p)).collect();
     Ok(Chosen {
         lock,
         packages,

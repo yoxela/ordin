@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 fn pin() -> Digest {
@@ -13,6 +15,7 @@ fn pin() -> Digest {
 fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
     let setup = Setup {
         repository: Repository { pin: pin() },
+        updates: None,
         allow_stale: false,
         trusted_root: None,
     };
@@ -20,7 +23,7 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
     assert_eq!(
         text,
         format!(
-            r#"{{"repository":{{"pin":"{}"}},"allow_stale":false,"trusted_root":null}}"#,
+            r#"{{"repository":{{"pin":"{}"}},"updates":null,"allow_stale":false,"trusted_root":null}}"#,
             pin()
         )
     );
@@ -47,7 +50,7 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
         assert_eq!(serde_json::to_string(&request).unwrap(), text);
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
     }
-    let opened = Answer::Opened(Opened {
+    let current = Current {
         snapshot: "20261223T180000Z".to_owned(),
         index: pin(),
         versions: Versions {
@@ -61,12 +64,16 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
             mirror: "https://a.example/".to_owned(),
             why: "no".to_owned(),
         }],
+    };
+    let opened = Answer::Opened(Opened {
+        repository: current.clone(),
+        updates: None,
     });
     let text = serde_json::to_string(&opened).unwrap();
     assert_eq!(
         text,
         format!(
-            r#"{{"opened":{{"snapshot":"20261223T180000Z","index":"{}","versions":{{"root":1,"targets":2,"snapshot":3,"timestamp":4}},"stale":["timestamp"],"passed_over":[{{"mirror":"https://a.example/","why":"no"}}]}}}}"#,
+            r#"{{"opened":{{"repository":{{"snapshot":"20261223T180000Z","index":"{}","versions":{{"root":1,"targets":2,"snapshot":3,"timestamp":4}},"stale":["timestamp"],"passed_over":[{{"mirror":"https://a.example/","why":"no"}}]}},"updates":null}}}}"#,
             pin()
         )
     );
@@ -88,6 +95,57 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
     ] {
         assert!(serde_json::from_str::<Request>(text).is_err(), "{text}");
     }
+}
+
+#[test]
+fn the_updates_repository_has_its_own_forms() {
+    let other: Digest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        .parse()
+        .unwrap();
+    let setup = Setup {
+        repository: Repository { pin: pin() },
+        updates: Some(Repository { pin: other }),
+        allow_stale: true,
+        trusted_root: None,
+    };
+    let text = serde_json::to_string(&setup).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            r#"{{"repository":{{"pin":"{}"}},"updates":{{"pin":"{other}"}},"allow_stale":true,"trusted_root":null}}"#,
+            pin()
+        )
+    );
+    assert_eq!(serde_json::from_str::<Setup>(&text).unwrap(), setup);
+    let ask = Answer::FetchUpdates(fetch::Request::Mirrors);
+    let text = r#"{"fetch_updates":"mirrors"}"#;
+    assert_eq!(serde_json::to_string(&ask).unwrap(), text);
+    assert_eq!(serde_json::from_str::<Answer>(text).unwrap(), ask);
+    let current = |snapshot: &str, index: Digest| Current {
+        snapshot: snapshot.to_owned(),
+        index,
+        versions: Versions {
+            root: 1,
+            targets: 1,
+            snapshot: 1,
+            timestamp: 1,
+        },
+        stale: Vec::new(),
+        passed_over: Vec::new(),
+    };
+    let opened = Answer::Opened(Opened {
+        repository: current("a", pin()),
+        updates: Some(current("b", other)),
+    });
+    let text = serde_json::to_string(&opened).unwrap();
+    assert!(
+        text.contains(&format!(r#""updates":{{"snapshot":"b","index":"{other}""#)),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), opened);
+    // The two state directories are two, and neither is the downloads'.
+    let dirs = BTreeSet::from([STATE, DOWNLOADS, UPDATES_STATE, UPDATES_DOWNLOADS]);
+    assert_eq!(dirs.len(), 4);
 }
 
 #[test]
@@ -113,13 +171,14 @@ fn a_check_and_what_it_found_have_one_form() {
             name: "web".to_owned(),
             version: "1.0-1+u1".to_owned(),
             package: update,
+            from_updates_repository: true,
         }],
     });
     let text = serde_json::to_string(&checked).unwrap();
     assert_eq!(
         text,
         format!(
-            r#"{{"checked":{{"lock":"{lock}","packages":[{{"manifest":"{web}","signer":"key:abc"}}],"updates":[{{"name":"web","version":"1.0-1+u1","package":"{update}"}}]}}}}"#
+            r#"{{"checked":{{"lock":"{lock}","packages":[{{"manifest":"{web}","signer":"key:abc"}}],"updates":[{{"name":"web","version":"1.0-1+u1","package":"{update}","from_updates_repository":true}}]}}}}"#
         )
     );
     assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), checked);

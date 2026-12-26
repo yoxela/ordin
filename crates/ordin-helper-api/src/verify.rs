@@ -13,6 +13,13 @@
 //! with [`Request::Fetched`], the files in sealed memfds. [`relay`] does
 //! that, for `ordind` and for tests alike.
 //!
+//! A repository may keep the updates of its packages in another, an
+//! updates repository (ORD-341), which is read without credentials: its
+//! asks are [`Answer::FetchUpdates`], for a fetch helper of its own that
+//! holds no login, and never reach the repository's. The verify helper
+//! holds both snapshots, since an update there is taken only if one of
+//! its signers is granted its names by both repositories' grants.
+//!
 //! Once the snapshot is open, it is asked once for the candidates of a
 //! request, [`Request::Candidates`]: the index entries of every package the
 //! request reaches, written into a memfd `ordind` hands it, as
@@ -44,12 +51,23 @@ pub const STATE: &str = "state";
 /// Where, beneath its directory, a verify helper keeps what it fetched.
 pub const DOWNLOADS: &str = "downloads";
 
+/// Where, beneath its directory, a verify helper keeps the updates
+/// repository's trusted state, as [`STATE`] holds the repository's.
+pub const UPDATES_STATE: &str = "updates-state";
+
+/// Where, beneath its directory, a verify helper keeps what it fetched
+/// from the updates repository.
+pub const UPDATES_DOWNLOADS: &str = "updates-downloads";
+
 /// The first message after [`Ready`](crate::Ready): what to check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
     /// The repository.
     pub repository: Repository,
+    /// The repository its packages' updates are looked for in too, if
+    /// there is one (ORD-341).
+    pub updates: Option<Repository>,
     /// Whether metadata that has expired may be used, if no mirror has
     /// any that hasn't.
     pub allow_stale: bool,
@@ -107,7 +125,11 @@ pub enum Answer {
     /// Not an answer yet: ask the fetch helper this, and send back what it
     /// says with [`Request::Fetched`].
     Fetch(fetch::Request),
-    /// The snapshot opened.
+    /// Not an answer yet: ask the updates repository's fetch helper this,
+    /// and send back what it says with [`Request::Fetched`].
+    FetchUpdates(fetch::Request),
+    /// The snapshot opened, and the updates repository's too if there is
+    /// one.
     Opened(Opened),
     /// The candidates were written.
     Candidates(Candidates),
@@ -124,9 +146,11 @@ pub struct Checked {
     pub lock: Digest,
     /// Each package the lock chose, in its order, checked.
     pub packages: Vec<Signed>,
-    /// The updates the snapshot holds of the packages chosen, which aren't
-    /// installed (until ORD-432): in the packages' order, the highest
-    /// level of each first.
+    /// The updates of the packages chosen, which aren't installed (until
+    /// ORD-432): the snapshot's, and the updates repository's, each read
+    /// and checked against both repositories' grants. In the packages'
+    /// order, the highest level of each first, wherever it was found; one
+    /// both hold is given once, as the snapshot's.
     pub updates: Vec<Update>,
 }
 
@@ -150,6 +174,9 @@ pub struct Update {
     pub version: String,
     /// Its manifest's digest.
     pub package: Digest,
+    /// Whether it was found in the updates repository, not the
+    /// repository.
+    pub from_updates_repository: bool,
 }
 
 /// What the verify helper wrote for [`Request::Candidates`].
@@ -162,10 +189,20 @@ pub struct Candidates {
     pub length: u64,
 }
 
-/// The current snapshot, as a refresh verified it.
+/// The current snapshots, as a refresh verified them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Opened {
+    /// The repository's.
+    pub repository: Current,
+    /// The updates repository's, if there is one.
+    pub updates: Option<Current>,
+}
+
+/// A repository's current snapshot, as a refresh verified it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Current {
     /// Its name.
     pub snapshot: String,
     /// The SHA-256 digest of its index file.
@@ -268,27 +305,40 @@ pub fn sealed(fd: BorrowedFd<'_>) -> Result<bool, Error> {
 }
 
 /// Sends `request` to the verify helper with `fds`, and relays each of its
-/// asks to the fetch helper, until it answers.
+/// asks to the fetch helper, `fetch` for the repository and `updates` for
+/// the updates repository, until it answers.
 ///
-/// Each file the fetch helper is asked for gets a memfd of its own, which
+/// Each file a fetch helper is asked for gets a memfd of its own, which
 /// is sealed before the verify helper is handed it.
 ///
 /// # Errors
 ///
-/// Either helper failed, ended or sent something malformed, or a memfd
+/// A helper failed, ended or sent something malformed, or a memfd
 /// couldn't be made or sealed. A verify helper that asks for more files
-/// at once than a frame can hand on is malformed.
+/// at once than a frame can hand on is malformed, and so is one that asks
+/// the updates repository when there is no fetch helper for it.
 pub fn relay(
     verify: &mut Helper,
     fetch: &mut Helper,
+    mut updates: Option<&mut Helper>,
     request: &Request,
     fds: &[BorrowedFd<'_>],
 ) -> Result<Answer, Error> {
     verify.send(request, fds)?;
     loop {
         let (answer, _): (Answer, Vec<OwnedFd>) = verify.recv(0)?;
-        let Answer::Fetch(ask) = answer else {
-            return Ok(answer);
+        let (fetch, ask) = match answer {
+            Answer::Fetch(ask) => (&mut *fetch, ask),
+            Answer::FetchUpdates(ask) => match updates.as_deref_mut() {
+                Some(updates) => (updates, ask),
+                None => {
+                    return Err(Error::Frame(
+                        "the verify helper asked the updates repository, and there is none"
+                            .to_owned(),
+                    ));
+                }
+            },
+            answer => return Ok(answer),
         };
         let count = files_for(&ask);
         if count > MAX_FDS {
