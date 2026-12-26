@@ -403,7 +403,14 @@ mod live {
         assert_eq!(systemctl(&["is-active", "ordind.service"]), "active");
         let first = pid();
         let proc = fs::read_to_string(format!("/proc/{first}/status")).unwrap();
-        for line in ["CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2"] {
+        // Only what starting helpers takes (ordind.service says why):
+        // CAP_CHOWN, CAP_KILL, CAP_SETGID and CAP_SETUID, bits 0, 5, 6, 7.
+        for line in [
+            "CapEff:\t00000000000000e1",
+            "CapBnd:\t00000000000000e1",
+            "NoNewPrivs:\t1",
+            "Seccomp:\t2",
+        ] {
             assert!(proc.contains(line), "{line}: {proc}");
         }
         // It says what the CLI says.
