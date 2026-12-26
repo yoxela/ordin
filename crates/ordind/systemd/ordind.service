@@ -20,21 +20,36 @@ TimeoutStopSec=5min
 UMask=0022
 
 # The daemon is root, so it gets only what it uses: the store, its socket,
-# and the system bus, to ask polkit (a Unix socket, so it needs no network). Stories that need more (helpers, boot entries, /etc, switching)
-# open it here, each with its reason.
+# the system bus, to ask polkit, and the helpers it starts (ORD-430).
+# Stories that need more (boot entries, /etc, switching) open it here, each
+# with its reason.
 #
 # RestrictSUIDSGID= is left out on purpose: systemd then makes openat2(2)
 # fail, and the store opens everything with it, so that no link can lead
 # out of its directories.
-CapabilityBoundingSet=
+#
+# Every helper runs as the ordin-helper user and confines itself
+# (ordin-sandbox): the settings below that name helpers are for that. A
+# helper inherits this unit's limits, so each is opened only as far as a
+# helper's confinement goes. In the user namespace a helper makes, it has
+# every capability of that namespace whatever the bounding set, and none
+# beyond it; the bounding set is the daemon's own.
+#
+# CAP_SETUID and CAP_SETGID: to start a helper as ordin-helper, with no
+# other groups. CAP_KILL: to end a helper, which is another user's process.
+# CAP_CHOWN: to give a helper the directory it writes into, beneath
+# /var/lib/ordin, the only place this unit may change.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=-/var/lib/ordin
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-PrivateNetwork=yes
-RestrictAddressFamilies=AF_UNIX
+# A fetch helper reaches the repository and its mirrors, over TCP: the
+# daemon itself never opens anything but Unix sockets. PrivateNetwork= can't
+# be had for the daemon alone, so it is left out.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ProtectProc=invisible
 ProcSubset=pid
 ProtectClock=yes
@@ -43,11 +58,20 @@ ProtectHostname=yes
 ProtectKernelLogs=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
-RestrictNamespaces=yes
+# The namespaces a helper confines itself in.
+RestrictNamespaces=user mnt ipc uts cgroup net
 RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# What starting a helper takes, let through again: becoming its user
+# (setuid, setgroups) and giving it its directory (@chown).
+SystemCallFilter=setuid setgroups @chown
+# What a helper's confinement takes: its own empty root (mount, umount2,
+# pivot_root), its limits (setrlimit, prlimit64), dropping its capabilities
+# (capset), and Landlock and seccomp. unshare is in @system-service.
+SystemCallFilter=mount umount2 pivot_root setrlimit prlimit64 capset
+SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self seccomp
 SystemCallErrorNumber=EPERM

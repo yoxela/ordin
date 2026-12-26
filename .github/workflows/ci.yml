@@ -70,7 +70,8 @@ jobs:
         run: |
           shellcheck --version
           shellcheck release/in-container.sh scripts/release/build.sh \
-            scripts/registry/test.sh scripts/ci/apt-install.sh scripts/ci/sandbox.sh scripts/ci/seccomp-log.sh
+            scripts/registry/test.sh scripts/ci/apt-install.sh scripts/ci/sandbox.sh scripts/ci/seccomp-log.sh \
+            scripts/ci/unit-helpers.sh
 
   check:
     name: clippy, build and test (${{ matrix.arch }})
@@ -254,6 +255,12 @@ jobs:
               ORDIN_TEST_HELPER=/usr/local/libexec/ordin-test/ordin-helper \
               "/usr/local/libexec/ordin-test/${test#*:}")
           done
+      # ORD-430: the same helpers, started inside ordind.service's own
+      # sandbox, from the unit as it ships.
+      - name: Start helpers inside the daemon's unit
+        run: |
+          scripts/ci/unit-helpers.sh crates/ordind/systemd/ordind.service \
+            /usr/local/libexec/ordin-test/roles /usr/local/libexec/ordin-test/ordin-helper
       - name: Say which calls a seccomp filter killed for
         if: failure()
         run: scripts/ci/seccomp-log.sh
