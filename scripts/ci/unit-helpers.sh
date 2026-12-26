@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 The Ordin Authors
+#
+# Starts confined helpers inside ordind.service's own sandbox (ORD-430): the
+# test given runs as root under a copy of the shipped unit, as ordind would,
+# so a setting that keeps a helper from confining itself fails the run.
+#
+# Usage: scripts/ci/unit-helpers.sh UNIT TEST HELPER [ARG...]
+#
+# UNIT is the shipped ordind.service, TEST the installed test program, and
+# HELPER the installed ordin-helper, both somewhere nobody can run them; any
+# ARG goes to the test. Only what makes the copy a test is changed: the
+# program and its standard input, and no socket. The test also reads what
+# its helpers wrote, which ordind never does, so its copy has
+# CAP_DAC_READ_SEARCH besides. Everything is taken away again at the end.
+
+set -euo pipefail
+
+if [ "$#" -lt 3 ]; then
+    echo "usage: $0 UNIT TEST HELPER [ARG...]" >&2
+    exit 2
+fi
+unit=$1
+test=$2
+helper=$3
+shift 3
+
+name=ordin-unit-test
+copy=/run/systemd/system/$name.service
+
+# Each line taken out of the copy must be there to take, once.
+for line in '^Requires=ordind\.socket$' '^After=ordind\.socket$' '^Type=exec$' \
+    '^ExecStart=' '^StandardInput=socket$'; do
+    count=$(grep -c -E "$line" "$unit" || true)
+    if [ "$count" != 1 ]; then
+        echo "$unit has $count lines matching $line, not 1" >&2
+        exit 1
+    fi
+done
+
+trap 'sudo systemctl stop "$name.service" 2>/dev/null || true
+    sudo systemctl reset-failed "$name.service" 2>/dev/null || true
+    sudo rm -f "$copy"
+    sudo systemctl daemon-reload' EXIT
+
+args=""
+for arg in "$@"; do
+    args="$args $(printf '%q' "$arg")"
+done
+
+# The file's last section is [Service], so what is added lands there.
+{
+    grep -v -E '^(Requires=ordind\.socket|After=ordind\.socket|Type=exec|ExecStart=.*|StandardInput=socket)$' "$unit"
+    cat <<EOF
+
+# Added for the test.
+Type=oneshot
+ExecStart=$test$args
+StandardInput=null
+Environment=ORDIN_TEST_SANDBOX_REQUIRED=1 ORDIN_TEST_HELPER=$helper
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+TimeoutStartSec=20min
+EOF
+} | sudo tee "$copy" >/dev/null
+sudo systemctl daemon-reload
+
+status=0
+sudo systemctl start "$name.service" || status=$?
+invocation=$(systemctl show --value -p InvocationID "$name.service")
+sudo journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation"
+if [ "$status" != 0 ]; then
+    systemctl status --no-pager "$name.service" || true
+fi
+exit "$status"
