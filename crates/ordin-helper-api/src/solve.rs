@@ -12,9 +12,11 @@
 //! canonical bytes, [`Answer::Solved`], or why there is none,
 //! [`Answer::Unmet`].
 //!
-//! The lock is untrusted, as everything a helper says is: `ordind` reads it
-//! as the lock format's rules say, and the verify helper checks each
-//! package it names.
+//! The lock is untrusted, as everything a helper says is: `ordind` hands
+//! it, sealed, to the verify helper, which believes it only once it is a
+//! valid answer to the request from the candidates it wrote, for the
+//! snapshot it opened, and every package it chose is signed by a signer the
+//! snapshot's grants allow ([`Request::Check`](crate::verify::Request::Check)).
 
 use ordin_core::Digest;
 use serde::{Deserialize, Serialize};
