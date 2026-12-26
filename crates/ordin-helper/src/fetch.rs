@@ -297,3 +297,6 @@ fn want(file: fetch::File) -> Want {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -54,6 +54,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// The session over `channel`, with the descriptors `handed`, as
+    /// [`main`] makes it once the helper is confined. Making one confines
+    /// nothing: it lets a role be served in a process that isn't a helper,
+    /// as its tests serve it.
+    #[must_use]
+    pub fn new(channel: Channel, handed: Vec<OwnedFd>) -> Self {
+        Self { channel, handed }
+    }
+
     /// The descriptors that came with the start message. For
     /// [`Kinds::WriteInto`], the first is the directory.
     #[must_use]

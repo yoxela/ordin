@@ -36,6 +36,7 @@ ordin-archive = { path = "../ordin-archive" }
 ordin-manifest = { path = "../ordin-manifest" }
 ordin-tree = { path = "../ordin-tree" }
 ordin-sandbox = { path = "../ordin-sandbox" }
+serde.workspace = true
 # Only the test server's.
 rcgen.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }

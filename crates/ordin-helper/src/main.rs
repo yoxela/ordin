@@ -23,6 +23,18 @@ mod memfd;
 mod solve;
 mod verify;
 
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/client/mod.rs"]
+mod client;
+#[cfg(test)]
+#[path = "../tests/fixture/mod.rs"]
+mod fixture;
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/server/mod.rs"]
+mod server;
+#[cfg(test)]
+mod serving;
+
 /// The roles this helper serves.
 const ROLES: &[Role] = &[
     Role {

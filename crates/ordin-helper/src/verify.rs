@@ -57,10 +57,17 @@ use crate::memfd;
 /// the environment says.
 const TEMP: &str = "tmp";
 
-/// Serves one session: its setup, opening the snapshot, the candidates,
-/// and the check of a lock.
+/// Serves one session in the directory it writes into, which is its
+/// root: the temporary directory first, then [`serve`].
 pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     temporary(Path::new(TEMP))?;
+    serve(session, Path::new(""))
+}
+
+/// Serves one session: its setup, opening the snapshot, the candidates,
+/// and the check of a lock, keeping what it trusts and downloads beneath
+/// `dir`.
+fn serve(session: &Arc<Session>, dir: &Path) -> Result<(), String> {
     let (setup, _): (Setup, Vec<OwnedFd>) = session.recv(0).map_err(|e| e.to_string())?;
     let pin = root_pin(&setup.repository.pin, "the pin")?;
     let updates_pin = setup
@@ -88,8 +95,8 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
     let relayed = Relayed::new(Arc::clone(session) as Arc<dyn Link>)?;
     let snapshot = Snapshot::open(
         &relayed,
-        Some(Path::new(DOWNLOADS)),
-        Path::new(STATE),
+        Some(&dir.join(DOWNLOADS)),
+        &dir.join(STATE),
         &pin,
         freshness,
         &sigstore,
@@ -103,8 +110,8 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
         (Some(transport), Some(pin)) => Some(
             Snapshot::open(
                 transport,
-                Some(Path::new(UPDATES_DOWNLOADS)),
-                Path::new(UPDATES_STATE),
+                Some(&dir.join(UPDATES_DOWNLOADS)),
+                &dir.join(UPDATES_STATE),
                 pin,
                 freshness,
                 &sigstore,
@@ -565,5 +572,7 @@ impl Fetch for Metadata {
     }
 }
 
+#[cfg(test)]
+mod served;
 #[cfg(test)]
 mod tests;

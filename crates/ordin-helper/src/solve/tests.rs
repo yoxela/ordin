@@ -149,3 +149,99 @@ fn an_explanation_is_cut_at_a_characters_end_and_says_so() {
     assert_eq!(cut.len(), MAX_EXPLANATION - 1);
     assert!(cut.ends_with(CUT));
 }
+
+/// The solve role, served in the test process (see `crate::serving`).
+fn solving() -> crate::serving::Ordind {
+    crate::serving::serve(run, Vec::new())
+}
+
+#[test]
+fn a_session_answers_one_problem_in_its_memfd_and_takes_nothing_after() {
+    use crate::serving::{contents, sealed};
+    use ordin_helper_api::verify::memfd;
+    use std::os::fd::AsFd;
+
+    let candidates = sealed(&entries_to_json(&web_and_lib()).unwrap());
+    let out = memfd().unwrap();
+    let mut solve = solving();
+    let request = Request::Solve(problem(&["web"]));
+    let answer: Answer = solve
+        .ask(&request, &[candidates.as_fd(), out.as_fd()])
+        .unwrap();
+    let bytes = contents(&out);
+    assert_eq!(
+        answer,
+        Answer::Solved {
+            length: len(&bytes)
+        }
+    );
+    let (lock, _) = Lock::from_bytes(&bytes).unwrap();
+    let names: Vec<&str> = lock.packages.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["lib", "web"]);
+    assert_eq!(lock.snapshot.unwrap().name, "20261225T120000Z");
+    solve.send(&request, &[]);
+    let why = solve.recv::<Answer>(0).unwrap_err();
+    assert!(why.starts_with("Solve("), "{why}");
+    assert!(why.ends_with(" is asked after the answer"), "{why}");
+
+    // What can't be met is answered with why, in the memfd.
+    let out = memfd().unwrap();
+    let mut solve = solving();
+    let request = Request::Solve(problem(&["nothing"]));
+    let answer: Answer = solve
+        .ask(&request, &[candidates.as_fd(), out.as_fd()])
+        .unwrap();
+    let why = contents(&out);
+    assert_eq!(answer, Answer::Unmet { length: len(&why) });
+    assert!(String::from_utf8(why).unwrap().contains("nothing"));
+    solve.finish().unwrap();
+
+    // ordind may ask nothing at all.
+    solving().finish().unwrap();
+}
+
+#[test]
+fn a_problem_not_handed_rightly_is_refused() {
+    use crate::serving::{holding, sealed};
+    use ordin_helper_api::verify::memfd;
+    use std::os::fd::{AsFd, OwnedFd};
+
+    let listed = entries_to_json(&web_and_lib()).unwrap();
+    let update = entries_to_json([&entry("lib", "noarch", "update", "")]).unwrap();
+    let cases: Vec<(Vec<OwnedFd>, &str)> = vec![
+        (
+            vec![sealed(&listed)],
+            "a problem comes with two memfds: the candidates, and one for the answer",
+        ),
+        (
+            vec![holding(&listed), memfd().unwrap()],
+            "the memfd that holds the candidates isn't sealed",
+        ),
+        (
+            vec![sealed(&listed), holding(b"held")],
+            "the memfd for the answer holds 4 bytes, and must be empty",
+        ),
+        (
+            vec![sealed(b"not a list"), memfd().unwrap()],
+            "the candidates: ",
+        ),
+        (
+            vec![sealed(&update), memfd().unwrap()],
+            "the candidates hold the update ",
+        ),
+    ];
+    let mut solve = solving();
+    solve.send(&"solve, please", &[]);
+    let why = solve.recv::<Answer>(0).unwrap_err();
+    assert!(
+        why.starts_with("a frame: unknown variant `solve, please`"),
+        "{why}"
+    );
+    for (fds, wanted) in cases {
+        let mut solve = solving();
+        let lent: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
+        solve.send(&Request::Solve(problem(&["web"])), &lent);
+        let why = solve.recv::<Answer>(0).unwrap_err();
+        assert!(why.starts_with(wanted), "{why}");
+    }
+}
