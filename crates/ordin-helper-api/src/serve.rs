@@ -16,6 +16,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use rustix::fs::FileType;
 use serde::Serialize;
@@ -29,8 +30,9 @@ use crate::message::{Confinement, Kinds, Outcome, PROTOCOL, Ready, Start};
 mod tests;
 
 /// What a role does, once its helper is confined. An error is sent back as
-/// the reason the helper failed.
-pub type Run = fn(&mut Session) -> Result<(), String>;
+/// the reason the helper failed. A role that needs the session where it
+/// can't borrow it, in a `'static` callback, clones the `Arc`.
+pub type Run = fn(&Arc<Session>) -> Result<(), String>;
 
 /// A role a helper may be started for.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +54,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// The session over `channel`, with the descriptors `handed`, as
+    /// [`main`] makes it once the helper is confined. Making one confines
+    /// nothing: it lets a role be served in a process that isn't a helper,
+    /// as its tests serve it.
+    #[must_use]
+    pub fn new(channel: Channel, handed: Vec<OwnedFd>) -> Self {
+        Self { channel, handed }
+    }
+
     /// The descriptors that came with the start message. For
     /// [`Kinds::WriteInto`], the first is the directory.
     #[must_use]
@@ -146,8 +157,8 @@ fn serve(name: &str, roles: &[Role]) -> Result<(), ()> {
         eprintln!("ordin-helper: saying it is ready: {e}");
         return Err(());
     }
-    let mut session = Session { channel, handed };
-    match (role.run)(&mut session) {
+    let session = Arc::new(Session { channel, handed });
+    match (role.run)(&session) {
         Ok(()) => Ok(()),
         Err(why) => refuse(&session.channel, &why),
     }

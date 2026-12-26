@@ -187,6 +187,17 @@ Entries under a key are sorted by manifest digest, in either map. A package with
 
 **An entry is a copy; the manifest wins.** The index is signed by an online key, the manifest by its publisher. A client resolves from entries, and once it fetches a chosen package's manifest it checks that the manifest's digest is the entry's, and that the manifest's fields are exactly the entry's `fields`. Anything else is refused.
 
+**A list of entries** (ORD-430) is how one of a host's helpers hands another the packages a request reaches: the verify helper, which reads the shards, writes it, and the solve helper reads it. It is never published, and nothing in it is trusted further than a shard: each entry is checked as a shard's is, and a package chosen from it is fetched and checked as any is. It is RFC 8785 canonical JSON, not compressed:
+
+```json
+{"entries":[entry, …],"ordin-repo-entries":1}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ordin-repo-entries` | integer | The format version: `1`. |
+| `entries` | array | Entries as a shard holds them, sorted by manifest digest, one per package. |
+
 ## Objects
 
 `objects/blake3/ab/<digest>` holds each of these by the BLAKE3 digest of its exact bytes:
@@ -445,6 +456,7 @@ Any other path, or one with a query, is 404; a request with a body is 400, and a
 | Patterns in a namespace | 1,024 |
 | Keys, and identities, in a namespace | 64 each |
 | A shard, compressed or not | 64 MiB |
+| A list of entries | 64 MiB, and at most 4,194,304 entries |
 | Keys in a shard | 1,048,576 |
 | Entries under one key | 65,536 |
 | Packages in a snapshot | 4,194,304 |

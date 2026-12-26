@@ -23,6 +23,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ordin_helper_api::{
@@ -91,6 +92,16 @@ const ROLES: &[Role] = &[
         kind: Kinds::Compute,
         run: roles::whoami,
     },
+    Role {
+        name: "ask-files",
+        kind: Kinds::Compute,
+        run: roles::ask_files,
+    },
+    Role {
+        name: "serve-files",
+        kind: Kinds::Compute,
+        run: roles::serve_files,
+    },
 ];
 
 fn main() -> ExitCode {
@@ -145,7 +156,7 @@ mod roles {
         e.to_string()
     }
 
-    pub(super) fn echo(session: &mut Session) -> Result<(), String> {
+    pub(super) fn echo(session: &Arc<Session>) -> Result<(), String> {
         loop {
             match session.recv::<serde_json::Value>(0) {
                 Ok((value, _)) => session.send(&value, &[]).map_err(text)?,
@@ -155,7 +166,7 @@ mod roles {
         }
     }
 
-    pub(super) fn read_handed(session: &mut Session) -> Result<(), String> {
+    pub(super) fn read_handed(session: &Arc<Session>) -> Result<(), String> {
         let fd = session.handed().first().ok_or("nothing handed")?;
         let mut file = File::from(fd.try_clone().map_err(text)?);
         let mut text = String::new();
@@ -163,7 +174,7 @@ mod roles {
         session.send(&text, &[]).map_err(super::roles::text)
     }
 
-    pub(super) fn write(session: &mut Session) -> Result<(), String> {
+    pub(super) fn write(session: &Arc<Session>) -> Result<(), String> {
         let (name, _): (String, _) = session.recv(0).map_err(text)?;
         let dir = session.handed().first().ok_or("nothing handed")?;
         use rustix::fs::{Mode, OFlags};
@@ -176,35 +187,53 @@ mod roles {
         .map_err(io::Error::from)
         .and_then(|f| File::from(f).write_all(b"written"));
         let elsewhere = File::create("/tmp/elsewhere");
+        // What code that works by path finds: the directory is its root
+        // and working directory, so tempfile, which makes a relative
+        // directory absolute through the working directory, works too.
+        let cwd = match std::env::current_dir() {
+            Ok(path) => format!("cwd:{}", path.display()),
+            Err(e) => format!("cwd-err:{}", e.raw_os_error().unwrap_or(-1)),
+        };
+        let temp = tempfile::NamedTempFile::new_in(".");
+        let relative = File::create("relative");
         session
-            .send(&[outcome(made), outcome(elsewhere)], &[])
+            .send(
+                &[
+                    outcome(made),
+                    outcome(elsewhere),
+                    cwd,
+                    format!("temp-in-dot:{}", outcome(temp)),
+                    format!("relative:{}", outcome(relative)),
+                ],
+                &[],
+            )
             .map_err(text)
     }
 
-    pub(super) fn fail(_: &mut Session) -> Result<(), String> {
+    pub(super) fn fail(_: &Arc<Session>) -> Result<(), String> {
         Err("asked to fail".to_owned())
     }
 
     /// Answers nothing, long past the case's time limit of 2 seconds, but
     /// not for ever: a run that can't end it, because the test failed or
     /// was killed, as cargo-mutants kills it, must not leave it running.
-    pub(super) fn hang(_: &mut Session) -> Result<(), String> {
+    pub(super) fn hang(_: &Arc<Session>) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(60));
         Err("it was never ended".to_owned())
     }
 
-    pub(super) fn forbidden(_: &mut Session) -> Result<(), String> {
+    pub(super) fn forbidden(_: &Arc<Session>) -> Result<(), String> {
         let _ = rustix::process::chroot("/");
         Ok(())
     }
 
-    pub(super) fn noisy_exit(_: &mut Session) -> Result<(), String> {
+    pub(super) fn noisy_exit(_: &Arc<Session>) -> Result<(), String> {
         eprintln!("first line");
         eprintln!("a \x1b[31mred\x1b[0m line");
         std::process::exit(5)
     }
 
-    pub(super) fn many_fds(session: &mut Session) -> Result<(), String> {
+    pub(super) fn many_fds(session: &Arc<Session>) -> Result<(), String> {
         let fd = session.handed().first().ok_or("nothing handed")?;
         session
             .send(&"two", &[fd.as_fd(), fd.as_fd()])
@@ -213,13 +242,13 @@ mod roles {
         Ok(())
     }
 
-    pub(super) fn big(session: &mut Session) -> Result<(), String> {
+    pub(super) fn big(session: &Arc<Session>) -> Result<(), String> {
         session.send(&"x".repeat(4096), &[]).map_err(text)?;
         let _ = session.recv::<u8>(0);
         Ok(())
     }
 
-    pub(super) fn connect(session: &mut Session) -> Result<(), String> {
+    pub(super) fn connect(session: &Arc<Session>) -> Result<(), String> {
         let (ports, _): (Vec<u16>, _) = session.recv(0).map_err(text)?;
         let results: Vec<String> = ports
             .iter()
@@ -228,7 +257,7 @@ mod roles {
         session.send(&results, &[]).map_err(text)
     }
 
-    pub(super) fn paths(session: &mut Session) -> Result<(), String> {
+    pub(super) fn paths(session: &Arc<Session>) -> Result<(), String> {
         let (paths, _): (Vec<(String, PathBuf)>, _) = session.recv(0).map_err(text)?;
         let results: Vec<String> = paths
             .iter()
@@ -240,7 +269,104 @@ mod roles {
         session.send(&results, &[]).map_err(text)
     }
 
-    pub(super) fn whoami(session: &mut Session) -> Result<(), String> {
+    /// A verify helper that, asked to open, asks for as many files as it
+    /// was told first, of the updates repository if it was told so, and
+    /// answers with what came: how many, how many were sealed against any
+    /// change, and what they held.
+    pub(super) fn ask_files(session: &Arc<Session>) -> Result<(), String> {
+        use ordin_helper_api::{fetch, verify};
+        use rustix::fs::SealFlags;
+        let ((count, of_updates), _): ((usize, bool), _) = session.recv(0).map_err(text)?;
+        let (_, _): (verify::Request, _) = session.recv(0).map_err(text)?;
+        let file = fetch::File {
+            path: "objects/blake3/ab/cd".to_owned(),
+            tag: String::new(),
+            digest: ordin_core::Digest::blake3(b"x"),
+            max: 100,
+        };
+        let ask = fetch::Request::Files(vec![file; count]);
+        let ask = if of_updates {
+            verify::Answer::FetchUpdates(ask)
+        } else {
+            verify::Answer::Fetch(ask)
+        };
+        session.send(&ask, &[]).map_err(text)?;
+        let (fetched, fds): (verify::Request, _) = session.recv(MAX_FDS).map_err(text)?;
+        let sealed = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
+        let mut held = Vec::new();
+        let mut kept = 0;
+        for fd in &fds {
+            if rustix::fs::fcntl_get_seals(fd).map_err(text)? == sealed
+                && File::from(fd.try_clone().map_err(text)?)
+                    .write_all(b"changed")
+                    .is_err()
+            {
+                kept += 1;
+            }
+            let mut bytes = String::new();
+            let mut file = File::from(fd.try_clone().map_err(text)?);
+            io::Seek::seek(&mut file, io::SeekFrom::Start(0)).map_err(text)?;
+            file.read_to_string(&mut bytes).map_err(text)?;
+            held.push(bytes);
+        }
+        let current = verify::Current {
+            snapshot: format!(
+                "{} came, {kept} sealed, {fetched:?}: {}",
+                fds.len(),
+                held.join(",")
+            ),
+            index: ordin_core::Digest::blake3(b""),
+            versions: verify::Versions {
+                root: 0,
+                targets: 0,
+                snapshot: 0,
+                timestamp: 0,
+            },
+            stale: Vec::new(),
+            passed_over: Vec::new(),
+        };
+        let opened = verify::Opened {
+            repository: current,
+            updates: None,
+        };
+        session
+            .send(&verify::Answer::Opened(opened), &[])
+            .map_err(text)
+    }
+
+    /// A fetch helper that writes `file N` into each memfd it is handed
+    /// for files, and answers a ranking with how many asks for files it
+    /// had.
+    pub(super) fn serve_files(session: &Arc<Session>) -> Result<(), String> {
+        use ordin_helper_api::fetch;
+        let mut asked = 0;
+        loop {
+            match session.recv::<fetch::Request>(MAX_FDS) {
+                Ok((fetch::Request::Files(_), fds)) => {
+                    asked += 1;
+                    let mut lengths = Vec::new();
+                    for (n, fd) in fds.iter().enumerate() {
+                        let bytes = format!("file {n}");
+                        File::from(fd.try_clone().map_err(text)?)
+                            .write_all(bytes.as_bytes())
+                            .map_err(text)?;
+                        lengths.push(bytes.len() as u64);
+                    }
+                    session
+                        .send(&fetch::Answer::Files(lengths), &[])
+                        .map_err(text)?;
+                }
+                Ok((fetch::Request::Rank, _)) => session
+                    .send(&fetch::Answer::Mirrors(vec![format!("asked {asked}")]), &[])
+                    .map_err(text)?,
+                Ok((other, _)) => return Err(format!("asked {other:?}")),
+                Err(Error::Closed) => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    pub(super) fn whoami(session: &Arc<Session>) -> Result<(), String> {
         let ids = [
             rustix::process::getuid().as_raw(),
             rustix::process::getgid().as_raw(),
@@ -381,6 +507,11 @@ mod cases {
         run_case("how_it_ended_comes_with_its_log", &env, noisy_exit);
         run_case("descriptors_it_shouldnt_send_end_it", &env, many_fds);
         run_case("a_frame_past_its_limit_ends_it", &env, big);
+        run_case(
+            "the_relay_hands_on_sealed_memfds_and_at_most_a_frames_worth",
+            &env,
+            relay,
+        );
         ExitCode::SUCCESS
     }
 
@@ -434,7 +565,16 @@ mod cases {
         let mut helper = env.started("write", Confinement::WriteInto, &[handed.as_fd()]);
         must(helper.send(&"result", &[]), "sending");
         let (results, _): (Vec<String>, _) = must(helper.recv(0), "receiving");
-        assert_eq!(results, ["ok", &format!("err:{}", libc::ENOENT)]);
+        assert_eq!(
+            results,
+            [
+                "ok",
+                &format!("err:{}", libc::ENOENT),
+                "cwd:/",
+                "temp-in-dot:ok",
+                "relative:ok"
+            ]
+        );
         must(helper.finish(), "ending it");
         assert_eq!(
             must(fs::read_to_string(into.join("result")), "the result"),
@@ -648,6 +788,107 @@ mod cases {
         );
         let error = failure(helper.recv::<String>(0));
         assert!(matches!(error, Error::Frame(_)), "{error}");
+    }
+
+    /// How many asks for files a fetch helper had, which it then ends.
+    fn asked_of(mut fetcher: Helper) -> String {
+        use ordin_helper_api::fetch;
+        must(
+            fetcher.send(&fetch::Request::Rank, &[]),
+            "asking the fetcher",
+        );
+        let (answer, _): (fetch::Answer, _) = must(fetcher.recv(0), "its count");
+        let asked = match answer {
+            fetch::Answer::Mirrors(asked) => asked,
+            other => must(Err(format!("{other:?}")), "what the fetcher answered"),
+        };
+        must(fetcher.finish(), "ending the fetcher");
+        asked.join("")
+    }
+
+    /// What the relay brings a verify helper that asks for `count` files,
+    /// of the updates repository if `of_updates`, with a fetch helper for
+    /// the updates repository if `with_updates`; and how many asks for
+    /// files each fetch helper had after, the repository's then the
+    /// updates repository's.
+    fn relayed(
+        env: &Env,
+        count: usize,
+        of_updates: bool,
+        with_updates: bool,
+    ) -> (Result<String, Error>, String, Option<String>) {
+        use ordin_helper_api::verify;
+        let mut asker = env.started("ask-files", Confinement::Compute, &[]);
+        let mut fetcher = env.started("serve-files", Confinement::Compute, &[]);
+        let mut updates =
+            with_updates.then(|| env.started("serve-files", Confinement::Compute, &[]));
+        must(asker.send(&(count, of_updates), &[]), "telling it how many");
+        let came = match verify::relay(
+            &mut asker,
+            &mut fetcher,
+            updates.as_mut(),
+            &verify::Request::Open,
+            &[],
+        ) {
+            Ok(verify::Answer::Opened(opened)) => Ok(opened.repository.snapshot),
+            Ok(other) => must(Err(format!("{other:?}")), "what it answered"),
+            Err(e) => Err(e),
+        };
+        (came, asked_of(fetcher), updates.map(asked_of))
+    }
+
+    fn relay(env: &Env) {
+        // One file, and as many as a frame can hand on: each in a memfd of
+        // its own, sealed before the verify helper gets it.
+        let came_as = |count: usize| {
+            let files: Vec<String> = (0..count).map(|n| format!("file {n}")).collect();
+            let lengths: Vec<String> = files.iter().map(|f| f.len().to_string()).collect();
+            format!(
+                "{count} came, {count} sealed, Fetched(Files([{}])): {}",
+                lengths.join(", "),
+                files.join(",")
+            )
+        };
+        for count in [1, MAX_FDS] {
+            let (came, asked, _) = relayed(env, count, false, false);
+            assert_eq!(must(came, "relaying"), came_as(count));
+            assert_eq!(asked, "asked 1");
+        }
+        // One more is refused before the fetch helper is asked anything.
+        let (came, asked, _) = relayed(env, MAX_FDS + 1, false, false);
+        let error = failure(came);
+        assert_eq!(
+            error.to_string(),
+            Error::Descriptors(format!(
+                "the verify helper asked for {} files at once, and at most {MAX_FDS} are",
+                MAX_FDS + 1
+            ))
+            .to_string()
+        );
+        assert!(matches!(error, Error::Descriptors(_)), "{error}");
+        assert_eq!(asked, "asked 0");
+        // Each repository's asks reach only its own fetch helper.
+        let (came, asked, updates) = relayed(env, 2, true, true);
+        assert_eq!(must(came, "relaying"), came_as(2));
+        assert_eq!(
+            (asked.as_str(), updates.as_deref()),
+            ("asked 0", Some("asked 1"))
+        );
+        let (came, asked, updates) = relayed(env, 2, false, true);
+        assert_eq!(must(came, "relaying"), came_as(2));
+        assert_eq!(
+            (asked.as_str(), updates.as_deref()),
+            ("asked 1", Some("asked 0"))
+        );
+        // And the updates repository is never asked of the repository's.
+        let (came, asked, _) = relayed(env, 1, true, false);
+        let error = failure(came);
+        assert_eq!(
+            error.to_string(),
+            "a frame: the verify helper asked the updates repository, and there is none"
+        );
+        assert!(matches!(error, Error::Frame(_)), "{error}");
+        assert_eq!(asked, "asked 0");
     }
 
     fn whoami(env: &Env) {

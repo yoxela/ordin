@@ -200,6 +200,28 @@ mod probe {
             "unix-socket",
             outcome(UnixStream::connect("/run/ordin/ordind.sock")),
         );
+        // A pair of Unix sockets to itself, as tokio makes; no other kind.
+        say(
+            "unix-pair",
+            outcome(UnixStream::pair().and_then(|(mut a, mut b)| {
+                a.write_all(b"x")?;
+                let mut byte = [0];
+                b.read_exact(&mut byte)?;
+                Ok(byte)
+            })),
+        );
+        say(
+            "inet-pair",
+            outcome(
+                rustix::net::socketpair(
+                    rustix::net::AddressFamily::INET,
+                    rustix::net::SocketType::STREAM,
+                    rustix::net::SocketFlags::CLOEXEC,
+                    None,
+                )
+                .map_err(io::Error::from),
+            ),
+        );
         // Calls on paths fail, and don't kill it: x86_64's C library makes
         // these with older calls than their `*at` forms.
         say("mkdir-by-path", outcome(fs::create_dir(store.join("dir"))));
@@ -252,6 +274,28 @@ mod probe {
         say("write-allowed", outcome(File::create(readable.join("new"))));
         say("write-store", outcome(File::create(store.join("new"))));
         say("unix-socket", outcome(UnixStream::connect(socket)));
+        // A pair of Unix sockets to itself, as tokio makes; no other kind.
+        say(
+            "unix-pair",
+            outcome(UnixStream::pair().and_then(|(mut a, mut b)| {
+                a.write_all(b"x")?;
+                let mut byte = [0];
+                b.read_exact(&mut byte)?;
+                Ok(byte)
+            })),
+        );
+        say(
+            "inet-pair",
+            outcome(
+                rustix::net::socketpair(
+                    rustix::net::AddressFamily::INET,
+                    rustix::net::SocketType::STREAM,
+                    rustix::net::SocketFlags::CLOEXEC,
+                    None,
+                )
+                .map_err(io::Error::from),
+            ),
+        );
     }
 
     fn write_into(dir: &Path, store: &Path) {
@@ -284,8 +328,91 @@ mod probe {
                     .map_err(io::Error::from),
             ),
         );
+        // By path, as code that works by path does: the directory is the
+        // root and the working directory, and `..` from it is itself.
+        say("path-mkdir", outcome(fs::create_dir("by-path")));
+        say("path-write", outcome(fs::write("by-path/kept", b"kept")));
+        say(
+            "path-read",
+            outcome(fs::read("by-path/kept").and_then(|bytes| {
+                if bytes == b"kept" {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!("read {bytes:?}")))
+                }
+            })),
+        );
+        say(
+            "path-lock",
+            outcome(File::open("by-path/kept").and_then(|file| {
+                file.try_lock().map_err(|e| match e {
+                    std::fs::TryLockError::Error(e) => e,
+                    std::fs::TryLockError::WouldBlock => io::Error::other("held"),
+                })
+            })),
+        );
+        say(
+            "path-write-gone",
+            outcome(fs::write("by-path/gone", b"gone")),
+        );
+        say("path-remove", outcome(fs::remove_file("by-path/gone")));
+        say(
+            "path-above",
+            outcome(fs::write("../escaped-by-path", b"out")),
+        );
         say("store", outcome(File::create(store.join("object"))));
         say("socket", outcome(TcpStream::connect("127.0.0.1:9")));
+        say(
+            "cwd",
+            std::env::current_dir().map_or_else(
+                |e| format!("err:{}", e.raw_os_error().unwrap_or(-1)),
+                |cwd| cwd.display().to_string(),
+            ),
+        );
+        trusted_state();
+    }
+
+    /// What `ordin-tuf` does to start a trusted state in a directory it
+    /// makes, each step said on its own (ORD-430): `tempfile` finds the
+    /// working directory first.
+    fn trusted_state() {
+        use std::os::unix::fs::DirBuilderExt;
+        let state = Path::new("state");
+        say(
+            "state-mkdir",
+            outcome(
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(state),
+            ),
+        );
+        say("state-stat", outcome(fs::symlink_metadata(state)));
+        say(
+            "state-list",
+            outcome(fs::read_dir(state).map(Iterator::count)),
+        );
+        match tempfile::NamedTempFile::new_in(state) {
+            Err(e) => say("state-temp", outcome::<()>(Err(e))),
+            Ok(mut temp) => {
+                say("state-temp", "ok");
+                say(
+                    "state-temp-write",
+                    outcome(
+                        temp.write_all(b"root")
+                            .and_then(|()| temp.as_file().sync_all()),
+                    ),
+                );
+                say(
+                    "state-persist",
+                    outcome(temp.persist(state.join("root.json")).map_err(|e| e.error)),
+                );
+            }
+        }
+        say(
+            "state-sync",
+            outcome(File::open(state).and_then(|dir| dir.sync_all())),
+        );
     }
 
     fn file_size(dir: &Path) {
@@ -439,6 +566,8 @@ mod cases {
         assert_eq!(ran.get("store"), err(libc::ENOENT));
         assert_eq!(ran.get("inet-socket"), err(libc::EPERM));
         assert_eq!(ran.get("unix-socket"), err(libc::EPERM));
+        assert_eq!(ran.get("unix-pair"), "ok");
+        assert_eq!(ran.get("inet-pair"), err(libc::EPERM));
         assert_eq!(ran.get("mkdir-by-path"), err(libc::ENOENT));
         assert_eq!(ran.get("remove-by-path"), err(libc::ENOENT));
         assert!(secret.exists());
@@ -495,6 +624,8 @@ mod cases {
         assert_eq!(ran.get("write-allowed"), err(libc::EACCES));
         assert_eq!(ran.get("write-store"), err(libc::EACCES));
         assert_eq!(ran.get("unix-socket"), err(libc::EPERM));
+        assert_eq!(ran.get("unix-pair"), "ok");
+        assert_eq!(ran.get("inet-pair"), err(libc::EPERM));
         assert!(!readable.join("new").exists() && !store.join("new").exists());
     }
 
@@ -510,8 +641,40 @@ mod cases {
         assert_eq!(ran.get("mkdir"), "ok");
         assert_eq!(ran.get("remove"), "ok");
         assert_eq!(ran.get("above"), err(libc::EACCES));
+        for by_path in [
+            "path-mkdir",
+            "path-write",
+            "path-read",
+            "path-lock",
+            "path-write-gone",
+            "path-remove",
+        ] {
+            assert_eq!(ran.get(by_path), "ok", "{by_path}");
+        }
+        // `..` from the root is the root: the file is made inside.
+        assert_eq!(ran.get("path-above"), "ok");
+        assert!(into.join("escaped-by-path").is_file());
+        assert_eq!(
+            must(fs::read(into.join("by-path/kept")), "the file"),
+            b"kept"
+        );
+        assert!(!into.join("by-path/gone").exists());
+        assert!(!dir.path().join("escaped-by-path").exists());
         assert_eq!(ran.get("store"), err(libc::ENOENT));
         assert_eq!(ran.get("socket"), err(libc::EPERM));
+        assert_eq!(ran.get("cwd"), "/");
+        for state in [
+            "state-mkdir",
+            "state-stat",
+            "state-list",
+            "state-temp",
+            "state-temp-write",
+            "state-persist",
+            "state-sync",
+        ] {
+            assert_eq!(ran.get(state), "ok", "{state}");
+        }
+        assert!(into.join("state/root.json").is_file());
         assert!(into.join("sub").is_dir());
         assert!(!into.join("made").exists());
         assert!(!dir.path().join("escaped").exists());

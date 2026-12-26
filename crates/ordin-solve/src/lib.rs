@@ -27,7 +27,9 @@
 //! `check` module): resolvo before 0.13.0 could drop a conditional
 //! requirement (resolvo#316), and a check costs little next to a wrong
 //! install. A lock that fails is solved again without resolvo's
-//! conditions, and checked again.
+//! conditions, and checked again. [`check`] runs the same check on a lock
+//! someone else solved, as the verify helper does on the solve helper's
+//! (ORD-430).
 //!
 //! Recommends and supplements are resolved after the hard requirements,
 //! and never change what those chose: see the `soft` module. `obsoletes`
@@ -84,6 +86,28 @@ pub fn solve(candidates: &[Candidate], request: &Request) -> Result<Lock, Error>
         soft::resolve(&sorted, request, deadline, hard)
     } else {
         Ok(hard)
+    }
+}
+
+/// Checks that `lock` is a valid answer to `request` from `candidates`,
+/// for a lock solved somewhere else (ORD-430): its machine, request and
+/// policy are the request's, and each package is a candidate, as the
+/// candidate lists it, one version of each, for the machine, with every
+/// facet it installs by default and none it lacks, and the request and
+/// every package's requirements and conflicts hold. Its choices and soft
+/// records aren't checked: they explain it, and change nothing installed.
+///
+/// # Errors
+///
+/// Returns [`Error::Noarch`] for a request for `noarch`, and
+/// [`Error::Broken`] with the first rule the lock breaks.
+pub fn check(candidates: &[Candidate], request: &Request, lock: &Lock) -> Result<(), Error> {
+    if request.arch == Arch::Noarch {
+        return Err(Error::Noarch);
+    }
+    match check::foreign(candidates, request, lock) {
+        None => Ok(()),
+        Some(why) => Err(Error::Broken(why)),
     }
 }
 
@@ -203,6 +227,20 @@ mod tests {
             choices: Vec::new(),
             soft: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_lock_solved_elsewhere_is_checked_for_a_machine() {
+        let x86 = Request::new(Arch::X86_64, Vec::new());
+        assert_eq!(check(&[], &x86, &lock(Arch::X86_64)), Ok(()));
+        let broken = check(&[], &x86, &lock(Arch::Aarch64)).unwrap_err();
+        assert_eq!(
+            broken.to_string(),
+            "the lock isn't an answer to the request: \
+             the lock is for aarch64, and the request for x86_64"
+        );
+        let noarch = Request::new(Arch::Noarch, Vec::new());
+        assert_eq!(check(&[], &noarch, &lock(Arch::Noarch)), Err(Error::Noarch));
     }
 
     /// An answer for each way of writing conditions, told apart by the

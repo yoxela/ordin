@@ -23,7 +23,8 @@ mod repository {
     use ordin_core::{Account, Arch, Digest, Facet, Mode};
     use ordin_fetch::Remote;
     use ordin_install::{
-        Error, Installed, LocalDir, Options, Owners, Source, Trust, Verity, install,
+        Error, Installed, LocalDir, Options, Owners, Source, Trust, Verified, Verity, check_lock,
+        install, reachable, updates_for,
     };
     use ordin_manifest::Manifest;
     use ordin_repo::grants::{Grants, Namespace};
@@ -33,7 +34,7 @@ mod repository {
         Snapshot, init, publish, publish_with_bases, set_grants,
     };
     use ordin_sign::{SecretKey, TrustedRoot};
-    use ordin_solve::{Error as SolveError, Request};
+    use ordin_solve::{Error as SolveError, Request, solve};
     use ordin_tree::chunk::ChunkParams;
     use ordin_tree::{Dir, Entry, File, Kind, Tree, TreePath, Xattrs, file_digests};
 
@@ -593,6 +594,51 @@ mod repository {
     }
 
     #[test]
+    fn a_request_reaches_only_what_could_be_its_answer() {
+        let f = related();
+        let state = tempfile::tempdir().unwrap();
+        let snapshot = snapshot_of(&f, &state.path().join("state"));
+        for (arch, requires, soft, reached) in [
+            // What `app` needs, may need, or must not have installed, and
+            // nothing it would only recommend or be supplemented by.
+            (
+                Arch::X86_64,
+                &["app"][..],
+                false,
+                &["alog", "app", "blog", "boot", "lib", "one", "tool", "two"][..],
+            ),
+            // A package that can't be installed on the machine is found,
+            // and nothing is followed from it.
+            (Arch::X86_64, &["cap:arm"], false, &["arm"]),
+            (Arch::Aarch64, &["cap:arm"], false, &["arm", "deep"]),
+            // What nothing provides is looked for, and not found.
+            (Arch::X86_64, &["broken"], false, &["broken"]),
+            // With soft dependencies, what may supplement with nothing
+            // installed comes too; `lonely` needs nothing, and what its
+            // `supplements` names isn't followed.
+            (Arch::X86_64, &["deep"], false, &["deep"]),
+            (Arch::X86_64, &["deep"], true, &["deep", "lonely"]),
+        ] {
+            let mut request =
+                Request::new(arch, requires.iter().map(|r| r.parse().unwrap()).collect());
+            request.soft = soft;
+            let found = ordin_install::reachable(&snapshot, &request).unwrap();
+            let names: BTreeSet<String> = found
+                .entries
+                .values()
+                .map(|e| e.identity().name.clone())
+                .collect();
+            let wanted: BTreeSet<String> = reached.iter().map(|n| (*n).to_owned()).collect();
+            assert_eq!(names, wanted, "{arch} {requires:?} soft {soft}");
+            // Each is offered to the solver, once.
+            let mut offered: Vec<Digest> = found.candidates.iter().map(|c| c.manifest).collect();
+            offered.sort();
+            let listed: Vec<Digest> = found.entries.keys().copied().collect();
+            assert_eq!(offered, listed, "{arch} {requires:?} soft {soft}");
+        }
+    }
+
+    #[test]
     fn updates_are_found_for_what_is_chosen_and_never_installed() {
         let f = Fixture::new();
         let lib = [("lib", noise(2, 200))];
@@ -763,6 +809,14 @@ mod repository {
             listed(&paired.updates),
             ["lib 1-1+u2 true", "lib 1-1+u1 false", "web 1-1+u1 true"]
         );
+        // The verify helper finds them as resolving does, from the lock.
+        let reached = reachable(&bases, &request).unwrap();
+        let verified = check_lock(&bases, reached, &request, &paired.lock).unwrap();
+        assert_eq!(
+            updates_for(&bases, Some(&elsewhere), &verified).unwrap(),
+            paired.updates
+        );
+        assert_eq!(updates_for(&bases, None, &verified).unwrap(), alone.updates);
         // Installing installs the bases alone, and reports the same.
         let root = entitled.root("host");
         let installed = install(
@@ -939,5 +993,132 @@ mod repository {
                 .iter()
                 .any(|r| r.path.starts_with("chunks/"))
         );
+    }
+
+    /// The lock resolving `requires` gives against `snapshot`, with what
+    /// it reached.
+    fn solved(
+        snapshot: &Snapshot<'_>,
+        requires: &[&str],
+    ) -> (ordin_install::Reached, ordin_plan::Lock) {
+        let reached = reachable(snapshot, &request(requires)).unwrap();
+        let mut lock = solve(&reached.candidates, &request(requires)).unwrap();
+        lock.snapshot = Some(ordin_plan::Snapshot {
+            name: snapshot.name().to_owned(),
+            index: snapshot.digest(),
+        });
+        (reached, lock)
+    }
+
+    #[test]
+    fn a_lock_is_checked_with_every_package_it_chose() {
+        let f = web_and_lib();
+        let state = tempfile::tempdir().unwrap();
+        let snapshot = snapshot_of(&f, &state.path().join("state"));
+        let (reached, lock) = solved(&snapshot, &["web"]);
+        let Verified {
+            chosen,
+            packages,
+            updates,
+        } = check_lock(&snapshot, reached, &request(&["web"]), &lock).unwrap();
+        let locked: Vec<Digest> = lock.packages.iter().map(|p| p.manifest).collect();
+        let names: Vec<&str> = chosen.iter().map(|e| e.identity().name.as_str()).collect();
+        assert_eq!(names, ["lib", "web"]);
+        assert_eq!(
+            chosen.iter().map(|e| e.manifest).collect::<Vec<_>>(),
+            locked
+        );
+        assert_eq!(
+            packages.iter().map(|p| p.digest()).collect::<Vec<_>>(),
+            locked
+        );
+        let signer = format!("key {}", f.signer.public_key());
+        assert!(packages.iter().all(|p| p.signer() == signer), "{signer}");
+        assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn a_lock_for_another_snapshot_or_that_isnt_an_answer_is_refused() {
+        let f = web_and_lib();
+        let state = tempfile::tempdir().unwrap();
+        let snapshot = snapshot_of(&f, &state.path().join("state"));
+        let (reached, lock) = solved(&snapshot, &["web"]);
+        let refused = |lock: &ordin_plan::Lock| {
+            check_lock(&snapshot, reached.clone(), &request(&["web"]), lock)
+                .unwrap_err()
+                .to_string()
+        };
+        let here = format!(
+            "not the snapshot {} with the index {}",
+            snapshot.name(),
+            snapshot.digest()
+        );
+        let unbound = ordin_plan::Lock {
+            snapshot: None,
+            ..lock.clone()
+        };
+        assert_eq!(
+            refused(&unbound),
+            format!("the lock is for no snapshot, {here}")
+        );
+        let other = Digest::blake3(b"another index");
+        for (name, index) in [
+            (snapshot.name().to_owned(), other),
+            ("elsewhen".to_owned(), snapshot.digest()),
+        ] {
+            let elsewhere = ordin_plan::Lock {
+                snapshot: Some(ordin_plan::Snapshot {
+                    name: name.clone(),
+                    index,
+                }),
+                ..lock.clone()
+            };
+            assert_eq!(
+                refused(&elsewhere),
+                format!("the lock is for the snapshot {name} with the index {index}, {here}")
+            );
+        }
+        // Without what `web` requires.
+        let mut short = lock.clone();
+        short.packages.retain(|p| p.name.as_str() == "web");
+        assert_eq!(
+            refused(&short),
+            "the lock isn't an answer to the request: 'lib', which web 1-1 requires, doesn't hold"
+        );
+        // With a package the request doesn't reach, though the snapshot
+        // holds it.
+        let (_, theirs) = solved(&snapshot, &["other"]);
+        let mut more = lock.clone();
+        more.packages.extend(theirs.packages);
+        more.packages.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            refused(&more),
+            "the lock isn't an answer to the request: other 1-1 isn't a candidate"
+        );
+        // A candidate whose entry wasn't reached.
+        let mut lost = reached.clone();
+        let lib = lock.packages[0].manifest;
+        lost.entries.remove(&lib);
+        let e = check_lock(&snapshot, lost, &request(&["web"]), &lock).unwrap_err();
+        assert_eq!(e.to_string(), "lib 1-1 wasn't reached");
+    }
+
+    #[test]
+    fn a_lock_whose_package_its_signer_may_not_publish_is_refused() {
+        let f = web_and_lib();
+        f.grant("web");
+        let state = tempfile::tempdir().unwrap();
+        let snapshot = snapshot_of(&f, &state.path().join("state"));
+        let (reached, lock) = solved(&snapshot, &["web"]);
+        let e = check_lock(&snapshot, reached, &request(&["web"]), &lock).unwrap_err();
+        assert!(
+            matches!(e, Error::Repository(ordin_repo::Error::Refused { .. })),
+            "{e}"
+        );
+        let why = format!(
+            "none of its signers is granted every name it is listed under: key {} isn't granted \"lib\"",
+            f.signer.public_key()
+        );
+        assert!(e.to_string().ends_with(&why), "{e}");
     }
 }

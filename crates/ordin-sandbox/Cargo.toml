@@ -22,6 +22,8 @@ seccompiler.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# The tests ask for a socket pair of a family the filter refuses.
+rustix = { workspace = true, features = ["net"] }
 tempfile.workspace = true
 
 # The tests confine processes they start, one for each case, so they need a

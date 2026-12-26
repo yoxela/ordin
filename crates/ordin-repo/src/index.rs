@@ -34,6 +34,11 @@ pub const MAX_KEYS: usize = 1 << 20;
 pub const MAX_ENTRIES: usize = 1 << 16;
 /// The most packages in a snapshot.
 pub const MAX_PACKAGES: u64 = 1 << 22;
+/// The largest list of entries, [`entries_to_json`]'s: a shard's limit,
+/// since it is read whole too.
+pub const MAX_ENTRIES_LIST: u64 = MAX_SHARD;
+/// The format version of a list of entries.
+pub const ENTRIES_FORMAT: i64 = 1;
 /// The longest key, in bytes: the longest atom a manifest allows, `file:`
 /// and a path of [`ordin_core::PATH_MAX`] bytes.
 pub const MAX_KEY: usize = "file:".len() + ordin_core::PATH_MAX;
@@ -850,6 +855,80 @@ pub(crate) fn check_size(what: &str, len: u64, max: u64) -> Result<(), FormatErr
     if len > max {
         return Err(bad(format!(
             "{what} is {len} bytes; it may be at most {max}"
+        )));
+    }
+    Ok(())
+}
+
+/// `entries` as a list one helper hands another (ORD-430): canonical JSON,
+/// `{"entries":[…],"ordin-repo-entries":1}`, each entry as a shard holds
+/// it, in the order of their manifest digests.
+///
+/// # Errors
+///
+/// Two entries are of one package, there are more than [`MAX_PACKAGES`],
+/// or the list is over [`MAX_ENTRIES_LIST`].
+pub fn entries_to_json<'e>(
+    entries: impl IntoIterator<Item = &'e Entry>,
+) -> Result<Vec<u8>, FormatError> {
+    let mut entries: Vec<&Entry> = entries.into_iter().collect();
+    entries.sort_by_key(|e| e.manifest);
+    if let Some(pair) = entries.windows(2).find(|p| p[0].manifest == p[1].manifest) {
+        return Err(bad(format!(
+            "package {} is in the list twice",
+            pair[0].manifest
+        )));
+    }
+    check_entries(entries.len())?;
+    let value = object([
+        (
+            "entries",
+            Value::Array(entries.iter().map(|e| e.to_value()).collect()),
+        ),
+        ("ordin-repo-entries", Value::Int(ENTRIES_FORMAT)),
+    ]);
+    let bytes = json::canonical(&value).into_bytes();
+    check_size("the list of entries", bytes.len() as u64, MAX_ENTRIES_LIST)?;
+    Ok(bytes)
+}
+
+/// Reads a list [`entries_to_json`] wrote. Nothing in it is trusted more
+/// than an index shard: each entry is checked as one is.
+///
+/// # Errors
+///
+/// It is over [`MAX_ENTRIES_LIST`], isn't canonical JSON, isn't such a
+/// list, or its entries aren't each a valid entry, in the order of their
+/// manifest digests, one per package and at most [`MAX_PACKAGES`].
+pub fn entries_from_json(bytes: &[u8]) -> Result<Vec<Entry>, FormatError> {
+    let what = "the list of entries";
+    check_size(what, bytes.len() as u64, MAX_ENTRIES_LIST)?;
+    let value = read_canonical(bytes, what, bytes.len())?;
+    let m = members(&value, what, &["entries", "ordin-repo-entries"], &[])?;
+    as_format(get(m, "ordin-repo-entries"), what, ENTRIES_FORMAT)?;
+    let listed = as_array(get(m, "entries"), &format!("{what}'s entries"))?;
+    check_entries(listed.len())?;
+    let mut entries: Vec<Entry> = Vec::with_capacity(listed.len());
+    for (n, value) in listed.iter().enumerate() {
+        let entry = Entry::from_value(value, &format!("entry {n} of {what}"))?;
+        if let Some(last) = entries.last()
+            && last.manifest >= entry.manifest
+        {
+            return Err(bad(format!(
+                "entry {n} of {what}, package {}, isn't after package {}",
+                entry.manifest, last.manifest
+            )));
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// Checks that a list of `count` entries isn't over [`MAX_PACKAGES`].
+fn check_entries(count: usize) -> Result<(), FormatError> {
+    if count as u64 > MAX_PACKAGES {
+        return Err(bad(format!(
+            "the list has {count} entries, and at most {MAX_PACKAGES} may be"
         )));
     }
     Ok(())

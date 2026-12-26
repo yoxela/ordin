@@ -70,7 +70,7 @@ jobs:
         run: |
           shellcheck --version
           shellcheck release/in-container.sh scripts/release/build.sh \
-            scripts/registry/test.sh scripts/ci/apt-install.sh scripts/ci/sandbox.sh
+            scripts/registry/test.sh scripts/ci/apt-install.sh scripts/ci/sandbox.sh scripts/ci/seccomp-log.sh
 
   check:
     name: clippy, build and test (${{ matrix.arch }})
@@ -117,6 +117,9 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       - name: Test
         run: cargo test --workspace --locked
+      - name: Say which calls a seccomp filter killed for
+        if: failure()
+        run: scripts/ci/seccomp-log.sh
 
   # The store with fs-verity (ORD-200). The runner's kernel has fs-verity,
   # but its file systems may not have the feature, so an ext4 image made
@@ -239,12 +242,21 @@ jobs:
       - name: Start helpers as root
         run: |
           set -euo pipefail
-          for test in ordin-helper-api:helpers ordin-sandbox:confine; do
+          # ORD-430: the roles' cases start the real ordin-helper, which
+          # nobody must be able to run too.
+          cargo build --locked -p ordin-helper
+          sudo install -D -m 0755 target/debug/ordin-helper /usr/local/libexec/ordin-test/ordin-helper
+          for test in ordin-helper-api:helpers ordin-sandbox:confine ordin-helper:roles; do
             bin=$(cargo test --locked -p "${test%%:*}" --test "${test#*:}" --no-run --message-format=json \
               | jq -r --arg t "${test#*:}" 'select(.executable != null and .target.name == $t) | .executable')
             sudo install -D -m 0755 "$bin" "/usr/local/libexec/ordin-test/${test#*:}"
-            (cd / && sudo env ORDIN_TEST_SANDBOX_REQUIRED=1 "/usr/local/libexec/ordin-test/${test#*:}")
+            (cd / && sudo env ORDIN_TEST_SANDBOX_REQUIRED=1 \
+              ORDIN_TEST_HELPER=/usr/local/libexec/ordin-test/ordin-helper \
+              "/usr/local/libexec/ordin-test/${test#*:}")
           done
+      - name: Say which calls a seccomp filter killed for
+        if: failure()
+        run: scripts/ci/seccomp-log.sh
 
   # The dogfood corpus (ORD-152): real upstream artifacts, pinned by hash,
   # laid out as install roots, packed by the release ordin and compared with

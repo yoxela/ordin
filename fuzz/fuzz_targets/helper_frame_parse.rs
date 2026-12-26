@@ -3,27 +3,86 @@
 
 //! A frame a helper sends ordind (ORD-420), which ordind reads as untrusted.
 //! Whatever the bytes, reading them never panics, never takes more than the
-//! limit, and what is read as an answer is written and read back the same.
+//! limit, and what is read as an answer is written and read back the same:
+//! any answer, and each role's (ORD-430) as its own type.
+//!
+//! The fetch helper reads the asks the verify helper makes, which ordind
+//! relays: a metadata path either is refused or, joined onto a mirror,
+//! stays beneath it.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use ordin_fetch::Url;
+use ordin_helper_api::fetch::{self, is_metadata_path};
 use ordin_helper_api::frame::{HEADER, MAX_FRAME, decode, encode};
-use ordin_helper_api::{Outcome, Ready, Start};
+use ordin_helper_api::{Outcome, Ready, Start, solve, verify};
 use serde_json::Value;
+
+/// Reads `data` as a frame of the type `T`, and if it is one, writes and
+/// reads it back the same.
+macro_rules! again {
+    ($T:ty, $data:expr) => {{
+        let data: &[u8] = $data;
+        match decode::<$T>(data, MAX_FRAME) {
+            Err(_) => None,
+            Ok(value) => {
+                assert!(data.len() <= HEADER + MAX_FRAME);
+                let Ok(written) = encode(&value, MAX_FRAME) else {
+                    panic!("{value:?} can't be written");
+                };
+                assert_eq!(decode::<$T>(&written, MAX_FRAME).ok().as_ref(), Some(&value));
+                Some(value)
+            }
+        }
+    }};
+}
+
+/// Whatever `path` is, it is refused as metadata or stays beneath the
+/// mirror it is joined onto, in one of the two metadata directories.
+fn beneath(path: &str) {
+    if !is_metadata_path(path) {
+        return;
+    }
+    let Ok(mirror) = Url::parse("https://mirror.test/repo/") else {
+        panic!("the mirror isn't a URL");
+    };
+    let Ok(url) = mirror.join(path) else {
+        panic!("{path:?} is metadata, and can't be joined onto a mirror");
+    };
+    let rest = url.as_str().strip_prefix(mirror.as_str());
+    assert_eq!(rest, Some(path), "{path:?} is metadata, and joins as {url}");
+    assert!(url.query().is_none() && url.fragment().is_none(), "{url}");
+    assert!(
+        path.starts_with("metadata/") || path.starts_with("snapshots/"),
+        "{path:?}"
+    );
+}
+
+/// The metadata a verify helper's answer asks the fetch helper for.
+fn asked(answer: &verify::Answer) -> Option<&str> {
+    match answer {
+        verify::Answer::Fetch(fetch::Request::Metadata { path, .. })
+        | verify::Answer::FetchUpdates(fetch::Request::Metadata { path, .. }) => Some(path),
+        _ => None,
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let _ = decode::<Outcome<Ready>>(data, 1024);
     let _ = decode::<Start>(data, MAX_FRAME);
-    let Ok(outcome) = decode::<Outcome<Value>>(data, MAX_FRAME) else {
-        return;
-    };
-    assert!(data.len() <= HEADER + MAX_FRAME);
-    let Ok(again) = encode(&outcome, MAX_FRAME) else {
-        panic!("{outcome:?} can't be written");
-    };
-    assert_eq!(
-        decode::<Outcome<Value>>(&again, MAX_FRAME).ok(),
-        Some(outcome)
-    );
+    again!(Outcome<Value>, data);
+    again!(Outcome<fetch::Answer>, data);
+    again!(Outcome<solve::Answer>, data);
+    if let Some(Outcome::Ok(answer)) = again!(Outcome<verify::Answer>, data)
+        && let Some(path) = asked(&answer)
+    {
+        beneath(path);
+    }
+    if let Some(fetch::Request::Metadata { path, .. }) = again!(fetch::Request, data) {
+        beneath(&path);
+    }
+    if let Ok(text) = std::str::from_utf8(data) {
+        beneath(text);
+    }
 });

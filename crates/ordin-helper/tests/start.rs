@@ -13,14 +13,14 @@ const HELPER: &str = env!("CARGO_BIN_EXE_ordin-helper");
 fn it_refuses_a_role_it_doesnt_have_before_confining_itself() {
     let start = Start {
         protocol: PROTOCOL,
-        role: "solve".to_owned(),
+        role: "no-such-role".to_owned(),
         confinement: Confinement::Compute,
         limits: Limits::default(),
         fds: 0,
     };
     let error = Launcher::new(HELPER).start(&start, &[]).unwrap_err();
     assert!(
-        matches!(&error, Error::Refused(why) if why == "this helper has no role \"solve\""),
+        matches!(&error, Error::Refused(why) if why == "this helper has no role \"no-such-role\""),
         "{error}"
     );
 }

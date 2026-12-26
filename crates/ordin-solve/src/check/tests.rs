@@ -181,3 +181,124 @@ fn packages_are_candidates_for_the_machine_one_version_each() {
         assert_eq!(all(&[other], &[], &[]).as_deref(), want);
     }
 }
+
+#[test]
+fn a_package_is_locked_as_its_candidate_lists_it() {
+    let aa = candidate("aa", &[], &[]);
+    let request = Request::new(Arch::X86_64, Vec::new());
+    assert_eq!(
+        broken(std::slice::from_ref(&aa), &request, &[], &lock(&[&aa])),
+        None
+    );
+    let renamed = Candidate {
+        name: "bb".parse().unwrap(),
+        ..aa.clone()
+    };
+    let other_version = Candidate {
+        version: "2".parse().unwrap(),
+        ..aa.clone()
+    };
+    let other_arch = Candidate {
+        arch: Arch::Noarch,
+        ..aa.clone()
+    };
+    for (locked, want) in [
+        (
+            renamed,
+            "bb 1 for x86_64 is listed with the manifest of aa 1 for x86_64",
+        ),
+        (
+            other_version,
+            "aa 2 for x86_64 is listed with the manifest of aa 1 for x86_64",
+        ),
+        (
+            other_arch,
+            "aa 1 for noarch is listed with the manifest of aa 1 for x86_64",
+        ),
+    ] {
+        assert_eq!(
+            broken(std::slice::from_ref(&aa), &request, &[], &lock(&[&locked])).as_deref(),
+            Some(want)
+        );
+    }
+}
+
+#[test]
+fn a_package_is_locked_with_its_default_facets_and_none_it_lacks() {
+    let aa = Candidate {
+        facets: BTreeMap::from([
+            ("runtime".parse().unwrap(), true),
+            ("doc".parse().unwrap(), false),
+        ]),
+        ..candidate("aa", &[], &[])
+    };
+    let request = Request::new(Arch::X86_64, Vec::new());
+    let with = |facets: &[&str]| {
+        let mut lock = lock(&[&aa]);
+        lock.packages[0].facets = facets.iter().map(|f| f.parse().unwrap()).collect();
+        broken(std::slice::from_ref(&aa), &request, &[], &lock)
+    };
+    assert_eq!(with(&["runtime"]), None);
+    assert_eq!(with(&["doc", "runtime"]), None);
+    assert_eq!(
+        with(&["runtime", "src"]).as_deref(),
+        Some("aa 1 has no facet src")
+    );
+    assert_eq!(
+        with(&["doc"]).as_deref(),
+        Some("aa 1 leaves out runtime, which it installs by default")
+    );
+}
+
+#[test]
+fn a_foreign_lock_is_for_the_request_as_asked() {
+    let aa = candidate("aa", &[], &[]);
+    let bb = candidate("bb", &["aa"], &[]);
+    let cands = [aa.clone(), bb.clone()];
+    // As the solver records it: sorted, each once.
+    let request = Request::new(Arch::X86_64, exprs(&["bb", "aa", "bb"]));
+    let good = Lock {
+        request: exprs(&["aa", "bb"]),
+        ..lock(&[&aa, &bb])
+    };
+    assert_eq!(foreign(&cands, &request, &good), None);
+
+    let aarch = Lock {
+        arch: Arch::Aarch64,
+        ..good.clone()
+    };
+    assert_eq!(
+        foreign(&cands, &request, &aarch).as_deref(),
+        Some("the lock is for aarch64, and the request for x86_64")
+    );
+    for recorded in [&["aa"][..], &["bb", "aa"], &["aa", "bb", "bb"]] {
+        let other = Lock {
+            request: exprs(recorded),
+            ..good.clone()
+        };
+        assert!(
+            foreign(&cands, &request, &other)
+                .unwrap()
+                .starts_with("the lock records the request "),
+            "{recorded:?}"
+        );
+    }
+    let mut preferring = good.clone();
+    preferring
+        .policy
+        .prefer
+        .insert("cap:aa-cap".parse().unwrap(), "aa".parse().unwrap());
+    assert_eq!(
+        foreign(&cands, &request, &preferring).as_deref(),
+        Some("the lock records another policy than the request's")
+    );
+    // And then its packages are checked, with no wishes.
+    let without = Lock {
+        request: exprs(&["aa", "bb"]),
+        ..lock(&[&bb])
+    };
+    assert_eq!(
+        foreign(&cands, &request, &without).as_deref(),
+        Some("the request 'aa' doesn't hold")
+    );
+}

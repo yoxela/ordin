@@ -1896,6 +1896,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordin-config"
+version = "0.1.1"
+dependencies = [
+ "ordin-core",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "ordin-core"
 version = "0.1.1"
 dependencies = [
@@ -1946,7 +1955,28 @@ dependencies = [
 name = "ordin-helper"
 version = "0.1.1"
 dependencies = [
+ "jiff",
+ "ordin-archive",
+ "ordin-core",
+ "ordin-depexpr",
+ "ordin-fetch",
  "ordin-helper-api",
+ "ordin-install",
+ "ordin-manifest",
+ "ordin-plan",
+ "ordin-repo",
+ "ordin-sandbox",
+ "ordin-sign",
+ "ordin-solve",
+ "ordin-tree",
+ "ordin-tuf",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -1954,6 +1984,7 @@ name = "ordin-helper-api"
 version = "0.1.1"
 dependencies = [
  "libc",
+ "ordin-core",
  "ordin-sandbox",
  "rustix",
  "serde",

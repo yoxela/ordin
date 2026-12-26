@@ -58,6 +58,37 @@ impl<'a> Installed<'a> {
     }
 }
 
+/// The first rule `lock` breaks as an answer to `request` from
+/// `candidates`, or none (ORD-430): what a lock someone else solved must
+/// pass before it is believed.
+///
+/// Its machine, request and policy must be the request's, and its
+/// packages must break no rule. Wishes aren't asked for: each only adds a
+/// package, whose own rules are checked like any other's. Its choices and
+/// soft records explain it, and change nothing installed, so they aren't
+/// checked.
+pub(crate) fn foreign(candidates: &[Candidate], request: &Request, lock: &Lock) -> Option<String> {
+    if lock.arch != request.arch {
+        return Some(format!(
+            "the lock is for {}, and the request for {}",
+            lock.arch, request.arch
+        ));
+    }
+    let mut requires: Vec<String> = request.requires.iter().map(ToString::to_string).collect();
+    requires.sort();
+    requires.dedup();
+    let recorded: Vec<String> = lock.request.iter().map(ToString::to_string).collect();
+    if recorded != requires {
+        return Some(format!(
+            "the lock records the request {recorded:?}, not {requires:?}"
+        ));
+    }
+    if lock.policy != request.policy {
+        return Some("the lock records another policy than the request's".to_owned());
+    }
+    broken(candidates, request, &[], lock)
+}
+
 /// The first rule `lock` breaks, or none if it is a valid answer to
 /// `request` and `wishes` from `candidates`.
 pub(crate) fn broken(
@@ -84,8 +115,27 @@ pub(crate) fn broken(
         if !names.insert(&p.name) {
             return Some(format!("two versions of {} are installed", p.name));
         }
+        if (&p.name, &p.version, p.arch) != (&c.name, &c.version, c.arch) {
+            return Some(format!(
+                "{} {} for {} is listed with the manifest of {} {} for {}",
+                p.name, p.version, p.arch, c.name, c.version, c.arch
+            ));
+        }
         if c.arch != request.arch && c.arch != Arch::Noarch {
             return Some(format!("{} {} is built for {}", p.name, p.version, c.arch));
+        }
+        if let Some(f) = p.facets.iter().find(|f| !c.facets.contains_key(*f)) {
+            return Some(format!("{} {} has no facet {f}", p.name, p.version));
+        }
+        if let Some((f, _)) = c
+            .facets
+            .iter()
+            .find(|(f, default)| **default && !p.facets.contains(*f))
+        {
+            return Some(format!(
+                "{} {} leaves out {f}, which it installs by default",
+                p.name, p.version
+            ));
         }
         installed.add(
             &p.name,

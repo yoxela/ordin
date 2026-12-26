@@ -462,6 +462,14 @@ fn state_file(name: &str) -> bool {
         && name.bytes().all(allowed)
 }
 
+/// The step `doing` on `path` failed with `e`.
+fn failed(path: &Path, doing: &str, e: &std::io::Error) -> Error {
+    Error::Io {
+        path: path.display().to_string(),
+        why: format!("{doing}: {e}"),
+    }
+}
+
 fn state_error(path: &Path, why: impl Into<String>) -> Error {
     Error::State {
         path: path.display().to_string(),
@@ -476,9 +484,9 @@ impl State {
     fn open(dir: &Path) -> Result<Self, Error> {
         match DirBuilder::new().recursive(true).mode(0o700).create(dir) {
             Ok(()) => {}
-            Err(e) => return Err(crate::meta::io(dir, &e)),
+            Err(e) => return Err(failed(dir, "making it", &e)),
         }
-        let meta = fs::symlink_metadata(dir).map_err(|e| crate::meta::io(dir, &e))?;
+        let meta = fs::symlink_metadata(dir).map_err(|e| failed(dir, "reading what it is", &e))?;
         if !meta.is_dir() {
             return Err(state_error(dir, "isn't a directory"));
         }
@@ -529,8 +537,8 @@ impl State {
     /// The names of the metadata files in the state, sorted.
     fn files(dir: &Path) -> Result<Vec<String>, Error> {
         let mut names = Vec::new();
-        for entry in fs::read_dir(dir).map_err(|e| crate::meta::io(dir, &e))? {
-            let entry = entry.map_err(|e| crate::meta::io(dir, &e))?;
+        for entry in fs::read_dir(dir).map_err(|e| failed(dir, "listing it", &e))? {
+            let entry = entry.map_err(|e| failed(dir, "listing it", &e))?;
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
@@ -579,21 +587,22 @@ impl State {
     /// Replaces the file `name` with `bytes`, atomically.
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)
-            .map_err(|e| crate::meta::io(&self.dir, &e))?;
+            .map_err(|e| failed(&self.dir, "making a temporary file in it", &e))?;
         let path = self.dir.join(name);
         file.write_all(bytes)
             .and_then(|()| file.as_file().sync_all())
-            .map_err(|e| crate::meta::io(&path, &e))?;
+            .map_err(|e| failed(&path, "writing it", &e))?;
         file.persist(&path)
-            .map_err(|e| crate::meta::io(&path, &e.error))?;
+            .map_err(|e| failed(&path, "putting it in place", &e.error))?;
         Ok(())
     }
 
     /// Makes the directory's own entries durable.
     fn sync(&self) -> Result<(), Error> {
         File::open(&self.dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| crate::meta::io(&self.dir, &e))
+            .map_err(|e| failed(&self.dir, "opening it", &e))?
+            .sync_all()
+            .map_err(|e| failed(&self.dir, "syncing it", &e))
     }
 
     /// Starts the state from the root `root`, pinned as `pin`: the root
@@ -601,7 +610,7 @@ impl State {
     fn start(&self, pin: &RootPin, root: &[u8]) -> Result<(), Error> {
         for name in Self::files(&self.dir)? {
             fs::remove_file(self.dir.join(&name))
-                .map_err(|e| crate::meta::io(&self.dir.join(&name), &e))?;
+                .map_err(|e| failed(&self.dir.join(&name), "removing it", &e))?;
         }
         self.write(ROOT_FILE, root)?;
         self.sync()?;
@@ -914,7 +923,8 @@ pub async fn refresh(
     let root = state
         .read(ROOT_FILE)?
         .ok_or_else(|| state_error(&dir.join(ROOT_FILE), "is missing"))?;
-    let datastore = tempfile::TempDir::new().map_err(|e| crate::meta::io(dir, &e))?;
+    let datastore =
+        tempfile::TempDir::new().map_err(|e| crate::meta::io(&tempfile::env::temp_dir(), &e))?;
     state.copy_to(datastore.path())?;
     let enforce = match freshness {
         Freshness::Enforce => ExpirationEnforcement::Safe,

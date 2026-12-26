@@ -70,9 +70,13 @@ fn needs(candidate: &Candidate, arch: Arch, soft: bool) -> BTreeSet<Key> {
     keys
 }
 
-/// The candidate the index's `entry` lists, and the keys under which to
-/// look for what it may need for `request`.
-fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<Key>), Error> {
+/// The candidate the index's `entry` lists, as resolving offers it to the
+/// solver (ORD-430): the solve helper makes its candidates so too.
+///
+/// # Errors
+///
+/// The entry's fields aren't a listing.
+pub fn candidate(entry: &Entry) -> Result<Candidate, Error> {
     let listing = Listing::from_fields(&entry.fields).map_err(|e| {
         Error::Source(format!(
             "the repository's index lists package {} ({}) wrongly: {e}",
@@ -80,59 +84,145 @@ fn candidate(entry: &Entry, request: &Request) -> Result<(Candidate, BTreeSet<Ke
             entry.identity()
         ))
     })?;
-    let candidate = Candidate::from_listing(listing, entry.manifest, 0);
-    let keys = needs(&candidate, request.arch, request.soft);
-    Ok((candidate, keys))
+    Ok(Candidate::from_listing(listing, entry.manifest, 0))
 }
 
-/// What resolving against a snapshot gives.
-pub(crate) struct Chosen {
-    /// The lock.
-    pub lock: Lock,
-    /// Each package chosen, read and checked, by identity.
-    pub packages: BTreeMap<Digest, Package>,
-    /// The updates of the packages chosen, which aren't installed.
-    pub updates: Vec<Update>,
+/// What a request reaches in a snapshot: the packages that could be part
+/// of its answer, and nothing else.
+#[derive(Clone, Debug)]
+pub struct Reached {
+    /// Every package listed under a key the request reaches, update
+    /// packages among them, by manifest digest.
+    pub entries: BTreeMap<Digest, Entry>,
+    /// The candidates the solver is offered: each package that isn't an
+    /// update, in the order it was found.
+    pub candidates: Vec<Candidate>,
 }
 
-/// Resolves `request` against `snapshot`, and reads and checks each
-/// package chosen. Update packages are never offered to the solver (until
-/// ORD-432 applies them on their bases); those of each package chosen are
-/// returned: the snapshot's, then those of the updates repository's
-/// snapshot `elsewhere` (ORD-341), each read and checked against both
-/// repositories' grants. One that both hold is given once, as the first's.
-pub(crate) fn resolve(
-    snapshot: &Snapshot<'_>,
-    elsewhere: Option<&Snapshot<'_>>,
-    request: &Request,
-) -> Result<Chosen, Error> {
+/// The packages `request` reaches in `snapshot` (ORD-430): those listed
+/// under what it asks for, then under what each of those may need, and so
+/// on, reading only the shards those keys are in. Updates are listed, and
+/// nothing is followed from them: they aren't offered to the solver.
+/// Resolving reads the snapshot so, and so does the verify helper, for
+/// the solve helper.
+///
+/// # Errors
+///
+/// A shard couldn't be fetched or breaks its format, or the index lists
+/// a package wrongly.
+pub fn reachable(snapshot: &Snapshot<'_>, request: &Request) -> Result<Reached, Error> {
     let mut start: BTreeSet<Key> = reach(&request.requires, true).collect();
     if request.soft {
         start.insert(Key::Supplements(ALWAYS.to_owned()));
     }
     let mut candidates = Vec::new();
-    let mut entries = snapshot.closure(start, |entry| {
+    let entries = snapshot.closure(start, |entry| {
         if entry.is_update() {
             return Ok(BTreeSet::new());
         }
-        let (candidate, keys) = candidate(entry, request)?;
+        let candidate = candidate(entry)?;
+        let keys = needs(&candidate, request.arch, request.soft);
         candidates.push(candidate);
         Ok::<_, Error>(keys)
     })?;
-    let mut lock = solve(&candidates, request)?;
-    lock.snapshot = Some(LockSnapshot {
+    Ok(Reached {
+        entries,
+        candidates,
+    })
+}
+
+/// A lock found to be a valid answer from a snapshot, with what it chose
+/// read and checked: what [`check_lock`] gives.
+#[derive(Debug)]
+pub struct Verified {
+    /// Each package the lock chose, as the index lists it, in the lock's
+    /// order.
+    pub chosen: Vec<Entry>,
+    /// Each package the lock chose, read and checked, in the lock's order.
+    pub packages: Vec<Package>,
+    /// The updates the snapshot holds of the packages chosen, which aren't
+    /// installed (until ORD-432): in their order, the highest level of
+    /// each first.
+    pub updates: Vec<Entry>,
+}
+
+/// Checks that `lock` is an answer to `request` from what it `reached` in
+/// `snapshot`, and reads and checks each package it chose (ORD-430):
+/// resolving checks the lock it solved so, and the verify helper the one
+/// the solve helper solved, which it doesn't take on trust.
+///
+/// The lock must be for `snapshot`, by name and index, and a valid answer
+/// from the candidates reached (`ordin_solve::check`). Each package it
+/// chose is then read, its manifest the one its entry lists, each
+/// signature and bundle for it, and one of its signers granted its name
+/// and all it provides by the snapshot's grants. The updates of each are
+/// found in the snapshot's index; their own files aren't read.
+///
+/// # Errors
+///
+/// The lock is for another snapshot or isn't a valid answer, a file
+/// couldn't be fetched, or a package fails its checks.
+pub fn check_lock(
+    snapshot: &Snapshot<'_>,
+    reached: Reached,
+    request: &Request,
+    lock: &Lock,
+) -> Result<Verified, Error> {
+    let opened = LockSnapshot {
         name: snapshot.name().to_owned(),
         index: snapshot.digest(),
-    });
-    let chosen: Vec<Entry> = lock
+    };
+    if lock.snapshot.as_ref() != Some(&opened) {
+        let locked = lock.snapshot.as_ref().map_or_else(
+            || "no snapshot".to_owned(),
+            |s| format!("the snapshot {} with the index {}", s.name, s.index),
+        );
+        return Err(Error::Source(format!(
+            "the lock is for {locked}, not the snapshot {} with the index {}",
+            opened.name, opened.index
+        )));
+    }
+    ordin_solve::check(&reached.candidates, request, lock)?;
+    let Reached { mut entries, .. } = reached;
+    let chosen = lock
         .packages
         .iter()
-        .filter_map(|p| entries.remove(&p.manifest))
-        .collect();
+        .map(|p| {
+            entries
+                .remove(&p.manifest)
+                .ok_or_else(|| Error::Source(format!("{} {} wasn't reached", p.name, p.version)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let bases: Vec<&Entry> = chosen.iter().collect();
-    let mut updates: Vec<Update> = snapshot
-        .updates(&bases)?
-        .into_iter()
+    let updates = snapshot.updates(&bases)?;
+    let packages = snapshot.packages(chosen.clone())?;
+    Ok(Verified {
+        chosen,
+        packages,
+        updates,
+    })
+}
+
+/// The updates of the packages `verified` chose from `snapshot`, which
+/// aren't installed (until ORD-432): the snapshot's, then those of the
+/// updates repository's snapshot `elsewhere` (ORD-341), each read and
+/// checked against both repositories' grants. They are in the packages'
+/// order, the highest level of each first, wherever it was found; one
+/// that both hold is given once, as the snapshot's. Resolving finds them
+/// so, and the verify helper too.
+///
+/// # Errors
+///
+/// A shard or a file of an update in `elsewhere` can't be fetched or read,
+/// or an update there fails its checks.
+pub fn updates_for(
+    snapshot: &Snapshot<'_>,
+    elsewhere: Option<&Snapshot<'_>>,
+    verified: &Verified,
+) -> Result<Vec<Update>, Error> {
+    let mut updates: Vec<Update> = verified
+        .updates
+        .iter()
         .map(|entry| Update {
             name: entry.identity().name.clone(),
             version: entry.identity().version.clone(),
@@ -141,6 +231,7 @@ pub(crate) fn resolve(
         })
         .collect();
     if let Some(elsewhere) = elsewhere {
+        let bases: Vec<&Entry> = verified.chosen.iter().collect();
         let here: BTreeSet<Digest> = updates.iter().map(|u| u.package).collect();
         for package in elsewhere.updates_of(snapshot, &bases)? {
             if !here.contains(&package.digest()) {
@@ -158,8 +249,40 @@ pub(crate) fn resolve(
         let at = |u: &Update| bases.iter().position(|b| b.identity().name == u.name);
         updates.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| b.version.cmp(&a.version)));
     }
-    let packages = snapshot
-        .packages(chosen)?
+    Ok(updates)
+}
+
+/// What resolving against a snapshot gives.
+pub(crate) struct Chosen {
+    /// The lock.
+    pub lock: Lock,
+    /// Each package chosen, read and checked, by identity.
+    pub packages: BTreeMap<Digest, Package>,
+    /// The updates of the packages chosen, which aren't installed.
+    pub updates: Vec<Update>,
+}
+
+/// Resolves `request` against `snapshot`, checks the lock, and reads and
+/// checks each package chosen ([`check_lock`]). Update packages are never offered to the solver (until
+/// ORD-432 applies them on their bases); those of each package chosen are
+/// returned: the snapshot's, then those of the updates repository's
+/// snapshot `elsewhere` (ORD-341), each read and checked against both
+/// repositories' grants. One that both hold is given once, as the first's.
+pub(crate) fn resolve(
+    snapshot: &Snapshot<'_>,
+    elsewhere: Option<&Snapshot<'_>>,
+    request: &Request,
+) -> Result<Chosen, Error> {
+    let reached = reachable(snapshot, request)?;
+    let mut lock = solve(&reached.candidates, request)?;
+    lock.snapshot = Some(LockSnapshot {
+        name: snapshot.name().to_owned(),
+        index: snapshot.digest(),
+    });
+    let verified = check_lock(snapshot, reached, request, &lock)?;
+    let updates = updates_for(snapshot, elsewhere, &verified)?;
+    let packages = verified
+        .packages
         .into_iter()
         .map(|p| (p.digest(), p))
         .collect();

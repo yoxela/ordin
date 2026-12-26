@@ -29,6 +29,11 @@ fn every_target_resolves_on_its_own() {
         let request = Request::new(Arch::X86_64, vec![atom(&candidates, t).parse().unwrap()]);
         let lock = solve(&candidates, &request).unwrap_or_else(|e| panic!("{t}: {e}"));
         check(&lock, &candidates);
+        assert_eq!(
+            ordin_solve::check(&candidates, &request, &lock),
+            Ok(()),
+            "{t}"
+        );
         writeln!(summary, "{t}: {} packages", lock.packages.len()).unwrap();
         for c in &lock.choices {
             let by =
@@ -68,6 +73,7 @@ fn a_server_resolves_as_one_request() {
     );
     let lock = solve(&candidates, &request).unwrap();
     check(&lock, &candidates);
+    assert_eq!(ordin_solve::check(&candidates, &request, &lock), Ok(()));
     for t in server {
         assert!(lock.packages.iter().any(|p| p.name.as_str() == t), "{t}");
     }

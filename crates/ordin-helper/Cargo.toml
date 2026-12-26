@@ -16,7 +16,31 @@ name = "ordin-helper"
 path = "src/main.rs"
 
 [dependencies]
+ordin-core = { path = "../ordin-core" }
+ordin-depexpr = { path = "../ordin-depexpr" }
+ordin-fetch = { path = "../ordin-fetch" }
 ordin-helper-api = { path = "../ordin-helper-api" }
+ordin-install = { path = "../ordin-install" }
+ordin-plan = { path = "../ordin-plan" }
+ordin-repo = { path = "../ordin-repo" }
+ordin-sign = { path = "../ordin-sign" }
+ordin-solve = { path = "../ordin-solve" }
+ordin-tuf = { path = "../ordin-tuf" }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+jiff.workspace = true
+ordin-archive = { path = "../ordin-archive" }
+ordin-manifest = { path = "../ordin-manifest" }
+ordin-tree = { path = "../ordin-tree" }
+ordin-sandbox = { path = "../ordin-sandbox" }
+serde.workspace = true
+# Only the test server's.
+rcgen.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+rustls.workspace = true
 
 [lints]
 workspace = true

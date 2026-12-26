@@ -22,6 +22,7 @@ ordin-api = { path = "../crates/ordin-api" }
 ordin-archive = { path = "../crates/ordin-archive" }
 ordin-cache = { path = "../crates/ordin-cache" }
 ordin-composefs = { path = "../crates/ordin-composefs" }
+ordin-config = { path = "../crates/ordin-config" }
 ordin-core = { path = "../crates/ordin-core" }
 ordin-depexpr = { path = "../crates/ordin-depexpr" }
 ordin-fetch = { path = "../crates/ordin-fetch" }
@@ -91,6 +92,13 @@ bench = false
 [[bin]]
 name = "repo_index_parse"
 path = "fuzz_targets/repo_index_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "repository_entries_parse"
+path = "fuzz_targets/repository_entries_parse.rs"
 test = false
 doc = false
 bench = false
@@ -254,6 +262,13 @@ bench = false
 [[bin]]
 name = "helper_frame_parse"
 path = "fuzz_targets/helper_frame_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "repository_config_parse"
+path = "fuzz_targets/repository_config_parse.rs"
 test = false
 doc = false
 bench = false

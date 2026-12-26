@@ -4,8 +4,9 @@
 use super::*;
 use crate::message::Limits;
 use std::fs::File;
+use std::sync::Arc;
 
-fn nothing(_: &mut Session) -> Result<(), String> {
+fn nothing(_: &Arc<Session>) -> Result<(), String> {
     Ok(())
 }
 
@@ -137,4 +138,21 @@ fn a_session_answers_with_an_outcome() {
     b.send(&"question", &[]).unwrap();
     let (question, _): (String, _) = session.recv(0).unwrap();
     assert_eq!(question, "question");
+}
+
+#[test]
+fn a_session_answers_as_ok_and_takes_what_it_is_sent() {
+    let (helper, ordind) = UnixStream::pair().unwrap();
+    let handed = vec![dir()];
+    let session = Session::new(Channel::new(helper), handed);
+    assert_eq!(session.handed().len(), 1);
+    let ordind = Channel::new(ordind);
+    ordind.send(&"asked", &[]).unwrap();
+    let (asked, fds): (String, Vec<OwnedFd>) = session.recv(0).unwrap();
+    assert_eq!((asked.as_str(), fds.len()), ("asked", 0));
+    let lent = dir();
+    session.send(&"answered", &[lent.as_fd()]).unwrap();
+    let (answer, fds): (Outcome<String>, Vec<OwnedFd>) = ordind.recv(1).unwrap();
+    assert_eq!(answer, Outcome::Ok("answered".to_owned()));
+    assert_eq!(fds.len(), 1);
 }

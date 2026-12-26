@@ -18,10 +18,13 @@
 //! is ended.
 
 mod channel;
+pub mod fetch;
 pub mod frame;
 mod launch;
 mod message;
 mod serve;
+pub mod solve;
+pub mod verify;
 
 use std::io;
 use std::path::PathBuf;
