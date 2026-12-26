@@ -65,11 +65,21 @@ EOF
 } | sudo tee "$copy" >/dev/null
 sudo systemctl daemon-reload
 
+# What the test said is found in the journal from a second before it
+# started: once a oneshot service has ended, its invocation's ID is gone.
+since="@$(($(date +%s) - 1))"
 status=0
 sudo systemctl start "$name.service" || status=$?
-invocation=$(systemctl show --value -p InvocationID "$name.service")
-sudo journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation"
+sudo journalctl --sync
+said=$(sudo journalctl --no-pager -o cat -u "$name.service" --since "$since")
+echo "$said"
 if [ "$status" != 0 ]; then
     systemctl status --no-pager "$name.service" || true
+    exit "$status"
 fi
-exit "$status"
+# A run that said nothing proves nothing: the tests must have run, and
+# passed.
+if ! grep -q '^test result: ok\.' <<<"$said"; then
+    echo "the test's output, in the journal, doesn't say it passed" >&2
+    exit 1
+fi
