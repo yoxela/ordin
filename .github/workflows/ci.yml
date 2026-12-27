@@ -218,21 +218,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/image"
           sudo env ORDIN_TEST_IMAGE_DIR="$RUNNER_TEMP/image" ORDIN_TEST_IMAGE_REQUIRED=1 "$bin" \
             --exact image::as_root_an_image_mounts_and_verifies_until_an_object_is_altered --nocapture
-      # ORD-410: the daemon under systemd, from the units it ships with,
-      # asked by root and by an ordinary user. The test installs them on
-      # this machine, which is made for the run, and takes them away again.
-      # With the system's polkit, which decides what others than root may do.
-      - name: Run the daemon under systemd
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y -q --no-install-recommends polkitd
-          systemctl --version | head -n 1
-          pkaction --version
-          cargo build --locked -p ordin
-          bin=$(cargo test --locked -p ordind --test live --no-run --message-format=json \
-            | jq -r 'select(.executable != null and .target.name == "live") | .executable')
-          sudo env ORDIN_TEST_LIVE_REQUIRED=1 \
-            ORDIN_TEST_LIVE_ORDIN="$GITHUB_WORKSPACE/target/debug/ordin" "$bin" --nocapture
       # ORD-420: helpers started by root, as ordind starts them: as nobody,
       # with no other groups, a credential reaching them only as a
       # descriptor; and the sandbox refusing root itself. A helper's program
@@ -261,6 +246,24 @@ jobs:
         run: |
           scripts/ci/unit-helpers.sh crates/ordind/systemd/ordind.service \
             /usr/local/libexec/ordin-test/roles /usr/local/libexec/ordin-test/ordin-helper
+      # ORD-410: the daemon under systemd, from the units it ships with,
+      # asked by root and by an ordinary user. The test installs them on
+      # this machine, which is made for the run, and takes them away again.
+      # With the system's polkit, which decides what others than root may do.
+      # ORD-430: and makes plans with the real helpers, from a repository
+      # over HTTPS, after the sandbox is allowed above.
+      - name: Run the daemon under systemd
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -q --no-install-recommends polkitd
+          systemctl --version | head -n 1
+          pkaction --version
+          cargo build --locked -p ordin -p ordin-helper
+          bin=$(cargo test --locked -p ordind --test live --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "live") | .executable')
+          sudo env ORDIN_TEST_LIVE_REQUIRED=1 \
+            ORDIN_TEST_LIVE_ORDIN="$GITHUB_WORKSPACE/target/debug/ordin" \
+            ORDIN_TEST_LIVE_HELPER="$GITHUB_WORKSPACE/target/debug/ordin-helper" "$bin" --nocapture
       - name: Say which calls a seccomp filter killed for
         if: failure()
         run: scripts/ci/seccomp-log.sh

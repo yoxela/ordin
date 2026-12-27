@@ -38,6 +38,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 futures-core.workspace = true
+# Only the HTTPS test server's, in the live test.
+rcgen.workspace = true
+rustls.workspace = true
 tempfile.workspace = true
 zbus = { workspace = true, features = ["bus-impl"] }
 
