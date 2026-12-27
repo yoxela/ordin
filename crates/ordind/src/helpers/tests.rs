@@ -155,6 +155,42 @@ fn the_store_must_be_there_for_a_scratch_directory() {
 }
 
 #[test]
+fn a_scratch_directory_cant_be_made_in_a_store_no_one_may_write() {
+    let (t, root) = host("");
+    let store = t.path().join("var/lib/ordin");
+    chmod(&store, 0o555);
+    let made = scratch(&root, me(), None);
+    chmod(&store, 0o755);
+    // Root may write there all the same.
+    if me() != 0 {
+        let e = made.unwrap_err();
+        assert!(e.to_string().contains("scratch: making it: "), "{e}");
+    }
+}
+
+/// A helper never heard from.
+struct Silent;
+
+impl Started for Silent {
+    fn send_value(&mut self, _: &serde_json::Value, _: &[BorrowedFd<'_>]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn recv_value(&mut self, _: usize) -> Result<(serde_json::Value, Vec<OwnedFd>), Error> {
+        Err(Error::Closed)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_running_helper_shows_nothing_of_itself() {
+    assert_eq!(format!("{:?}", Running(Box::new(Silent))), "Running(..)");
+}
+
+#[test]
 fn a_helper_is_started_only_from_an_absolute_path_and_never_as_root() {
     let start = Start {
         protocol: PROTOCOL,

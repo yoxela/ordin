@@ -796,5 +796,6 @@ fn believed(
     Ok(lock)
 }
 
+// The server's tests make plans with the same fake helpers.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

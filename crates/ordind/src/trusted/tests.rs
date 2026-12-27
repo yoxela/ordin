@@ -92,6 +92,20 @@ fn the_states_are_kept_from_everyone_else_beside_the_store() {
     fs::set_permissions(&repos, fs::Permissions::from_mode(0o750)).unwrap();
     let e = Trusted::open(&root, me()).unwrap_err();
     assert!(matches!(e, InputError::Unsafe { .. }), "{e:?}");
+    // The states can't be made in a store no one may write. Root may
+    // write there all the same.
+    let t = tempfile::tempdir().unwrap();
+    fs::create_dir_all(t.path().join("var/lib/ordin")).unwrap();
+    fs::set_permissions(t.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let store = t.path().join("var/lib/ordin");
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o555)).unwrap();
+    let root = Dir::root(t.path(), me()).unwrap();
+    let opened = Trusted::open(&root, me());
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+    if me() != 0 {
+        let e = opened.unwrap_err();
+        assert!(e.to_string().contains("repos: making it: "), "{e}");
+    }
     // There is no store.
     let t = tempfile::tempdir().unwrap();
     let root = Dir::root(t.path(), me()).unwrap();
@@ -339,6 +353,14 @@ fn a_damaged_state_is_refused_not_mended() {
         trusted.load(&pin()),
         Err(InputError::Unsafe { .. })
     ));
+    fs::set_permissions(dir.join("root.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    trusted.load(&pin()).unwrap().unwrap();
+    // Its directory, which others may read.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(matches!(
+        trusted.load(&pin()),
+        Err(InputError::Unsafe { .. })
+    ));
 }
 
 #[test]
@@ -368,6 +390,21 @@ fn what_a_crash_left_beside_a_state_is_removed_only_if_it_is_files() {
         .unwrap_err();
     assert!(e.to_string().contains("sub: removing it: "), "{e}");
     assert!(next.join("sub").exists());
+    // Nor is a directory others may read there, whatever it holds.
+    fs::remove_dir(next.join("sub")).unwrap();
+    fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+    let e = trusted
+        .replace(
+            &pin(),
+            &state(&[("root.json", "{}")]),
+            &versions(1, 1, 1, 1),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, ReplaceError::Input(InputError::Unsafe { .. })),
+        "{e:?}"
+    );
+    assert!(next.exists());
 }
 
 #[test]

@@ -92,6 +92,12 @@ struct World {
     /// The length the verify helper says of the first state file, if not
     /// its own.
     state_length: Option<u64>,
+    /// The state files the verify helper says it gave back, if not those
+    /// it wrote.
+    state_files: Option<Vec<StateFile>>,
+    /// The question the verify helper answers with the wrong kind of
+    /// answer: `open`, `state`, `candidates` or `check`.
+    wrong: Option<&'static str>,
     candidates: Vec<u8>,
     solved: Result<Lock, String>,
     /// The length the solve helper says, if not its own.
@@ -125,6 +131,8 @@ impl World {
             ],
             updates_state: None,
             state_length: None,
+            state_files: None,
+            wrong: None,
             candidates: b"[]".to_vec(),
             solved: Err("not scripted".to_owned()),
             solved_length: None,
@@ -146,9 +154,22 @@ impl World {
 
 /// Helpers that answer from a shared [`World`].
 #[derive(Clone, Debug)]
-struct Fakes(Arc<Mutex<World>>);
+pub(crate) struct Fakes(Arc<Mutex<World>>);
 
 impl Fakes {
+    /// Helpers that open snapshot `20261226T000000Z` and find the lock of
+    /// `app` and `nginx`, which installs `libc` too, from it.
+    pub(crate) fn scripted() -> Self {
+        let mut world = World::new();
+        let snapshot = snapshot(&world.opened);
+        world.solved = Ok(lock(
+            &["app", "nginx"],
+            &[("app", "1.0-1"), ("libc", "2.0-1"), ("nginx", "1.2-1")],
+            Some(snapshot),
+        ));
+        Self(Arc::new(Mutex::new(world)))
+    }
+
     fn world(&self) -> MutexGuard<'_, World> {
         self.0.lock().unwrap()
     }
@@ -201,6 +222,26 @@ fn sealed(fd: &OwnedFd) -> bool {
 impl Scripted {
     fn verify(&self, world: &mut World, message: Value, fds: &[OwnedFd]) -> Reply {
         let request: verify::Request = serde_json::from_value(message).unwrap();
+        let question = match &request {
+            verify::Request::Open | verify::Request::Fetched(_) => "open",
+            verify::Request::State => "state",
+            verify::Request::Candidates(_) => "candidates",
+            verify::Request::Check => "check",
+        };
+        if world.wrong == Some(question) {
+            let candidates = verify::Answer::Candidates(verify::Candidates {
+                count: 0,
+                length: 0,
+            });
+            return if question == "candidates" {
+                reply(&verify::Answer::Opened(verify::Opened {
+                    repository: world.opened.clone(),
+                    updates: None,
+                }))
+            } else {
+                reply(&candidates)
+            };
+        }
         match request {
             verify::Request::Open if world.asks_mirrors => {
                 reply(&verify::Answer::Fetch(fetch::Request::Mirrors))
@@ -228,6 +269,9 @@ impl Scripted {
                 let mut repository = give(&world.state, &fds[..MAX_STATE_FILES]);
                 if let (Some(length), Some(first)) = (world.state_length, repository.first_mut()) {
                     first.length = length;
+                }
+                if let Some(files) = &world.state_files {
+                    repository.clone_from(files);
                 }
                 let updates = world
                     .updates_state
@@ -382,7 +426,8 @@ struct System {
     fakes: Fakes,
 }
 
-fn plain() -> String {
+/// A repository.toml naming a repository and a mirror.
+pub(crate) fn plain() -> String {
     format!(
         "url = \"https://example.org/r/\"\npin = \"{PIN}\"\nmirrors = [\"https://cache.example.org:9443/r/\"]\n"
     )
@@ -415,16 +460,9 @@ impl System {
         let installed = lock(&["app"], &[("app", "1.0-1"), ("libc", "2.0-1")], None);
         store.new_generation(&installed, None, None).unwrap();
         store.set_ref(RefName::Current, 1).unwrap();
-        let mut world = World::new();
-        let snapshot = snapshot(&world.opened);
-        world.solved = Ok(lock(
-            &["app", "nginx"],
-            &[("app", "1.0-1"), ("libc", "2.0-1"), ("nginx", "1.2-1")],
-            Some(snapshot),
-        ));
         Self {
             dir,
-            fakes: Fakes(Arc::new(Mutex::new(world))),
+            fakes: Fakes::scripted(),
         }
     }
 
@@ -855,6 +893,163 @@ fn a_helper_that_says_what_isnt_so_is_not_believed() {
     system.world().signer = "re\x07lease".to_owned();
     let made = system.plan(&install(&["nginx"])).unwrap();
     assert_eq!(made.planned.signers[0].signer, "re\u{fffd}lease");
+}
+
+#[test]
+fn a_helper_that_answers_another_question_is_not_believed() {
+    let system = System::new(&plain());
+    for (question, says) in [
+        ("open", "isn't an opened snapshot"),
+        ("state", "isn't the trusted state"),
+    ] {
+        system.world().wrong = Some(question);
+        system.fails(&install(&["nginx"]), ErrorKind::Failed, says);
+        assert!(system.kept(PIN).is_none(), "nothing should be kept");
+    }
+    for (question, says) in [
+        ("candidates", "isn't the candidates"),
+        ("check", "isn't a lock checked"),
+    ] {
+        system.world().wrong = Some(question);
+        system.fails(&install(&["nginx"]), ErrorKind::Failed, says);
+    }
+    system.world().wrong = None;
+    system.plan(&install(&["nginx"])).unwrap();
+}
+
+#[test]
+fn an_updates_repository_the_host_doesnt_have_or_does_is_never_taken_on_a_helpers_word() {
+    // Opened, though the host has none.
+    let system = System::new(&plain());
+    system.world().opened_updates = Some(current("20261225T120000Z", 7));
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        "the updates repository was opened, or not, wrongly",
+    );
+    system.world().opened_updates = None;
+    // Its state given back, though the host has none.
+    system.world().updates_state = Some(vec![("root.json".to_owned(), b"{}".to_vec())]);
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        "the updates repository's state was given back, or not, wrongly",
+    );
+    assert!(system.kept(UPDATES_PIN).is_none());
+
+    // The host has one: it must be opened, and its state given back.
+    let system = System::new(&with_updates());
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        "the updates repository was opened, or not, wrongly",
+    );
+    system.world().opened_updates = Some(current("20261225T120000Z", 7));
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        "the updates repository's state was given back, or not, wrongly",
+    );
+    assert!(system.kept(UPDATES_PIN).is_none());
+}
+
+#[test]
+fn a_state_given_back_is_only_the_trusted_states_files_in_the_memfds_lent() {
+    let system = System::new(&plain());
+    let file = |name: &str| StateFile {
+        name: name.to_owned(),
+        length: 0,
+    };
+    let more: Vec<_> = (0..=MAX_STATE_FILES)
+        .map(|i| file(&format!("{i}.json")))
+        .collect();
+    system.world().state_files = Some(more);
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        "it gave back 9 files of the trusted state, in 8 memfds",
+    );
+    system.world().state_files = Some(vec![file("../root.json")]);
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        "\"../root.json\" isn't a file of the trusted state",
+    );
+    assert!(system.kept(PIN).is_none(), "nothing should be kept");
+    // Larger than a state's file may be, though its length is said truly.
+    system.world().state_files = None;
+    let too_large = usize::try_from(MAX_STATE_FILE).unwrap() + 1;
+    system.world().state[1].1 = vec![b' '; too_large];
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        &format!("is {too_large} bytes, more than {MAX_STATE_FILE}"),
+    );
+    assert!(system.kept(PIN).is_none(), "nothing should be kept");
+}
+
+#[test]
+fn a_kept_state_that_cant_be_replaced_or_read_fails_the_plan() {
+    let system = System::new(&plain());
+    system.plan(&install(&["nginx"])).unwrap();
+    let repos = system.root().join("var/lib/ordin/repos");
+    // Nothing can be written beside the kept state, so the refresh can't
+    // be kept. Root may write there all the same.
+    chmod(&repos, 0o500);
+    let made = system.plan(&install(&["nginx"]));
+    chmod(&repos, 0o700);
+    if me() != 0 {
+        let e = made.unwrap_err();
+        assert_eq!(e.code, ErrorKind::Failed.code(), "{e:?}");
+        assert!(e.message.contains(".new: making it: "), "{e:?}");
+    }
+    assert_eq!(system.kept(PIN).unwrap().versions.timestamp, 3);
+    // A kept file larger than a state's file may be isn't handed to a
+    // helper.
+    let kept = repos
+        .join(format!("sha256-{}", &PIN[7..]))
+        .join("timestamp.json");
+    let too_large = usize::try_from(MAX_STATE_FILE).unwrap() + 1;
+    fs::write(&kept, vec![b' '; too_large]).unwrap();
+    system.fails(
+        &install(&["nginx"]),
+        ErrorKind::Failed,
+        &format!("the trusted timestamp.json holds more than {MAX_STATE_FILE} bytes"),
+    );
+}
+
+#[test]
+fn a_login_is_handed_to_the_repositorys_fetch_helper_alone() {
+    let config = with_updates().replacen(
+        "\n[updates]",
+        "token-file = \"/etc/ordin/auth/token\"\n\n[updates]",
+        1,
+    );
+    let system = System::new(&config);
+    let auth = system.root().join("etc/ordin/auth");
+    fs::create_dir(&auth).unwrap();
+    chmod(&auth, 0o755);
+    fs::write(auth.join("token"), "the token\n").unwrap();
+    chmod(&auth.join("token"), 0o600);
+    {
+        let mut world = system.world();
+        world.opened_updates = Some(current("20261225T120000Z", 7));
+        world.updates_state = Some(vec![("root.json".to_owned(), b"{\"u\":1}".to_vec())]);
+    }
+    system.plan(&install(&["nginx"])).unwrap();
+    let world = system.world();
+    let (repository, lent) = &world.fetch_setups[0];
+    assert_eq!(
+        repository.login,
+        Some(fetch::Login::Web {
+            token: true,
+            client: false
+        })
+    );
+    assert_eq!(*lent, 1);
+    let (updates, lent) = &world.fetch_setups[1];
+    assert_eq!(updates.login, None);
+    assert_eq!(*lent, 0);
 }
 
 #[test]

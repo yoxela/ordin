@@ -158,6 +158,15 @@ fn a_file_is_regular_and_kept_as_it_must_be() {
         unsafe_why(d.file("fifo", me(), Kept::Secret).unwrap_err()),
         "isn't a regular file"
     );
+    // One it can't open is an error, not refused as unsafe. Root may open
+    // it all the same.
+    chmod(&t.path().join("d/f"), 0o000);
+    let opened = d.file("f", me(), Kept::Secret);
+    if me() != 0 {
+        let e = opened.unwrap_err();
+        assert!(matches!(e, InputError::Io { .. }), "{e:?}");
+        assert!(e.to_string().contains("f: opening it: "), "{e}");
+    }
     chmod(&t.path().join("d/f"), 0o644);
     let other = stranger(&t.path().join("d/f"));
     let why = unsafe_why(d.file("f", other, Kept::Public).unwrap_err());
