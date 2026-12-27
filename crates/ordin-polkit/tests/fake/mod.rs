@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use futures_core::Stream;
 use tokio::net::{UnixListener, UnixStream};
+use zbus::Variant;
 use zbus::connection::Builder;
-use zbus::zvariant::Value;
 use zbus::{Connection, Guid, Message};
 
 /// Long enough that only a hang reaches it.
@@ -116,7 +116,7 @@ fn pid_of(fd: &impl AsRawFd) -> u32 {
 
 fn question(message: &Message) -> Asked {
     type Body<'a> = (
-        (&'a str, HashMap<&'a str, Value<'a>>),
+        (&'a str, HashMap<&'a str, Variant<'a>>),
         &'a str,
         HashMap<&'a str, &'a str>,
         u32,
@@ -130,10 +130,10 @@ fn question(message: &Message) -> Asked {
     assert_eq!(subject.len(), 2, "{subject:?}");
     assert!(!cancellation.is_empty());
     assert!(flags <= 1);
-    let Value::Fd(process) = &subject["pidfd"] else {
+    let Variant::Fd(process) = &subject["pidfd"] else {
         panic!("{subject:?}");
     };
-    let Value::I32(uid) = subject["uid"] else {
+    let Variant::I32(uid) = subject["uid"] else {
         panic!("{subject:?}");
     };
     let mut details: Vec<_> = details
@@ -151,9 +151,9 @@ fn question(message: &Message) -> Asked {
 }
 
 async fn serve(stream: UnixStream, script: Script, tell: Sender<Event>) {
-    let built = Builder::unix_stream(stream)
+    // zbus takes the socket itself, and drives it on this runtime.
+    let built = Builder::unix_stream(stream.into_std().unwrap())
         .server(Guid::generate())
-        .unwrap()
         .p2p()
         .build_message_stream()
         .await;
