@@ -45,11 +45,24 @@ pub enum ErrorKind {
     Stopping,
     /// The caller may do this only once a password is given, and none was.
     AuthorizationRequired,
+    /// What was asked can't be had from what the repository offers; the
+    /// message says why.
+    Unsolvable,
+    /// A package named isn't installed.
+    NotInstalled,
+    /// A package asked to be removed is needed by what stays.
+    StillNeeded,
+    /// The host's own configuration, in `/etc/ordin`, is missing, isn't
+    /// safe to trust, or isn't what it must be.
+    Misconfigured,
+    /// The repository offered metadata older than the host has trusted: a
+    /// host never goes back.
+    RolledBack,
 }
 
 impl ErrorKind {
     /// Every kind.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 20] = [
         Self::Parse,
         Self::InvalidRequest,
         Self::MethodNotFound,
@@ -65,6 +78,11 @@ impl ErrorKind {
         Self::TooManyConnections,
         Self::Stopping,
         Self::AuthorizationRequired,
+        Self::Unsolvable,
+        Self::NotInstalled,
+        Self::StillNeeded,
+        Self::Misconfigured,
+        Self::RolledBack,
     ];
 
     /// Its code: JSON-RPC's own for the first five, Ordin's from 1 up.
@@ -86,6 +104,11 @@ impl ErrorKind {
             Self::TooManyConnections => 8,
             Self::Stopping => 9,
             Self::AuthorizationRequired => 10,
+            Self::Unsolvable => 11,
+            Self::NotInstalled => 12,
+            Self::StillNeeded => 13,
+            Self::Misconfigured => 14,
+            Self::RolledBack => 15,
         }
     }
 
@@ -108,6 +131,11 @@ impl ErrorKind {
             Self::TooManyConnections => "too_many_connections",
             Self::Stopping => "stopping",
             Self::AuthorizationRequired => "authorization_required",
+            Self::Unsolvable => "unsolvable",
+            Self::NotInstalled => "not_installed",
+            Self::StillNeeded => "still_needed",
+            Self::Misconfigured => "misconfigured",
+            Self::RolledBack => "rolled_back",
         }
     }
 }

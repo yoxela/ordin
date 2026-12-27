@@ -109,6 +109,64 @@ pub struct Collected {
     pub removed: Vec<u64>,
 }
 
+/// `v1.plan`'s result: a plan, which the daemon keeps for an hour, and
+/// what was found in making it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Planned {
+    /// The plan's identity: the BLAKE3 digest of its canonical JSON.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
+    pub digest: Digest,
+    /// The plan, as `ordin-plan`'s `PLAN.md` describes it: its canonical
+    /// JSON is what the digest is of.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::plan"))]
+    pub plan: serde_json::Value,
+    /// Who signed each package the plan's lock holds.
+    pub signers: Vec<Signer>,
+    /// The updates the repositories offer of the packages chosen, which no
+    /// plan takes yet (ORD-432).
+    pub updates: Vec<Offered>,
+    /// The mirrors passed over, and why.
+    pub passed_over: Vec<PassedOver>,
+}
+
+/// Who signed a package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Signer {
+    /// The package: the digest of its manifest.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
+    pub manifest: Digest,
+    /// Its signer, as the repository's grants name them.
+    pub signer: String,
+}
+
+/// An update offered of a package chosen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Offered {
+    /// The package it updates.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::name"))]
+    pub name: PackageName,
+    /// The version it brings, as text.
+    pub version: String,
+    /// The update package: the digest of its manifest.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
+    pub package: Digest,
+    /// Whether it is in the repository of updates, not the repository.
+    pub from_updates_repository: bool,
+}
+
+/// A mirror passed over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PassedOver {
+    /// Its URL.
+    pub mirror: String,
+    /// Why.
+    pub why: String,
+}
+
 /// A job's name: 128 random bits as 32 lowercase hex digits, so that no
 /// job is ever mistaken for another, even after the daemon restarts. It
 /// isn't a secret: who may see a job is checked each time.

@@ -7,8 +7,11 @@
 //! A verify helper checks a repository as a host must: the TUF refresh
 //! from the pinned root, the snapshot, the index shards a request reaches,
 //! and the packages chosen. It writes only into the scratch directory
-//! `ordind` hands it, which holds a copy of the host's trusted state; it
-//! has no network. Whatever it needs from the repository it asks for with
+//! `ordind` hands it, which it empties first; it has no network. The
+//! host's trusted state comes with its [`Setup`], each file in a sealed
+//! memfd, since `ordind` keeps the state where no helper can reach it,
+//! and goes back the same way once the refresh has moved it on
+//! ([`Request::State`]): `ordind` never opens a file a helper wrote. Whatever it needs from the repository it asks for with
 //! [`Answer::Fetch`], which `ordind` gives to a fetch helper, and answers
 //! with [`Request::Fetched`], the files in sealed memfds. [`relay`] does
 //! that, for `ordind` and for tests alike.
@@ -20,7 +23,8 @@
 //! holds both snapshots, since an update there is taken only if one of
 //! its signers is granted its names by both repositories' grants.
 //!
-//! Once the snapshot is open, it is asked once for the candidates of a
+//! Once the snapshot is open and the state given back, it is asked once
+//! for the candidates of a
 //! request, [`Request::Candidates`]: the index entries of every package the
 //! request reaches, written into a memfd `ordind` hands it, as
 //! `ordin_repo::index::entries_to_json` writes them. Then once to check
@@ -39,13 +43,14 @@ use ordin_core::{Arch, Digest};
 use rustix::fs::{MemfdFlags, SealFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Helper, MAX_FDS, fetch};
+use crate::{Error, MAX_FDS, Talk, fetch};
 
 /// The role's name.
 pub const ROLE: &str = "verify";
 
 /// Where, beneath its directory, a verify helper keeps the trusted state,
-/// which `ordind` copies in before and takes back after.
+/// which `ordind` hands in with the [`Setup`] and takes back with
+/// [`Request::State`].
 pub const STATE: &str = "state";
 
 /// Where, beneath its directory, a verify helper keeps what it fetched.
@@ -59,7 +64,37 @@ pub const UPDATES_STATE: &str = "updates-state";
 /// from the updates repository.
 pub const UPDATES_DOWNLOADS: &str = "updates-downloads";
 
-/// The first message after [`Ready`](crate::Ready): what to check.
+/// The most files one repository's trusted state holds: its pin, the
+/// latest time it was used at, and the metadata of `root`, `timestamp`,
+/// `snapshot`, `targets` and the newest `index`, with room to spare.
+pub const MAX_STATE_FILES: usize = 8;
+
+// Both repositories' states fit in one message.
+const _: () = assert!(2 * MAX_STATE_FILES <= MAX_FDS);
+
+/// The largest file of the trusted state, as `ordin-tuf` reads at most.
+pub const MAX_STATE_FILE: u64 = 64 << 20;
+
+/// Whether `name` is the name of a file of a repository's trusted state,
+/// as `ordin-tuf` keeps it: `pin`, `latest-known-time`, or a role's
+/// metadata, `.json`, one plain path segment of at most 255 bytes that
+/// isn't hidden. `ordind` keeps no other file a verify helper gives it,
+/// and hands it no other.
+#[must_use]
+pub fn is_state_name(name: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._%".contains(&b);
+    name == "pin"
+        || name == "latest-known-time"
+        || (name.len() <= 255
+            && name.ends_with(".json")
+            && !name.starts_with('.')
+            && name.bytes().all(allowed))
+}
+
+/// The first message after [`Ready`](crate::Ready): what to check. The
+/// sealed memfds of the trusted states' files come with it, in the order
+/// [`Repository::state`] names them: the repository's, then the updates
+/// repository's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
@@ -83,6 +118,10 @@ pub struct Repository {
     /// The root it is trusted from: the SHA-256 digest of one root
     /// version's exact bytes.
     pub pin: Digest,
+    /// The names of the files of its trusted state, as `ordind` kept it,
+    /// each [`is_state_name`], at most [`MAX_STATE_FILES`]: none if it has
+    /// none yet, and the refresh starts from the pin.
+    pub state: Vec<String>,
 }
 
 /// What `ordind` sends a verify helper.
@@ -92,12 +131,19 @@ pub enum Request {
     /// Refresh the trusted state and open the current snapshot: answered
     /// with [`Answer::Opened`]. It comes first, once.
     Open,
+    /// Give back the trusted state the refresh left, each file written
+    /// into one of the empty memfds that come with it, in the order of its
+    /// name: the repository's into the first [`MAX_STATE_FILES`], and the
+    /// updates repository's, if there is one, into the next as many.
+    /// Answered with [`Answer::State`]. It comes after [`Request::Open`],
+    /// once.
+    State,
     /// The fetch helper's answer to the helper's last [`Answer::Fetch`],
     /// with the memfds it wrote, sealed.
     Fetched(fetch::Answer),
     /// Write the index entries of every package `Ask` reaches, other than
     /// updates, into the one memfd that comes with it: answered with
-    /// [`Answer::Candidates`]. It comes after [`Request::Open`], once.
+    /// [`Answer::Candidates`]. It comes after [`Request::State`], once.
     Candidates(Ask),
     /// Check the lock in the one sealed memfd that comes with it, as the
     /// solve helper wrote it from the candidates: answered with
@@ -131,10 +177,33 @@ pub enum Answer {
     /// The snapshot opened, and the updates repository's too if there is
     /// one.
     Opened(Opened),
+    /// The trusted state was written.
+    State(States),
     /// The candidates were written.
     Candidates(Candidates),
     /// The lock was checked, and holds.
     Checked(Checked),
+}
+
+/// What the verify helper wrote of the trusted states.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct States {
+    /// The repository's files, in the memfds from the first.
+    pub repository: Vec<StateFile>,
+    /// The updates repository's, in the memfds from the
+    /// [`MAX_STATE_FILES`]th, if there is one.
+    pub updates: Option<Vec<StateFile>>,
+}
+
+/// One file of a trusted state, written into the memfd in its place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateFile {
+    /// Its name.
+    pub name: String,
+    /// How many bytes, from the memfd's start.
+    pub length: u64,
 }
 
 /// What the verify helper found of a lock it checked.
@@ -317,10 +386,10 @@ pub fn sealed(fd: BorrowedFd<'_>) -> Result<bool, Error> {
 /// couldn't be made or sealed. A verify helper that asks for more files
 /// at once than a frame can hand on is malformed, and so is one that asks
 /// the updates repository when there is no fetch helper for it.
-pub fn relay(
-    verify: &mut Helper,
-    fetch: &mut Helper,
-    mut updates: Option<&mut Helper>,
+pub fn relay<V: Talk, F: Talk>(
+    verify: &mut V,
+    fetch: &mut F,
+    mut updates: Option<&mut F>,
     request: &Request,
     fds: &[BorrowedFd<'_>],
 ) -> Result<Answer, Error> {

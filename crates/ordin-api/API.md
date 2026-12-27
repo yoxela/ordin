@@ -81,6 +81,7 @@ Always look at `action.id` first: a rule without it decides about every action o
 | `v1.status` | None | What `ordin status --json` prints | Anyone |
 | `v1.list` | `generation`, optional: the current one if left out | What `ordin list --json` prints | Anyone |
 | `v1.gc` | `keep`, optional: how many of the newest generations to keep, besides those a ref names (3 if left out). `dry_run`, optional: only say what would be removed. `interactive`, optional: whether someone is there to give a password. | A job | Root, or whoever polkit allows |
+| `v1.plan` | One key: `install`, a list of dependency expressions, at least one; `remove`, a list of installed packages, at least one; or `update`, a list of installed packages, none for all of them | A plan, kept for an hour (see Plans) | Anyone |
 | `v1.job.list` | None | `jobs`: every job the caller may see, oldest first | Anyone |
 | `v1.job.watch` | `job` | The job | Its owner, or root |
 | `v1.job.cancel` | `job` | The job | Its owner, or root |
@@ -113,6 +114,31 @@ A change runs as a job. The method that starts one answers at once with the job,
 - **Cancelling works until the job starts to change things.** A cancelled job has changed nothing. `v1.job.cancel` answers before the job has ended. Wait for its end, because a job that only reads may be `done` before it notices.
 - **Finished jobs are remembered for 10 minutes,** the last 32 of them, in memory. A daemon that restarts has forgotten them.
 
+## Plans
+
+`v1.plan` works out what a change would do to the generation installed now, and changes nothing on the system but the trusted state of its repositories, which only moves forward. It reads the host's repositories from `/etc/ordin/repository.toml` (see `ordin-config`'s `REPOSITORY.md`); a caller never names one. It reads the repository, checks it as a host must, and solves the request in the daemon's sandboxed helpers, so it may take minutes. One plan is made at a time; a second waits its turn.
+
+```
+→ {"jsonrpc":"2.0","id":3,"method":"v1.plan","params":{"install":["nginx"]}}
+← {"jsonrpc":"2.0","id":3,"result":{"digest":"blake3:…","plan":{…},"signers":[…],"updates":[],"passed_over":[]}}
+```
+
+- **install** asks for what the installed generation asks for, and the new expressions besides.
+- **remove** drops each requirement that is a removed package alone. If what stays still needs a package, the plan is refused with `still_needed`, naming it.
+- **update** asks for the same as before, preferring the installed version of each package but those named, or of none if no package is named.
+
+What is installed is preferred in every plan, so only what must change does. What packages recommend is wanted.
+
+| Field | Value |
+| --- | --- |
+| `digest` | The plan's identity: the BLAKE3 digest of its canonical JSON |
+| `plan` | The plan, as `ordin-plan`'s `PLAN.md` describes it: the request, the generation it starts from, the new lock, the changes, the repositories' role versions and snapshots it was checked against, and when it expires |
+| `signers` | `manifest` and `signer`: who signed each package the new lock holds |
+| `updates` | `name`, `version`, `package` and `from_updates_repository`: the updates offered of the packages chosen, which no plan takes yet |
+| `passed_over` | `mirror` and `why`: each mirror passed over |
+
+The daemon keeps each plan in memory for the hour it is good for, the last 32 of them. A daemon that restarts has forgotten them.
+
 ## Errors
 
 `error.code` and `error.data.kind` say the same, for programs. `error.message` is for people, and may change.
@@ -134,6 +160,11 @@ A change runs as a job. The method that starts one answers at once with the job,
 | 8 | `too_many_connections` | Too many connections, in all or from this user |
 | 9 | `stopping` | The daemon is stopping; connect again |
 | 10 | `authorization_required` | The caller may do this once a password is given, and none was: `interactive` wasn't sent, nobody answered in time, or there is no agent to ask with |
+| 11 | `unsolvable` | What was asked can't be had from what the repository offers; the message says why |
+| 12 | `not_installed` | A package named isn't installed |
+| 13 | `still_needed` | A package asked to be removed is needed by what stays |
+| 14 | `misconfigured` | The host's configuration in `/etc/ordin` is missing, isn't safe to trust, or isn't what it must be |
+| 15 | `rolled_back` | The repository offered metadata older than the host has trusted, and a host never goes back |
 
 `id` is null if the request was too broken to have one, and for `too_many_connections`, which is sent before any request is read.
 
@@ -148,5 +179,6 @@ A change runs as a job. The method that starts one answers at once with the job,
 | Time for a request to arrive | 10 seconds from its first byte | Closed |
 | Time for the client to read a message | 30 seconds | Closed |
 | Time to give a password | 2 minutes | `authorization_required` |
+| Time for each of a plan's helpers | 10 minutes | `failed` |
 
 The daemon exits when nobody needs it, and systemd starts it again for the next connection. A client notices nothing.

@@ -44,6 +44,30 @@ pub fn name_lookup_files() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The files the system keeps its trusted certificates in, one of which a
+/// fetch helper that trusts the system's ([`Setup::roots`] none) may read,
+/// as `openssl-probe` looks for them on Linux. Each is opened through any
+/// symbolic link, as [`NAME_LOOKUP`]'s are.
+pub const TRUST_STORE: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/ssl/cert.pem",
+];
+
+/// The first of [`TRUST_STORE`] this system has, which is the one read:
+/// none if it has none, when no server is trusted.
+#[must_use]
+pub fn trust_store_file() -> Option<PathBuf> {
+    TRUST_STORE
+        .iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+        .map(Path::to_path_buf)
+}
+
 /// The first message after [`Ready`](crate::Ready): where to fetch from.
 /// With a [`Login`], the descriptors it names come with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

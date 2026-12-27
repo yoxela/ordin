@@ -34,7 +34,8 @@ mod roles {
     use std::time::Duration;
 
     use crate::fixture::{
-        asking, direct, granting, paired, paths, problem, related, repository, resolving, soon,
+        asking, direct, granting, nothing_installed, paired, paths, problem, related, repository,
+        resolving, soon,
     };
     use crate::server::{Ca, Reply, Server};
     use ordin_core::{Arch, Digest};
@@ -568,8 +569,14 @@ mod roles {
         let dir = File::open(scratch).unwrap();
         let mut helper = launcher.start(&start, &[dir.as_fd()])?;
         let setup = verify::Setup {
-            repository: verify::Repository { pin },
-            updates: updates.map(|pin| verify::Repository { pin }),
+            repository: verify::Repository {
+                pin,
+                state: Vec::new(),
+            },
+            updates: updates.map(|pin| verify::Repository {
+                pin,
+                state: Vec::new(),
+            }),
             allow_stale: false,
             trusted_root: None,
         };
@@ -665,7 +672,27 @@ mod roles {
             matches!(answer, verify::Answer::Opened(_)),
             "the snapshot was answered with {answer:?}"
         );
+        given_back(&mut verify, &mut fetch, None, 1);
         (verify, fetch)
+    }
+
+    /// The trusted state a verify helper gives back, of `repositories`
+    /// repositories, and the memfds it wrote it into.
+    fn given_back(
+        verify: &mut Helper,
+        fetch: &mut Helper,
+        updates: Option<&mut Helper>,
+        repositories: usize,
+    ) -> (verify::States, Vec<OwnedFd>) {
+        let outs: Vec<OwnedFd> = (0..verify::MAX_STATE_FILES * repositories)
+            .map(|_| memfd())
+            .collect();
+        let lent: Vec<_> = outs.iter().map(AsFd::as_fd).collect();
+        let answer = verify::relay(verify, fetch, updates, &verify::Request::State, &lent).unwrap();
+        let verify::Answer::State(states) = answer else {
+            panic!("the state was answered with {answer:?}");
+        };
+        (states, outs)
     }
 
     #[test]
@@ -818,7 +845,11 @@ mod roles {
         problem: &solve::Problem,
         fds: &[BorrowedFd<'_>],
     ) -> Result<solve::Answer, Error> {
-        helper.send(&solve::Request::Solve(problem.clone()), fds)?;
+        // What is installed comes last: nothing, here.
+        let installed = sealed(&nothing_installed(problem.ask.arch));
+        let mut fds = fds.to_vec();
+        fds.push(installed.as_fd());
+        helper.send(&solve::Request::Solve(problem.clone()), &fds)?;
         let (answer, back): (solve::Answer, Vec<OwnedFd>) = helper.recv(0)?;
         assert!(back.is_empty());
         Ok(answer)
@@ -945,7 +976,7 @@ mod roles {
         for (fds, wanted) in [
             (
                 vec![good.as_fd()],
-                "a problem comes with two memfds: the candidates, and one for the answer"
+                "a problem comes with three memfds: the candidates, one for the answer, and the installed lock"
                     .to_owned(),
             ),
             (
@@ -1248,6 +1279,19 @@ mod roles {
         else {
             panic!("the snapshots were answered with {answer:?}");
         };
+        let outs: Vec<OwnedFd> = (0..2 * verify::MAX_STATE_FILES).map(|_| memfd()).collect();
+        let lent: Vec<_> = outs.iter().map(AsFd::as_fd).collect();
+        let given = relay(&verify::Request::State, &lent);
+        assert!(
+            matches!(
+                &given,
+                verify::Answer::State(verify::States {
+                    updates: Some(_),
+                    ..
+                })
+            ),
+            "the state was answered with {given:?}"
+        );
         let ask = asking(&["web"]);
         let candidates = memfd();
         relay(
@@ -1416,6 +1460,19 @@ mod roles {
             )
         };
         relay(&verify::Request::Open, &[]).unwrap();
+        let outs: Vec<OwnedFd> = (0..2 * verify::MAX_STATE_FILES).map(|_| memfd()).collect();
+        let lent: Vec<_> = outs.iter().map(AsFd::as_fd).collect();
+        let given = relay(&verify::Request::State, &lent).unwrap();
+        assert!(
+            matches!(
+                &given,
+                verify::Answer::State(verify::States {
+                    updates: Some(_),
+                    ..
+                })
+            ),
+            "the state was answered with {given:?}"
+        );
         let ask = asking(&["web"]);
         let candidates = memfd();
         relay(

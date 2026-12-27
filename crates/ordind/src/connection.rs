@@ -17,8 +17,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use ordin_api::{
-    Call, ErrorKind, Gc, Job, JobId, Jobs, MAX_REQUEST, Request, RpcError, State, Version,
-    error_line, reply_line, update_line,
+    Call, ErrorKind, Gc, Job, JobId, Jobs, MAX_REQUEST, Plan, Planned, Request, RpcError, State,
+    Version, error_line, reply_line, update_line,
 };
 use ordin_polkit::{Answer, Error as PolkitError, Question, Subject};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -28,7 +28,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::limits::Caller;
 use crate::server::Shared;
-use crate::system;
+use crate::{plan, system};
 
 /// How much is read at once.
 const CHUNK: usize = 4096;
@@ -270,6 +270,10 @@ impl Connection<'_> {
                 }
                 Err(e) => Err(e),
             },
+            Call::Plan(change) => {
+                let made = self.plan(change).await;
+                made.and_then(|p| reply_line(&id, &p))
+            }
             Call::Gc(params) => match self.gc(&call, params).await {
                 Ok((job, started)) => {
                     self.follow(job, &started).await?;
@@ -445,6 +449,31 @@ impl Connection<'_> {
             late.as_mut().poll(cx).map(|()| Unanswered::Late)
         })
         .await
+    }
+
+    /// Makes the plan `change` asks for, when no other is being made, and
+    /// keeps it. Anyone may: a plan changes nothing on the system but its
+    /// trusted state, which only moves forward.
+    async fn plan(&self, change: Plan) -> Result<Planned, RpcError> {
+        let stopped = |_| RpcError::new(ErrorKind::Internal, "planning stopped unexpectedly");
+        let _turn = self.shared.planning.lock().await;
+        let shared = Arc::clone(self.shared);
+        let caller = self.caller;
+        tracing::info!(uid = caller.uid, pid = caller.pid, "planning");
+        let made: Result<plan::Made, RpcError> = tokio::task::spawn_blocking(move || {
+            let config = &shared.config;
+            let now = plan::now();
+            let made = plan::make(&*config.roles, &config.root, config.me, &change, now)?;
+            shared.plans.keep(made.digest, made.plan.clone(), now);
+            Ok(made)
+        })
+        .await
+        .map_err(stopped)?;
+        match &made {
+            Ok(made) => tracing::info!(uid = caller.uid, plan = %made.digest, "planned"),
+            Err(e) => tracing::warn!(uid = caller.uid, "no plan: {}", e.message),
+        }
+        made.map(|m| m.planned)
     }
 
     /// Starts a collection. Returns its job, and how that was before any

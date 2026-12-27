@@ -119,6 +119,7 @@ pub fn details(call: &Call) -> Vec<(&'static str, String)> {
             ("dry_run", params.dry_run.to_string()),
         ],
         Call::Version
+        | Call::Plan(_)
         | Call::Status
         | Call::List(_)
         | Call::JobList

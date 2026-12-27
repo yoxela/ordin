@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
+use std::collections::BTreeSet;
+
 use ordin_core::json::{self, Value};
 use ordin_core::{Arch, Digest};
 use ordin_helper_api::solve::Snapshot as Named;
@@ -10,10 +12,16 @@ use ordin_repo::index::{Entry, entries_to_json};
 
 use super::*;
 
-/// An index entry for `name` on `arch`, of `kind`, with `more` fields.
+/// An index entry for `name` 1.0 on `arch`, of `kind`, with `more` fields.
 fn entry(name: &str, arch: &str, kind: &str, more: &str) -> Entry {
+    versioned(name, "1.0", arch, kind, more)
+}
+
+/// An index entry for `name` at `upstream` on `arch`, of `kind`, with
+/// `more` fields.
+fn versioned(name: &str, upstream: &str, arch: &str, kind: &str, more: &str) -> Entry {
     let text = format!(
-        r#"{{"arch":"{arch}","facets":{{"runtime":{{"size":1,"tree":"blake3:{tree}"}}}},"kind":"{kind}","name":"{name}","version":{{"release":"1","upstream":"1.0"}}{more}}}"#,
+        r#"{{"arch":"{arch}","facets":{{"runtime":{{"size":1,"tree":"blake3:{tree}"}}}},"kind":"{kind}","name":"{name}","version":{{"release":"1","upstream":"{upstream}"}}{more}}}"#,
         tree = "c".repeat(64)
     );
     let Value::Object(fields) = json::parse(&text).unwrap() else {
@@ -44,6 +52,20 @@ fn problem(requires: &[&str]) -> Problem {
                 .parse()
                 .unwrap(),
         },
+        free: BTreeSet::new(),
+    }
+}
+
+/// A lock that installs nothing, as the installed lock of a first install.
+fn nothing() -> Lock {
+    Lock {
+        arch: Arch::X86_64,
+        request: Vec::new(),
+        snapshot: None,
+        policy: ordin_plan::Policy::default(),
+        packages: Vec::new(),
+        choices: Vec::new(),
+        soft: Vec::new(),
     }
 }
 
@@ -83,7 +105,7 @@ fn a_list_that_holds_an_update_or_isnt_one_is_refused() {
 fn a_problem_that_can_be_met_is_answered_with_its_lock() {
     let candidates = offered(&entries_to_json(&web_and_lib()).unwrap()).unwrap();
     let problem = problem(&["web"]);
-    let (answer, bytes) = answer(&problem, &candidates).unwrap();
+    let (answer, bytes) = answer(&problem, &candidates, nothing()).unwrap();
     assert_eq!(
         answer,
         Answer::Solved {
@@ -103,9 +125,38 @@ fn a_problem_that_can_be_met_is_answered_with_its_lock() {
 }
 
 #[test]
+fn the_installed_packages_are_preferred_but_for_those_freed() {
+    let old = versioned("lib", "1.0", "noarch", "base", "");
+    let new = versioned("lib", "2.0", "noarch", "base", "");
+    let only_old = offered(&entries_to_json([&old]).unwrap()).unwrap();
+    let both = offered(&entries_to_json([&old, &new]).unwrap()).unwrap();
+    let version = |bytes: &[u8]| {
+        let (lock, _) = Lock::from_bytes(bytes).unwrap();
+        lock.packages[0].version.to_string()
+    };
+    // What is installed: lib 1.0.
+    let (_, bytes) = answer(&problem(&["lib"]), &only_old, nothing()).unwrap();
+    let (installed, _) = Lock::from_bytes(&bytes).unwrap();
+    // Nothing installed: the newest.
+    let (_, bytes) = answer(&problem(&["lib"]), &both, nothing()).unwrap();
+    assert_eq!(version(&bytes), "2.0-1");
+    // Installed, it stays.
+    let (_, bytes) = answer(&problem(&["lib"]), &both, installed.clone()).unwrap();
+    assert_eq!(version(&bytes), "1.0-1");
+    // Freed, it moves on; so does it when the preferred lock is what the
+    // session makes of the installed one.
+    let mut freed = problem(&["lib"]);
+    freed.free = ["lib".parse().unwrap()].into();
+    let (_, bytes) = answer(&freed, &both, installed.clone()).unwrap();
+    assert_eq!(version(&bytes), "2.0-1");
+    assert!(preferred(installed.clone(), &freed).packages.is_empty());
+    assert_eq!(preferred(installed.clone(), &problem(&["lib"])), installed);
+}
+
+#[test]
 fn a_problem_that_cant_be_met_is_answered_with_why() {
     let candidates = offered(&entries_to_json(&web_and_lib()).unwrap()).unwrap();
-    let (answer, bytes) = answer(&problem(&["missing"]), &candidates).unwrap();
+    let (answer, bytes) = answer(&problem(&["missing"]), &candidates, nothing()).unwrap();
     assert_eq!(
         answer,
         Answer::Unmet {
@@ -122,13 +173,13 @@ fn a_problem_that_isnt_one_fails() {
     let candidates = offered(&entries_to_json(&web_and_lib()).unwrap()).unwrap();
     let mut noarch = problem(&["web"]);
     noarch.ask.arch = Arch::Noarch;
-    let e = answer(&noarch, &candidates).unwrap_err();
+    let e = answer(&noarch, &candidates, nothing()).unwrap_err();
     assert_eq!(e, "a request is for x86_64 or aarch64, not noarch");
-    let e = answer(&problem(&["a b c"]), &candidates).unwrap_err();
+    let e = answer(&problem(&["a b c"]), &candidates, nothing()).unwrap_err();
     assert!(e.starts_with("the requirement \"a b c\": "), "{e}");
     let mut named = problem(&["web"]);
     named.snapshot.name = "not a snapshot".to_owned();
-    let e = answer(&named, &candidates).unwrap_err();
+    let e = answer(&named, &candidates, nothing()).unwrap_err();
     assert!(e.starts_with("the lock: "), "{e}");
 }
 
@@ -162,11 +213,15 @@ fn a_session_answers_one_problem_in_its_memfd_and_takes_nothing_after() {
     use std::os::fd::AsFd;
 
     let candidates = sealed(&entries_to_json(&web_and_lib()).unwrap());
+    let installed = sealed(&nothing().to_canonical_bytes().unwrap());
     let out = memfd().unwrap();
     let mut solve = solving();
     let request = Request::Solve(problem(&["web"]));
     let answer: Answer = solve
-        .ask(&request, &[candidates.as_fd(), out.as_fd()])
+        .ask(
+            &request,
+            &[candidates.as_fd(), out.as_fd(), installed.as_fd()],
+        )
         .unwrap();
     let bytes = contents(&out);
     assert_eq!(
@@ -189,7 +244,10 @@ fn a_session_answers_one_problem_in_its_memfd_and_takes_nothing_after() {
     let mut solve = solving();
     let request = Request::Solve(problem(&["nothing"]));
     let answer: Answer = solve
-        .ask(&request, &[candidates.as_fd(), out.as_fd()])
+        .ask(
+            &request,
+            &[candidates.as_fd(), out.as_fd(), installed.as_fd()],
+        )
         .unwrap();
     let why = contents(&out);
     assert_eq!(answer, Answer::Unmet { length: len(&why) });
@@ -208,26 +266,35 @@ fn a_problem_not_handed_rightly_is_refused() {
 
     let listed = entries_to_json(&web_and_lib()).unwrap();
     let update = entries_to_json([&entry("lib", "noarch", "update", "")]).unwrap();
+    let lock = nothing().to_canonical_bytes().unwrap();
     let cases: Vec<(Vec<OwnedFd>, &str)> = vec![
         (
-            vec![sealed(&listed)],
-            "a problem comes with two memfds: the candidates, and one for the answer",
+            vec![sealed(&listed), memfd().unwrap()],
+            "a problem comes with three memfds: the candidates, one for the answer, and the installed lock",
         ),
         (
-            vec![holding(&listed), memfd().unwrap()],
+            vec![holding(&listed), memfd().unwrap(), sealed(&lock)],
             "the memfd that holds the candidates isn't sealed",
         ),
         (
-            vec![sealed(&listed), holding(b"held")],
+            vec![sealed(&listed), holding(b"held"), sealed(&lock)],
             "the memfd for the answer holds 4 bytes, and must be empty",
         ),
         (
-            vec![sealed(b"not a list"), memfd().unwrap()],
+            vec![sealed(b"not a list"), memfd().unwrap(), sealed(&lock)],
             "the candidates: ",
         ),
         (
-            vec![sealed(&update), memfd().unwrap()],
+            vec![sealed(&update), memfd().unwrap(), sealed(&lock)],
             "the candidates hold the update ",
+        ),
+        (
+            vec![sealed(&listed), memfd().unwrap(), holding(&lock)],
+            "the memfd that holds the installed lock isn't sealed",
+        ),
+        (
+            vec![sealed(&listed), memfd().unwrap(), sealed(b"{}")],
+            "the installed lock: ",
         ),
     ];
     let mut solve = solving();

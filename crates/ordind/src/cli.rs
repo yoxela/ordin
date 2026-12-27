@@ -4,11 +4,13 @@
 //! The command line. systemd writes it, from `ordind.service`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
 use ordin_polkit::Polkit;
 
+use crate::helpers::{self, Launched};
 use crate::server::Config;
 
 /// The Ordin daemon. systemd starts it, through ordind.socket, with the
@@ -26,6 +28,9 @@ pub struct Cli {
     /// Remember finished jobs for this many seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 600)]
     pub keep_jobs: u32,
+    /// The helpers' program, an absolute path.
+    #[arg(long, value_name = "PATH", default_value = helpers::PROGRAM)]
+    pub helper: PathBuf,
 }
 
 impl Cli {
@@ -40,6 +45,7 @@ impl Cli {
             me: rustix::process::geteuid().as_raw(),
             limits: crate::limits::Limits::default(),
             polkit: Polkit::system(),
+            roles: Arc::new(Launched::new(self.helper.clone())),
         }
     }
 }
@@ -55,8 +61,24 @@ mod tests {
         assert_eq!(c.idle, Duration::from_secs(30));
         assert_eq!(c.keep_jobs, Duration::from_secs(600));
         assert_eq!(c.me, rustix::process::geteuid().as_raw());
-        let c =
-            Cli::parse_from(["ordind", "--root", "/x", "--idle", "1", "--keep-jobs", "2"]).config();
+        assert!(
+            format!("{:?}", c.roles).contains("\"/usr/libexec/ordin/ordin-helper\""),
+            "{:?}",
+            c.roles
+        );
+        let c = Cli::parse_from([
+            "ordind",
+            "--root",
+            "/x",
+            "--idle",
+            "1",
+            "--keep-jobs",
+            "2",
+            "--helper",
+            "/opt/ordin-helper",
+        ])
+        .config();
+        assert!(format!("{:?}", c.roles).contains("\"/opt/ordin-helper\""));
         assert_eq!(c.root, PathBuf::from("/x"));
         assert_eq!(
             (c.idle, c.keep_jobs),

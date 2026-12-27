@@ -59,6 +59,24 @@ fn every_method_is_read_with_its_parameters() {
                 ..Gc::default()
             }),
         ),
+        (
+            "v1.plan",
+            json!({"install": ["web", "cap:log >= 2"]}),
+            Call::Plan(Plan::Install(vec![
+                "web".to_owned(),
+                "cap:log >= 2".to_owned(),
+            ])),
+        ),
+        (
+            "v1.plan",
+            json!({"remove": ["web"]}),
+            Call::Plan(Plan::Remove(vec!["web".parse().unwrap()])),
+        ),
+        (
+            "v1.plan",
+            json!({"update": []}),
+            Call::Plan(Plan::Update(Vec::new())),
+        ),
         ("v1.job.list", json!({}), Call::JobList),
         ("v1.job.watch", json!({"job": JOB}), Call::JobWatch(named)),
         ("v1.job.cancel", json!({"job": JOB}), Call::JobCancel(named)),
@@ -273,6 +291,11 @@ fn error_codes_and_names_are_fixed_and_distinct() {
             (8, "too_many_connections"),
             (9, "stopping"),
             (10, "authorization_required"),
+            (11, "unsolvable"),
+            (12, "not_installed"),
+            (13, "still_needed"),
+            (14, "misconfigured"),
+            (15, "rolled_back"),
         ]
     );
 }

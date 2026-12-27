@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::helpers::Launched;
 
 mod client;
 mod polkit;
@@ -68,6 +69,8 @@ fn config(root: &Path) -> Config {
         limits: Limits::default(),
         // Nobody is there to ask.
         polkit: Polkit::at("unix:path=/nonexistent/bus", HANG),
+        // No helper is there to start.
+        roles: Arc::new(Launched::new("/nonexistent/ordin-helper")),
     }
 }
 
@@ -265,6 +268,19 @@ fn reads_are_answered() {
         (&list["generation"], &list["packages"]),
         (&json!(3), &json!([]))
     );
+}
+
+#[test]
+fn a_plan_on_a_system_with_no_repository_is_refused_and_the_connection_goes_on() {
+    let d = Daemon::start(|_| {});
+    let mut c = d.connect();
+    let e = c.error("v1.plan", &json!({"install": ["nginx"]}));
+    assert_eq!(e["data"]["kind"], "misconfigured", "{e}");
+    let message = e["message"].as_str().unwrap();
+    assert!(message.contains("etc"), "{message}");
+    let e = c.error("v1.plan", &json!({"install": ["nginx ("]}));
+    assert_eq!(e["data"]["kind"], "invalid_params", "{e}");
+    assert_eq!(c.result("v1.list", &json!({}))["generation"], 3);
 }
 
 #[test]
@@ -695,6 +711,8 @@ fn refusals_are_logged_with_who_was_refused() {
         questions: Semaphore::new(1),
         prompts: Arc::default(),
         refusals: Refusals::default(),
+        planning: tokio::sync::Mutex::new(()),
+        plans: Plans::default(),
         slots: Arc::default(),
     };
     let caller = Caller::new(1234, Some(99), 0);

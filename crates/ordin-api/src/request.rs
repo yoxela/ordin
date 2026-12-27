@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use ordin_core::PackageName;
 use ordin_core::json::{self, Value};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,22 @@ pub struct Gc {
     pub interactive: bool,
 }
 
+/// `v1.plan`'s parameters: the change to plan, against the generation
+/// installed now. Exactly one key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Plan {
+    /// Install what these dependency expressions require, beside what is
+    /// installed. At least one.
+    Install(Vec<String>),
+    /// Remove these packages, which must be installed. At least one.
+    Remove(#[cfg_attr(test, schemars(schema_with = "crate::schema::names"))] Vec<PackageName>),
+    /// Take the newest the repository offers of these packages, which must
+    /// be installed, or of every installed package if there are none.
+    Update(#[cfg_attr(test, schemars(schema_with = "crate::schema::names"))] Vec<PackageName>),
+}
+
 /// The parameters of a method about one job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -77,7 +94,7 @@ pub struct Named {
 pub(crate) struct Nothing {}
 
 /// A method, with its parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
     /// `v1.version`: the daemon's version and methods.
     Version,
@@ -87,6 +104,8 @@ pub enum Call {
     List(List),
     /// `v1.gc`: start removing old generations and unused objects.
     Gc(Gc),
+    /// `v1.plan`: plan a change, and keep the plan for an hour.
+    Plan(Plan),
     /// `v1.job.list`: the jobs the caller may see.
     JobList,
     /// `v1.job.watch`: a job, and an update each time it changes.
@@ -97,11 +116,12 @@ pub enum Call {
 
 impl Call {
     /// Every method's name.
-    pub const METHODS: [&'static str; 7] = [
+    pub const METHODS: [&'static str; 8] = [
         "v1.version",
         "v1.status",
         "v1.list",
         "v1.gc",
+        "v1.plan",
         "v1.job.list",
         "v1.job.watch",
         "v1.job.cancel",
@@ -115,6 +135,7 @@ impl Call {
             Self::Status => "v1.status",
             Self::List(_) => "v1.list",
             Self::Gc(_) => "v1.gc",
+            Self::Plan(_) => "v1.plan",
             Self::JobList => "v1.job.list",
             Self::JobWatch(_) => "v1.job.watch",
             Self::JobCancel(_) => "v1.job.cancel",
@@ -129,7 +150,9 @@ impl Call {
     /// holds the store's lock, and everyone else's changes wait for it.
     ///
     /// Anyone may ask for a call that has none. Watching and cancelling a
-    /// job is for its owner and root, which no policy changes.
+    /// job is for its owner and root, which no policy changes. Making a
+    /// plan changes nothing on the system but the trusted state, which
+    /// only ever moves forward, so anyone may.
     #[must_use]
     pub fn action(&self) -> Option<&'static str> {
         match self {
@@ -137,6 +160,7 @@ impl Call {
             Self::Version
             | Self::Status
             | Self::List(_)
+            | Self::Plan(_)
             | Self::JobList
             | Self::JobWatch(_)
             | Self::JobCancel(_) => None,
@@ -152,6 +176,7 @@ impl Call {
             Self::Version
             | Self::Status
             | Self::List(_)
+            | Self::Plan(_)
             | Self::JobList
             | Self::JobWatch(_)
             | Self::JobCancel(_) => false,
@@ -165,6 +190,7 @@ impl Call {
             "v1.status" => nothing(Self::Status),
             "v1.list" => params_of(method, params).map(Self::List),
             "v1.gc" => params_of(method, params).map(Self::Gc),
+            "v1.plan" => params_of(method, params).map(Self::Plan),
             "v1.job.list" => nothing(Self::JobList),
             "v1.job.watch" => params_of(method, params).map(Self::JobWatch),
             "v1.job.cancel" => params_of(method, params).map(Self::JobCancel),
@@ -180,6 +206,7 @@ impl Call {
             Self::Version | Self::Status | Self::JobList => serde_json::to_value(Nothing {}),
             Self::List(p) => serde_json::to_value(p),
             Self::Gc(p) => serde_json::to_value(p),
+            Self::Plan(p) => serde_json::to_value(p),
             Self::JobWatch(p) | Self::JobCancel(p) => serde_json::to_value(p),
         }
     }

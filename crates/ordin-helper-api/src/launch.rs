@@ -285,6 +285,35 @@ impl Drop for Helper {
     }
 }
 
+/// Talking to a helper: what [`relay`](crate::verify::relay) and `ordind`
+/// need of one. A [`Helper`] talks to a process; a test may talk to a
+/// thread that answers as a role would.
+pub trait Talk {
+    /// Sends `value`, with `fds`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Helper::send`].
+    fn send<T: Serialize>(&mut self, value: &T, fds: &[BorrowedFd<'_>]) -> Result<(), Error>;
+
+    /// Takes the next answer, with at most `max_fds` descriptors.
+    ///
+    /// # Errors
+    ///
+    /// As [`Helper::recv`].
+    fn recv<T: DeserializeOwned>(&mut self, max_fds: usize) -> Result<(T, Vec<OwnedFd>), Error>;
+}
+
+impl Talk for Helper {
+    fn send<T: Serialize>(&mut self, value: &T, fds: &[BorrowedFd<'_>]) -> Result<(), Error> {
+        Helper::send(self, value, fds)
+    }
+
+    fn recv<T: DeserializeOwned>(&mut self, max_fds: usize) -> Result<(T, Vec<OwnedFd>), Error> {
+        Helper::recv(self, max_fds)
+    }
+}
+
 /// How a helper ended, in words.
 #[must_use]
 pub fn describe(status: ExitStatus) -> String {

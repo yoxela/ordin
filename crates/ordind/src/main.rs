@@ -26,13 +26,19 @@
 //! Exit codes: 0 when it stopped because it was idle or asked to, 1 when it
 //! couldn't run (the log says why), and 2 when the command line is wrong.
 
+mod asked;
+mod beneath;
 mod cli;
+mod config;
 mod connection;
+mod helpers;
 mod jobs;
 mod limits;
+mod plan;
 mod server;
 mod socket;
 mod system;
+mod trusted;
 
 use std::os::fd::AsFd;
 use std::process::ExitCode;

@@ -26,7 +26,7 @@ The file is TOML, at most 64 KiB. Every key below is the only one of its name; a
 | `pin` | yes | The root it is trusted from: `sha256:` and the 64 lowercase hex digits of the SHA-256 digest of one of the repository's root files (`metadata/N.root.json`), as `--repo-pin` takes it. Nothing is trusted on first use. |
 | `mirrors` | no | A list of URLs, `https://` or `oci://`, each serving the same repository, tried after `url`. Not empty if given; no URL twice, and not `url` itself. With `url`, at most 64 URLs. A mirror is never told what the repository is read with. |
 
-A URL is printable ASCII with no spaces, names a host, and has no user or password, query or fragment in it. A mirror may have another scheme than `url`, so a site cache over HTTPS can stand in front of a registry. Nothing in the file is trusted because of where it comes from: every file read is checked against the pinned root, through TUF.
+A URL is printable ASCII with no spaces, names a host, and has no user or password, query or fragment in it. A port, if it names one, is a number from 1 to 65535; without one it is 443, since both kinds of URL are read over HTTPS. The fetch helper that reads the repository may reach those ports only. A mirror may have another scheme than `url`, so a site cache over HTTPS can stand in front of a registry. Nothing in the file is trusted because of where it comes from: every file read is checked against the pinned root, through TUF.
 
 ## What the repository is read with
 

@@ -9,8 +9,8 @@ use proptest::string::string_regex;
 use super::check::valid;
 use super::*;
 use crate::{
-    Collected, Generation, JobResult, MAX_ID, Package, Request, State, error_line, reply_line,
-    update_line,
+    Collected, Generation, JobResult, MAX_ID, Offered, Package, PassedOver, Request, Signer, State,
+    error_line, reply_line, update_line,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json");
@@ -119,6 +119,14 @@ fn it_takes_the_requests_the_daemon_takes() {
             json!({"job": JOB, "x": 1}),
             json!({"job": &JOB[1..]}),
             json!({"job": JOB.to_uppercase()}),
+            json!({"install": ["web", "cap:log >= 2"]}),
+            json!({"install": "web"}),
+            json!({"remove": ["web"]}),
+            json!({"remove": ["Not A Name"]}),
+            json!({"update": []}),
+            json!({"update": null}),
+            json!({"install": [], "remove": []}),
+            json!({"upgrade": []}),
         ] {
             lines.push(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}));
         }
@@ -192,11 +200,30 @@ fn results() -> Vec<(&'static str, Value)> {
         version: "1".to_owned(),
         methods: vec!["v1.version".to_owned()],
     };
+    let planned = Planned {
+        digest,
+        plan: json!({"expires": 1, "request": {"install": ["app"]}}),
+        signers: vec![Signer {
+            manifest: digest,
+            signer: "vendor".to_owned(),
+        }],
+        updates: vec![Offered {
+            name: "app".parse().unwrap(),
+            version: "1.0-1+u1".to_owned(),
+            package: digest,
+            from_updates_repository: true,
+        }],
+        passed_over: vec![PassedOver {
+            mirror: "https://cache.example.org/r/".to_owned(),
+            why: "it timed out".to_owned(),
+        }],
+    };
     vec![
         ("v1.version", json!(version)),
         ("v1.status", json!(status)),
         ("v1.list", json!(packages)),
         ("v1.gc", json!(job(None))),
+        ("v1.plan", json!(planned)),
         ("v1.job.list", json!({"jobs": [job(None), done]})),
         ("v1.job.watch", json!(done)),
         ("v1.job.cancel", json!(job(None))),

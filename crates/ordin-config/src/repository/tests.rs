@@ -627,3 +627,45 @@ fn every_kind_of_value_is_named() {
         );
     }
 }
+
+#[test]
+fn a_url_is_reached_on_the_port_it_names_or_443() {
+    for (url, wanted) in [
+        ("https://example.org/r/", Some(443)),
+        ("oci://registry.example.org/r", Some(443)),
+        ("https://example.org", Some(443)),
+        ("https://example.org:8443/r/", Some(8443)),
+        ("oci://registry.example.org:5000/r", Some(5000)),
+        ("https://[2001:db8::1]/r/", Some(443)),
+        ("https://[2001:db8::1]:9443/r/", Some(9443)),
+        ("https://example.org:1/", Some(1)),
+        ("https://example.org:65535/", Some(65535)),
+        ("https://example.org:0/", None),
+        ("https://example.org:65536/", None),
+        ("https://example.org:/", None),
+        ("https://example.org:+1/", None),
+        ("https://example.org:a/", None),
+        ("https://[2001:db8::1/r/", None),
+        ("https://[2001:db8::1]x/r/", None),
+        ("https://[2001:db8::1]:/r/", None),
+    ] {
+        assert_eq!(port(url), wanted, "{url}");
+    }
+}
+
+#[test]
+fn a_repositorys_ports_are_its_own_and_its_mirrors_each_once() {
+    let r = read(&format!(
+        "url = \"https://example.org/r/\"\npin = \"{PIN}\"\n\
+         mirrors = [\"https://cache.example.org:9443/r/\", \"oci://reg.example.org/r\"]\n\
+         [updates]\nurl = \"https://updates.example.org:8443/u/\"\npin = \"{PIN}\"\n"
+    ));
+    assert_eq!(r.repository.ports(), [443, 9443]);
+    assert_eq!(r.updates.unwrap().ports(), [8443]);
+    refused(
+        &file("https://example.org:99999/r/", ""),
+        1,
+        7,
+        "has a port that isn't a number from 1 to 65535",
+    );
+}

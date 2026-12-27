@@ -12,10 +12,10 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
-use ordin_core::Digest;
+use ordin_core::{Digest, json};
 use ordin_helper_api::verify::{
-    Answer, Candidates, Checked, Opened, Repository, Request, STATE, Setup, Signed, UPDATES_STATE,
-    memfd, seal,
+    Answer, Candidates, Checked, MAX_STATE_FILES, Opened, Repository, Request, STATE, Setup,
+    Signed, StateFile, States, UPDATES_STATE, memfd, seal,
 };
 use ordin_helper_api::{fetch, solve};
 use ordin_install::Source;
@@ -26,8 +26,8 @@ use ordin_sign::SecretKey;
 use ordin_sign::TrustedRoot;
 
 use crate::fixture::{
-    Paired, asking, direct, granting, keys, paired, paths, problem, related, repository, resolving,
-    soon,
+    Paired, asking, direct, granting, keys, nothing_installed, paired, paths, problem, related,
+    repository, resolving, soon,
 };
 use crate::serving::{self, Ordind, contents, holding, lent, sealed};
 
@@ -145,19 +145,69 @@ fn verifying(scratch: &Path, pin: Digest, updates: Option<Digest>) -> Ordind {
     verifying_with(
         scratch,
         &Setup {
-            repository: Repository { pin },
-            updates: updates.map(|pin| Repository { pin }),
+            repository: Repository {
+                pin,
+                state: Vec::new(),
+            },
+            updates: updates.map(|pin| Repository {
+                pin,
+                state: Vec::new(),
+            }),
             allow_stale: false,
             trusted_root: None,
         },
     )
 }
 
-/// The verify role for the repository in `served`, its snapshot open.
+/// The trusted state the verify role gives back, for both repositories
+/// if `both`, and the memfds it wrote it into, in order.
+fn given_back(verify: &mut Ordind, both: bool) -> (States, Vec<OwnedFd>) {
+    let count = MAX_STATE_FILES * if both { 2 } else { 1 };
+    let outs: Vec<OwnedFd> = (0..count).map(|_| memfd().unwrap()).collect();
+    let answer: Answer = verify.ask(&Request::State, &lent(&outs)).unwrap();
+    let Answer::State(states) = answer else {
+        panic!("the state was answered with {answer:?}");
+    };
+    (states, outs)
+}
+
+/// The files of the trusted state in `dir`, by name, as the role keeps
+/// them.
+fn state_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().into_string().unwrap(),
+                fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// What `files` say was written into `outs`, from the first.
+fn written(files: &[StateFile], outs: &[OwnedFd]) -> Vec<(String, Vec<u8>)> {
+    files
+        .iter()
+        .zip(outs)
+        .map(|(f, out)| {
+            let bytes = contents(out);
+            assert_eq!(bytes.len() as u64, f.length, "{}", f.name);
+            (f.name.clone(), bytes)
+        })
+        .collect()
+}
+
+/// The verify role for the repository in `served`, its snapshot open and
+/// its state given back.
 fn opened(scratch: &Path, served: Served<'_>, pin: Digest) -> Ordind {
     let mut verify = verifying(scratch, pin, None);
     let answer = relay(&mut verify, served, None, &Request::Open, &[]).unwrap();
     assert!(matches!(answer, Answer::Opened(_)), "{answer:?}");
+    given_back(&mut verify, false);
     verify
 }
 
@@ -183,10 +233,14 @@ fn solved(
     candidates: &OwnedFd,
 ) -> OwnedFd {
     let out = memfd().unwrap();
+    let installed = sealed(&nothing_installed(ask.arch));
     let mut solver = serving::serve(crate::solve::run, Vec::new());
     let request = solve::Request::Solve(problem(ask.clone(), snapshot));
     let answer: solve::Answer = solver
-        .ask(&request, &[candidates.as_fd(), out.as_fd()])
+        .ask(
+            &request,
+            &[candidates.as_fd(), out.as_fd(), installed.as_fd()],
+        )
         .unwrap();
     assert!(matches!(answer, solve::Answer::Solved { .. }), "{answer:?}");
     solver.finish().unwrap();
@@ -285,6 +339,28 @@ fn a_session_opens_both_repositories_and_checks_a_lock_as_resolving_does() {
     // Each repository's trusted state is kept apart.
     assert!(kept(scratch.path(), STATE) > 0);
     assert!(kept(scratch.path(), UPDATES_STATE) > 0);
+    // And given back apart, every file of each, by name.
+    let (states, outs) = given_back(&mut verify, true);
+    let (own, theirs) = outs.split_at(MAX_STATE_FILES);
+    assert_eq!(
+        written(&states.repository, own),
+        state_in(&scratch.path().join(STATE))
+    );
+    let updates_state = states.updates.as_deref().unwrap();
+    assert_eq!(
+        written(updates_state, theirs),
+        state_in(&scratch.path().join(UPDATES_STATE))
+    );
+    let names: Vec<&str> = states.repository.iter().map(|f| f.name.as_str()).collect();
+    for name in [
+        "pin",
+        "root.json",
+        "snapshot.json",
+        "targets.json",
+        "timestamp.json",
+    ] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
 
     let ask = asking(&["web"]);
     let out = memfd().unwrap();
@@ -393,7 +469,12 @@ fn a_session_ordind_ends_early_ends_well() {
     // Before the snapshot is opened.
     let scratch = tempfile::tempdir().unwrap();
     verifying(scratch.path(), pin, None).finish().unwrap();
-    // Once it is.
+    // Once it is, before its state is given back.
+    let scratch = tempfile::tempdir().unwrap();
+    let mut verify = verifying(scratch.path(), pin, None);
+    relay(&mut verify, served, None, &Request::Open, &[]).unwrap();
+    verify.finish().unwrap();
+    // Once the state is given back.
     let scratch = tempfile::tempdir().unwrap();
     opened(scratch.path(), served, pin).finish().unwrap();
     // Once the candidates are written.
@@ -410,8 +491,14 @@ fn a_setup_that_names_nothing_it_can_trust_is_refused() {
     let pin = repository(&repo);
     let not_a_pin = Digest::blake3(b"not a root");
     let setup = |pin, updates: Option<Digest>, trusted_root: Option<&str>| Setup {
-        repository: Repository { pin },
-        updates: updates.map(|pin| Repository { pin }),
+        repository: Repository {
+            pin,
+            state: Vec::new(),
+        },
+        updates: updates.map(|pin| Repository {
+            pin,
+            state: Vec::new(),
+        }),
         allow_stale: false,
         trusted_root: trusted_root.map(str::to_owned),
     };
@@ -473,14 +560,53 @@ fn requests_out_of_turn_or_without_their_memfd_are_refused() {
     let why = failed(relay(&mut verify, served, None, &Request::Check, &[]));
     assert_eq!(why, "the snapshot is opened first, not asked Check");
 
-    // Once it is: anything but the candidates, or the candidates without
-    // one empty memfd, or for what isn't a requirement.
+    // Once it is: anything but the state, or the state given back into
+    // other than one repository's memfds.
+    let fewer: Vec<OwnedFd> = (0..MAX_STATE_FILES - 1).map(|_| memfd().unwrap()).collect();
+    let more: Vec<OwnedFd> = (0..=MAX_STATE_FILES).map(|_| memfd().unwrap()).collect();
+    let out = memfd().unwrap();
+    for (request, fds, wanted) in [
+        (
+            Request::Candidates(ask.clone()),
+            &[out.as_fd()][..],
+            "Candidates(Ask { ",
+        ),
+        (
+            Request::State,
+            &lent(&fewer)[..],
+            "the trusted state is given back into 8 memfds",
+        ),
+        (
+            Request::State,
+            &lent(&more)[..],
+            "descriptors: 9 descriptors came, and at most 8 were asked for",
+        ),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut verify = verifying(scratch.path(), pin, None);
+        relay(&mut verify, served, None, &Request::Open, &[]).unwrap();
+        let why = failed(relay(&mut verify, served, None, &request, fds));
+        assert!(why.starts_with(wanted), "{why}");
+        if wanted.starts_with("Candidates") {
+            assert!(
+                why.ends_with(" is asked of an open snapshot before its state"),
+                "{why}"
+            );
+        }
+    }
+
+    // Once the state is given back: anything but the candidates, or the
+    // candidates without one empty memfd, or for what isn't a requirement.
     let held = holding(b"already");
     let fresh = memfd().unwrap();
     let two = [memfd().unwrap(), memfd().unwrap()];
     let none: &[BorrowedFd<'_>] = &[];
     for (request, fds, wanted) in [
-        (Request::Open, none, "Open isn't asked of an open snapshot"),
+        (
+            Request::Open,
+            none,
+            "Open isn't asked once the state is given back",
+        ),
         (
             Request::Candidates(ask.clone()),
             none,
@@ -610,6 +736,7 @@ fn an_update_the_updates_repository_no_longer_grants_is_refused() {
     let scratch = tempfile::tempdir().unwrap();
     let mut verify = verifying(scratch.path(), p.bases_pin, Some(p.updates_pin));
     relay(&mut verify, bases, Some(updates), &Request::Open, &[]).unwrap();
+    given_back(&mut verify, true);
     let ask = asking(&["web"]);
     let out = memfd().unwrap();
     let request = Request::Candidates(ask.clone());
@@ -644,7 +771,10 @@ fn a_stale_snapshot_is_opened_only_if_the_setup_allows_it_and_said_to_be() {
 
     let scratch = tempfile::tempdir().unwrap();
     let setup = Setup {
-        repository: Repository { pin },
+        repository: Repository {
+            pin,
+            state: Vec::new(),
+        },
         updates: None,
         allow_stale: true,
         trusted_root: None,
@@ -688,4 +818,192 @@ fn a_mirror_passed_over_is_said_to_be() {
     assert!(!repository.passed_over[0].why.is_empty());
     assert!(repository.stale.is_empty());
     verify.finish().unwrap();
+}
+
+/// The verify role serving `setup`, handed `fds` with it, keeping what it
+/// writes in `scratch`.
+fn verifying_handed(scratch: &Path, setup: &Setup, fds: &[BorrowedFd<'_>]) -> Ordind {
+    let dir = scratch.to_owned();
+    let verify = serving::serve(move |session| super::serve(session, &dir), Vec::new());
+    verify.send(setup, fds);
+    verify
+}
+
+#[test]
+fn a_state_given_back_is_handed_in_to_the_next_session_and_used() {
+    let top = tempfile::tempdir().unwrap();
+    let repo = top.path().join("repo");
+    let pin = related(&repo);
+    let served = Served::at(&repo, MIRROR);
+    let first = tempfile::tempdir().unwrap();
+    let mut verify = verifying(first.path(), pin, None);
+    let Answer::Opened(before) = relay(&mut verify, served, None, &Request::Open, &[]).unwrap()
+    else {
+        panic!("not opened");
+    };
+    let (states, outs) = given_back(&mut verify, false);
+    verify.finish().unwrap();
+    let kept = written(&states.repository, &outs);
+    assert!(states.updates.is_none());
+
+    // The next session starts from it, as ordind hands it in, sealed.
+    let handed: Vec<OwnedFd> = kept.iter().map(|(_, b)| sealed(b)).collect();
+    let setup = Setup {
+        repository: Repository {
+            pin,
+            state: kept.iter().map(|(n, _)| n.clone()).collect(),
+        },
+        updates: None,
+        allow_stale: false,
+        trusted_root: None,
+    };
+    let second = tempfile::tempdir().unwrap();
+    let mut verify = verifying_handed(second.path(), &setup, &lent(&handed));
+    let Answer::Opened(after) = relay(&mut verify, served, None, &Request::Open, &[]).unwrap()
+    else {
+        panic!("not opened");
+    };
+    assert_eq!(after.repository.versions, before.repository.versions);
+    // The same state, but for the latest time it was used at, which only
+    // goes forward. `tough` writes the root again, its keys in another
+    // order, so each file is compared as what it says.
+    let (again, outs) = given_back(&mut verify, false);
+    let said = |files: Vec<(String, Vec<u8>)>| -> Vec<(String, json::Value)> {
+        files
+            .into_iter()
+            .filter(|(n, _)| n != "latest-known-time")
+            .map(|(n, b)| {
+                let text = String::from_utf8(b).unwrap();
+                let v = if n == "pin" {
+                    json::Value::Str(text)
+                } else {
+                    json::parse(&text).unwrap()
+                };
+                (n, v)
+            })
+            .collect()
+    };
+    let now = written(&again.repository, &outs);
+    let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+        files.iter().map(|(n, _)| n.clone()).collect()
+    };
+    assert_eq!(names(&now), names(&kept));
+    assert!(names(&kept).contains(&"latest-known-time".to_owned()));
+    assert_eq!(said(now), said(kept));
+    verify.finish().unwrap();
+}
+
+#[test]
+fn a_state_not_handed_in_rightly_is_refused() {
+    let top = tempfile::tempdir().unwrap();
+    let pin = repository(&top.path().join("repo"));
+    let setup = |names: &[&str], updates: Option<&[&str]>| Setup {
+        repository: Repository {
+            pin,
+            state: names.iter().map(|&n| n.to_owned()).collect(),
+        },
+        updates: updates.map(|names| Repository {
+            pin,
+            state: names.iter().map(|&n| n.to_owned()).collect(),
+        }),
+        allow_stale: false,
+        trusted_root: None,
+    };
+    let nine: Vec<String> = (0..=MAX_STATE_FILES).map(|i| format!("{i}.json")).collect();
+    let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+    let cases: Vec<(Setup, Vec<OwnedFd>, &str)> = vec![
+        (
+            setup(&["root.json"], None),
+            Vec::new(),
+            "the setup names 1 files of trusted state, and came with 0 memfds",
+        ),
+        (
+            setup(&[], Some(&["root.json"])),
+            Vec::new(),
+            "the setup names 1 files of trusted state, and came with 0 memfds",
+        ),
+        (
+            setup(&["versions"], None),
+            vec![sealed(b"{}")],
+            "\"versions\" isn't the name of a file of the trusted state",
+        ),
+        (
+            setup(&["root.json"], None),
+            vec![holding(b"{}")],
+            "the memfd that holds the trusted state's root.json isn't sealed",
+        ),
+        (
+            setup(&["root.json", "root.json"], None),
+            vec![sealed(b"{}"), sealed(b"{}")],
+            "making ",
+        ),
+        (
+            setup(&nine, None),
+            (0..=MAX_STATE_FILES).map(|_| sealed(b"{}")).collect(),
+            "a trusted state is at most 8 files, not 9",
+        ),
+        (
+            setup(&[], Some(&["../x.json"])),
+            vec![sealed(b"{}")],
+            "\"../x.json\" isn't the name of a file of the trusted state",
+        ),
+    ];
+    for (setup, fds, wanted) in cases {
+        let scratch = tempfile::tempdir().unwrap();
+        let why = verifying_handed(scratch.path(), &setup, &lent(&fds))
+            .finish()
+            .unwrap_err();
+        assert!(why.starts_with(wanted), "{why}");
+    }
+    // The updates repository's goes beside its own.
+    let scratch = tempfile::tempdir().unwrap();
+    let fds = [sealed(b"own"), sealed(b"theirs")];
+    verifying_handed(
+        scratch.path(),
+        &setup(&["a.json"], Some(&["b.json"])),
+        &lent(&fds),
+    )
+    .finish()
+    .unwrap();
+    assert_eq!(
+        state_in(&scratch.path().join(STATE)),
+        [("a.json".to_owned(), b"own".to_vec())]
+    );
+    assert_eq!(
+        state_in(&scratch.path().join(UPDATES_STATE)),
+        [("b.json".to_owned(), b"theirs".to_vec())]
+    );
+}
+
+#[test]
+fn only_the_states_own_files_are_given_back_and_no_more_than_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("root.json"), b"{}").unwrap();
+    fs::write(dir.path().join(".tmp123"), b"half").unwrap();
+    fs::write(dir.path().join("pin"), b"p").unwrap();
+    let outs: Vec<OwnedFd> = (0..2).map(|_| memfd().unwrap()).collect();
+    let given = super::give_state(dir.path(), outs).unwrap();
+    let names: Vec<&str> = given.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["pin", "root.json"]);
+    let outs = vec![memfd().unwrap()];
+    let why = super::give_state(dir.path(), outs).unwrap_err();
+    assert!(
+        why.ends_with(" is 2 files, and at most 1 are given back"),
+        "{why}"
+    );
+    let why = super::give_state(&dir.path().join("none"), Vec::new()).unwrap_err();
+    assert!(why.starts_with("listing "), "{why}");
+}
+
+#[test]
+fn what_an_earlier_helper_left_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("state/deep")).unwrap();
+    fs::write(dir.path().join("state/deep/f"), b"x").unwrap();
+    fs::write(dir.path().join("loose"), b"x").unwrap();
+    std::os::unix::fs::symlink("/nowhere", dir.path().join("link")).unwrap();
+    super::empty(dir.path()).unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    let why = super::empty(&dir.path().join("none")).unwrap_err();
+    assert!(why.starts_with("listing "), "{why}");
 }
