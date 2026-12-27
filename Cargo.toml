@@ -131,7 +131,7 @@ tokio-rustls = { version = "0.26.6", default-features = false }
 # Asking polkit (ORD-411), behind ordin-polkit: D-Bus on tokio, and the
 # caller's pidfd from SO_PEERPIDFD, which rustix has no call for. Only
 # nix's socket options are used.
-zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+zbus = { version = "6.9.0", default-features = false, features = ["tokio"] }
 nix = { version = "0.31.3", default-features = false, features = ["socket"] }
 
 # The helpers' sandbox (ORD-420), behind ordin-sandbox: Landlock for what

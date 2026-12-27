@@ -27,7 +27,7 @@ use nix::sys::socket::{getsockopt, sockopt};
 use tokio::time::{Instant, timeout, timeout_at};
 use zbus::Connection;
 use zbus::connection::Builder;
-use zbus::zvariant::{Fd, Value};
+use zbus::{Fd, Variant};
 
 const NAME: &str = "org.freedesktop.PolicyKit1";
 const PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -169,8 +169,8 @@ impl Polkit {
     ) -> Result<Answer, Error> {
         let uid = i32::try_from(who.uid).map_err(|_| Error::User(who.uid))?;
         let subject = HashMap::from([
-            ("pidfd", Value::Fd(Fd::from(who.process.as_fd()))),
-            ("uid", Value::I32(uid)),
+            ("pidfd", Variant::Fd(Fd::from(who.process.as_fd()))),
+            ("uid", Variant::I32(uid)),
         ]);
         let details: HashMap<&str, &str> = question.details.iter().copied().collect();
         let flags = if question.prompt {
@@ -231,8 +231,8 @@ impl Polkit {
 
     async fn connect(&self) -> zbus::Result<Connection> {
         match &self.address {
-            Some(address) => Builder::address(address.as_str())?,
-            None => Builder::system()?,
+            Some(address) => Builder::address(address.as_str()),
+            None => Builder::system(),
         }
         .build()
         .await
