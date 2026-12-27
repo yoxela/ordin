@@ -55,6 +55,7 @@ fn what_the_daemon_said_decides() {
         let want = match kind {
             ErrorKind::Forbidden | ErrorKind::AuthorizationRequired => REFUSED,
             ErrorKind::Busy => BUSY,
+            ErrorKind::Unsolvable => UNSOLVABLE,
             ErrorKind::Stopping | ErrorKind::TooManyConnections => UNREACHABLE,
             _ => FAILED,
         };

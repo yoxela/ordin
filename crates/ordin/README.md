@@ -170,6 +170,15 @@ Writes a package's files to a new directory, without root, to see exactly what i
 
 `ordin job list` lists the jobs the caller may see (all of them, for root), `ordin job watch ID` follows one to its end and says how it ended, and `ordin job cancel ID` asks one to stop if it hasn't changed anything yet. With `--json`, each prints the job, or the jobs, as the API describes them.
 
+## `ordin plan`
+
+`ordin plan install EXPR…`, `ordin plan remove NAME…` and `ordin plan update [NAME…]` ask `ordind` what a change would do, and change nothing. The daemon takes the packages from the repository in `/etc/ordin/repository.toml` (`ordin-config`'s `REPOSITORY.md`), never one the caller names. Its helpers check the repository and solve the request, and it keeps the plan for an hour. Applying a plan, by its digest, comes later (ORD-431). Anyone may ask; no password is needed.
+
+- **What is said.** The plan's digest, the generation it starts from and when it expires, the repository's snapshot, then each package that would change: `+` added, `-` removed, `~` changed, with its version, machine and facets. Updates the repository offers that no plan takes yet, and mirrors passed over, follow. `ordin` checks that the digest is that of the plan's canonical JSON before saying anything, so the digest shown is the plan shown.
+- **Install** adds what the expressions require to what is installed. **Remove** is refused, naming the packages, if what stays installed still needs one, and so are names that aren't installed. **Update** with no names takes the newest of every installed package.
+- **Exit codes.** 6 if the request can't be met, with the solver's reason on standard error; 1 if the daemon refused otherwise, as when the repository's configuration is unsafe or its metadata went back to an earlier version.
+- **`--json`** prints the plan as the daemon gave it, in canonical JSON, as `ordin-api`'s `API.md` describes `v1.plan`'s answer. **`--socket PATH`** names the daemon's socket.
+
 ## Exit codes
 
 Every command uses these, and each keeps its meaning once released. Scripts that need more than an exit code should use the API rather than the CLI's output.
@@ -182,7 +191,7 @@ Every command uses these, and each keeps its meaning once released. Scripts that
 | 3 | `ordin verify` and `ordin lint`: the package is corrupt. `ordin verify --root`: the store is damaged |
 | 4 | `ordin verify`: the package is intact but not signed. `ordin lint`: warnings are left after the recipe's allows |
 | 5 | `ordin verify`: the package is signed, but by no key given with `--trust` |
-| 6 | `ordin resolve`, `ordin install` and `ordin image`: the request can't be met |
+| 6 | `ordin resolve`, `ordin install`, `ordin image` and `ordin plan`: the request can't be met |
 | 7 | `ordin owns`: a path is from no package |
 | 8 | The daemon refused: polkit, or the daemon itself, didn't allow it |
 | 9 | The daemon is busy with another change |

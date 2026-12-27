@@ -1218,7 +1218,7 @@ mod roles {
             &verify::Request::Check,
             &[early.as_fd()],
         ));
-        assert_eq!(why, "Check isn't asked of an open snapshot");
+        assert_eq!(why, "Check isn't asked once the state is given back");
         fetch.finish().unwrap();
 
         // Asked twice.

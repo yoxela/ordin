@@ -68,6 +68,10 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<()> {
+    // Whatever was inherited without close-on-exec would reach every
+    // helper, and a helper refuses a descriptor it wasn't handed. The
+    // listening socket is standard input, which stays as it is.
+    ordin_sandbox::close_on_exec_above_stdio().context("the inherited descriptors")?;
     let listener = socket::take(std::io::stdin().as_fd())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

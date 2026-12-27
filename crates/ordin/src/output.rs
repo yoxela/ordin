@@ -27,6 +27,7 @@ use ordin_core::json::{self, MAX_INT, Value};
 use ordin_install::{Owners, Update, Verity};
 use ordin_pack::Finding;
 
+use crate::daemon::Shown;
 use crate::install::{Install, Outcome as InstallOutcome};
 use crate::keys::{Generated, InToken};
 use crate::lint::Linted;
@@ -337,6 +338,83 @@ fn gc_value(c: &Collected) -> Value {
         ("meta", int(c.meta)),
         ("removed", list(&c.removed)),
     ])
+}
+
+/// One side of a package's change, for people: its version, then its
+/// machine and facets.
+fn side(s: &ordin_plan::Side) -> String {
+    let facets: Vec<String> = s.facets.iter().map(ToString::to_string).collect();
+    if facets.is_empty() {
+        format!("{} ({})", s.version, s.arch)
+    } else {
+        format!("{} ({}) [{}]", s.version, s.arch, facets.join(", "))
+    }
+}
+
+/// `ordin plan`'s result for people. What the repository's helpers said
+/// is made safe for a terminal; names and versions are safe as they are.
+pub fn plan_text(shown: &Shown) -> String {
+    let (plan, planned) = (&shown.plan, &shown.planned);
+    let expires = jiff::Timestamp::from_second(plan.expires)
+        .map_or_else(|_| plan.expires.to_string(), |t| t.to_string());
+    let mut out = format!(
+        "plan {}\nfrom generation {}, until {expires}\n",
+        planned.digest, plan.from.generation
+    );
+    let bound = |out: &mut String, what: &str, b: &ordin_plan::Bound| {
+        out.push_str(&format!(
+            "{what} {} at snapshot {}\n",
+            show::safe(&b.url),
+            b.snapshot.name
+        ));
+    };
+    bound(&mut out, "repository", &plan.repository);
+    if let Some(updates) = &plan.updates {
+        bound(&mut out, "updates repository", updates);
+    }
+    if plan.changes.is_empty() {
+        out.push_str("no package changes\n");
+    }
+    for c in &plan.changes {
+        let line = match (&c.from, &c.to) {
+            (None, Some(to)) => format!("  + {} {}", c.name, side(to)),
+            (Some(from), None) => format!("  - {} {}", c.name, side(from)),
+            (Some(from), Some(to)) => format!("  ~ {} {} -> {}", c.name, side(from), side(to)),
+            (None, None) => format!("  ? {}", c.name),
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if !planned.updates.is_empty() {
+        out.push_str("updates offered, which no plan takes yet:\n");
+        for u in &planned.updates {
+            let from = if u.from_updates_repository {
+                ", from the updates repository"
+            } else {
+                ""
+            };
+            out.push_str(&format!("  {} {}{from}\n", u.name, show::safe(&u.version)));
+        }
+    }
+    for p in &planned.passed_over {
+        out.push_str(&format!(
+            "passed over {}: {}\n",
+            show::safe(&p.mirror),
+            show::safe(&p.why)
+        ));
+    }
+    out
+}
+
+/// `ordin plan`'s result as JSON: what the daemon gave, in canonical form.
+///
+/// # Errors
+///
+/// What the daemon gave can't be written as JSON.
+pub fn plan_json(shown: &Shown) -> anyhow::Result<String> {
+    let text = serde_json::to_string(&shown.planned)?;
+    let value = json::parse(&text).map_err(|e| anyhow::anyhow!("the plan: {}", e.0))?;
+    Ok(json::canonical(&value))
 }
 
 /// A job's stage, for people. The daemon may name stages this version
@@ -1142,6 +1220,98 @@ pub fn print_failure(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plan from generation 2 that changes nothing, bound to a
+    /// repository and its updates repository.
+    fn unchanged() -> Shown {
+        use ordin_core::{Algorithm, Arch, Digest};
+        use ordin_plan::{
+            Bound, Lock, Plan, Policy, Request, RoleVersions, Scope, Snapshot, Start,
+        };
+        let snapshot = |name: &str| Snapshot {
+            name: name.to_owned(),
+            index: Digest::new(Algorithm::Sha256, [1; 32]),
+        };
+        let bound = |url: &str, name: &str| Bound {
+            url: url.to_owned(),
+            versions: RoleVersions {
+                root: 1,
+                targets: 1,
+                snapshot: 1,
+                timestamp: 1,
+            },
+            snapshot: snapshot(name),
+        };
+        let lock = Lock {
+            arch: Arch::X86_64,
+            request: Vec::new(),
+            snapshot: Some(snapshot("20261226T000000Z")),
+            policy: Policy::default(),
+            packages: Vec::new(),
+            choices: Vec::new(),
+            soft: Vec::new(),
+        };
+        let plan = Plan {
+            request: Request::Update(std::collections::BTreeSet::new()),
+            scope: Scope::System,
+            from: Start {
+                generation: 2,
+                digest: Digest::blake3(b"record"),
+                lock: Digest::blake3(b"lock"),
+            },
+            lock,
+            changes: Vec::new(),
+            repository: bound("https://example.org/r/", "20261226T000000Z"),
+            updates: Some(bound("https://example.org/u/", "20261225T000000Z")),
+            expires: 1_798_243_200,
+        };
+        let digest = plan.digest().unwrap();
+        let planned = ordin_api::Planned {
+            digest,
+            plan: serde_json::from_slice(&plan.to_canonical_bytes().unwrap()).unwrap(),
+            signers: Vec::new(),
+            updates: vec![ordin_api::Offered {
+                name: "app".parse().unwrap(),
+                version: "1.0-1+u1".to_owned(),
+                package: Digest::blake3(b"u"),
+                from_updates_repository: true,
+            }],
+            passed_over: Vec::new(),
+        };
+        Shown { planned, plan }
+    }
+
+    #[test]
+    fn a_plan_that_changes_nothing_says_so_and_names_both_repositories() {
+        let shown = unchanged();
+        assert_eq!(
+            plan_text(&shown),
+            format!(
+                "plan {}\nfrom generation 2, until 2026-12-26T00:00:00Z\n\
+                 repository https://example.org/r/ at snapshot 20261226T000000Z\n\
+                 updates repository https://example.org/u/ at snapshot 20261225T000000Z\n\
+                 no package changes\n\
+                 updates offered, which no plan takes yet:\n\
+                 \x20 app 1.0-1+u1, from the updates repository\n",
+                shown.planned.digest
+            )
+        );
+    }
+
+    #[test]
+    fn a_side_without_facets_names_none() {
+        let side_of = |facets: &[&str]| ordin_plan::Side {
+            version: "1.0-1".parse().unwrap(),
+            arch: ordin_core::Arch::Aarch64,
+            manifest: ordin_core::Digest::blake3(b"m"),
+            facets: facets.iter().map(|f| f.parse().unwrap()).collect(),
+        };
+        assert_eq!(side(&side_of(&[])), "1.0-1 (aarch64)");
+        assert_eq!(
+            side(&side_of(&["runtime", "doc"])),
+            "1.0-1 (aarch64) [doc, runtime]"
+        );
+    }
 
     #[test]
     fn every_line_on_standard_error_is_safe_for_a_terminal() {

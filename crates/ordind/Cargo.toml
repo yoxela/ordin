@@ -26,6 +26,7 @@ ordin-depexpr = { path = "../ordin-depexpr" }
 ordin-helper-api = { path = "../ordin-helper-api" }
 ordin-plan = { path = "../ordin-plan" }
 ordin-polkit = { path = "../ordin-polkit" }
+ordin-sandbox = { path = "../ordin-sandbox" }
 ordin-store = { path = "../ordin-store" }
 rustix = { workspace = true, features = ["fs", "net", "process", "rand"] }
 serde.workspace = true

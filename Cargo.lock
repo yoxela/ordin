@@ -2332,6 +2332,7 @@ dependencies = [
  "ordin-helper-api",
  "ordin-plan",
  "ordin-polkit",
+ "ordin-sandbox",
  "ordin-store",
  "rustix",
  "serde",

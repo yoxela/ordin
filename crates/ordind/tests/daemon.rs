@@ -91,6 +91,58 @@ mod daemon {
         assert!(log(&o).contains("INFO stopped"), "{}", log(&o));
     }
 
+    /// The flags of descriptor `fd` of process `pid`, from `fdinfo`.
+    fn flags(pid: u32, fd: u32) -> u32 {
+        let info = std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{fd}")).unwrap();
+        let line = info.lines().find(|l| l.starts_with("flags:")).unwrap();
+        u32::from_str_radix(line.trim_start_matches("flags:").trim(), 8).unwrap()
+    }
+
+    #[test]
+    fn what_it_inherited_beyond_standard_error_no_helper_inherits() {
+        let dir = system();
+        let path = dir.path().join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = connect(&path);
+        let root = dir.path().to_str().unwrap();
+        let held = dir.path().join("held");
+        std::fs::write(&held, "").unwrap();
+        // The shell opens descriptor 5 without close-on-exec, as a careless
+        // parent would leave one, and becomes the daemon.
+        let fd = OwnedFd::from(listener.try_clone().unwrap());
+        let daemon = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "exec \"$0\" --root \"$1\" --idle 1 5<\"$2\"",
+                env!("CARGO_BIN_EXE_ordind"),
+                root,
+                held.to_str().unwrap(),
+            ])
+            .stdin(Stdio::from(fd))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Once it answers, it has marked what it inherited.
+        let v = call(&client, "v1.version");
+        assert_eq!(v["result"]["version"], env!("CARGO_PKG_VERSION"));
+        let cloexec = cloexec_flag();
+        assert_ne!(
+            flags(daemon.id(), 5) & cloexec,
+            0,
+            "5 should be close-on-exec"
+        );
+        assert_eq!(flags(daemon.id(), 0) & cloexec, 0, "standard input stays");
+        drop(client);
+        let o = daemon.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", log(&o));
+    }
+
+    /// `O_CLOEXEC`, as `fdinfo` shows it.
+    fn cloexec_flag() -> u32 {
+        rustix::fs::OFlags::CLOEXEC.bits()
+    }
+
     #[test]
     fn started_by_hand_it_says_how_it_is_started() {
         let o = ordind(Stdio::null(), &[]).wait_with_output().unwrap();
