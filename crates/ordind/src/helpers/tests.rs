@@ -119,6 +119,33 @@ fn the_scratch_directory_is_made_and_kept_from_everyone_but_its_user() {
     assert_eq!(left.uid(), me(), "what the link names is untouched");
 }
 
+/// As ordind finds it after a helper had it: a directory it may not
+/// read, since the unit leaves root no way past a mode. Its owner here is
+/// in that place, without CAP_DAC_OVERRIDE, unless the tests run as root.
+#[test]
+fn a_scratch_directory_it_cant_read_is_taken_back() {
+    let (t, root) = host("");
+    let path = t.path().join("var/lib/ordin/scratch");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("left"), "by a helper").unwrap();
+    chmod(&path, 0o000);
+    let fd = scratch(&root, me(), None).unwrap();
+    let meta = fs::metadata(&path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o700);
+    assert_eq!(meta.uid(), me());
+    // The descriptor is the directory, open to be read.
+    let opened = rustix::fs::fstat(&fd).unwrap();
+    assert_eq!((opened.st_ino, opened.st_dev), (meta.ino(), meta.dev()));
+    let flags = rustix::fs::fcntl_getfl(&fd).unwrap();
+    assert!(!flags.contains(OFlags::PATH), "{flags:?}");
+    let listed = rustix::fs::Dir::read_from(&fd).unwrap();
+    let names: Vec<String> = listed
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "." && n != "..")
+        .collect();
+    assert_eq!(names, ["left"]);
+}
+
 #[test]
 fn the_store_must_be_there_for_a_scratch_directory() {
     let (t, root) = host("");

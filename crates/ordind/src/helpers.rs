@@ -208,31 +208,56 @@ pub fn scratch(root: &Dir, me: u32, user: Option<(u32, u32)>) -> Result<OwnedFd,
         Ok(()) | Err(Errno::EXIST) => {}
         Err(e) => return Err(InputError::io(&path, "making it", e)),
     }
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let fd =
+    // A helper had it last, and may have left it with any mode, root's
+    // way in among them: the unit leaves the daemon no way past a mode. So
+    // it is reached first by path only, which needs no permission on it,
+    // and made the daemon's own again through that descriptor. Its mode is
+    // then set by its name, the one step that uses the name: the store was
+    // just found to be root's, and no one else may write it, so only root
+    // could have put anything else there. Then it is opened through the
+    // first descriptor, and must be the same directory.
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let reached =
         sys::openat2(store.fd(), SCRATCH, flags, Mode::empty(), RESOLVE).map_err(|e| match e {
             Errno::LOOP | Errno::XDEV | Errno::NOTDIR => InputError::Unsafe {
                 path: path.clone(),
                 why: "isn't a directory, or is reached through a symbolic link".to_owned(),
             },
-            e => InputError::io(&path, "opening it", e),
+            e => InputError::io(&path, "reaching it", e),
         })?;
-    let stat = sys::fstat(&fd).map_err(|e| InputError::io(&path, "checking it", e))?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+    let first = sys::fstat(&reached).map_err(|e| InputError::io(&path, "checking it", e))?;
+    if FileType::from_raw_mode(first.st_mode) != FileType::Directory {
         return Err(InputError::Unsafe {
             path,
             why: "isn't a directory".to_owned(),
         });
     }
-    let own = |uid: u32, gid: u32| {
-        sys::fchown(&fd, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))
-            .map_err(|e| InputError::io(&path, "giving it to its user", e))
-    };
     let my_group = rustix::process::getegid().as_raw();
-    own(me, my_group)?;
-    sys::fchmod(&fd, Mode::RWXU).map_err(|e| InputError::io(&path, "keeping it from others", e))?;
+    sys::chownat(
+        &reached,
+        "",
+        Some(Uid::from_raw(me)),
+        Some(Gid::from_raw(my_group)),
+        sys::AtFlags::EMPTY_PATH,
+    )
+    .map_err(|e| InputError::io(&path, "taking it back", e))?;
+    sys::chmodat(store.fd(), SCRATCH, Mode::RWXU, sys::AtFlags::empty())
+        .map_err(|e| InputError::io(&path, "keeping it from others", e))?;
+    let read = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = sys::openat2(&reached, ".", read, Mode::empty(), RESOLVE)
+        .map_err(|e| InputError::io(&path, "opening it", e))?;
+    let opened = sys::fstat(&fd).map_err(|e| InputError::io(&path, "checking it", e))?;
+    if (opened.st_dev, opened.st_ino) != (first.st_dev, first.st_ino)
+        || opened.st_mode & 0o7777 != 0o700
+    {
+        return Err(InputError::Unsafe {
+            path,
+            why: "changed while it was being taken back".to_owned(),
+        });
+    }
     let (uid, gid) = user.unwrap_or((me, my_group));
-    own(uid, gid)?;
+    sys::fchown(&fd, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))
+        .map_err(|e| InputError::io(&path, "giving it to its user", e))?;
     Ok(fd)
 }
 
