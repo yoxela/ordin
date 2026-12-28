@@ -711,8 +711,12 @@ mod cases {
         let mut other = start("echo", Confinement::Compute, 0);
         other.protocol = PROTOCOL + 1;
         let error = failure(env.launcher.start(&other, &[]));
+        let says = format!(
+            "the start is for protocol {}, and this helper speaks {PROTOCOL}",
+            PROTOCOL + 1
+        );
         assert!(
-            matches!(&error, Error::Refused(why) if why.contains("protocol 2")),
+            matches!(&error, Error::Refused(why) if why.contains(&says)),
             "{error}"
         );
     }
