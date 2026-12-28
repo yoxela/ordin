@@ -32,8 +32,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
+use ordin_api::{ClientError, ErrorKind, Plan};
 
-use crate::cli::{Cli, Command, JobCommand, KeyCommand, RepoCommand};
+use crate::cli::{Cli, Command, JobCommand, KeyCommand, PlanCommand, RepoCommand};
 use crate::verify::Checked;
 
 fn main() -> ExitCode {
@@ -160,6 +161,34 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(&e, args.json),
+            }
+        }
+        Command::Plan(command) => {
+            let (out, change) = match command {
+                PlanCommand::Install(a) => (a.out, Plan::Install(a.requires)),
+                PlanCommand::Remove(a) => (a.out, Plan::Remove(a.names)),
+                PlanCommand::Update(a) => (a.out, Plan::Update(a.names)),
+            };
+            let shown = daemon::plan(&out.daemon, change);
+            match shown.and_then(|s| {
+                let text = if out.json {
+                    output::plan_json(&s)?
+                } else {
+                    output::plan_text(&s)
+                };
+                Ok(text)
+            }) {
+                Ok(text) => {
+                    output::print(&text, &[]);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => match unsolvable(&e) {
+                    Some(why) if !out.json => {
+                        output::print_unsolvable(why);
+                        ExitCode::from(exit::UNSOLVABLE)
+                    }
+                    _ => fail(&e, out.json),
+                },
             }
         }
         Command::Job(JobCommand::List(args)) => match daemon::list(&args) {
@@ -457,6 +486,17 @@ fn shown(job: &ordin_api::Job, json: bool) {
 
 /// Prints an error, as JSON if asked, and fails with the code it gives
 /// (`exit::of`).
+/// Why the daemon found a request can't be met, if that is what `e` is.
+fn unsolvable(e: &anyhow::Error) -> Option<&str> {
+    e.chain()
+        .find_map(|cause| match cause.downcast_ref::<ClientError>() {
+            Some(ClientError::Refused(r)) if r.kind() == Some(ErrorKind::Unsolvable) => {
+                Some(r.message.as_str())
+            }
+            _ => None,
+        })
+}
+
 fn fail(e: &anyhow::Error, json: bool) -> ExitCode {
     if json {
         output::print(&output::error_json(e), &[]);

@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     Call, ErrorKind, Gc, Id, Job, JobId, Jobs, List, MAX_REPLY, Message, Named, NotAMessage,
-    Packages, Request, RpcError, SOCKET, State, Status, Version,
+    Packages, Plan, Planned, Request, RpcError, SOCKET, State, Status, Version,
 };
 
 /// How long an answer may take, or the daemon may take to read a request.
@@ -23,6 +23,11 @@ const ANSWER: Duration = Duration::from_secs(60);
 /// How much longer it may take if a person is asked for a password: more
 /// than the two minutes they have, so that the daemon gives up first.
 const PROMPT: Duration = Duration::from_secs(150);
+
+/// How much longer a plan may take: the daemon's helpers have ten minutes
+/// each to fetch and check what it needs, and a plan waits its turn behind
+/// the one being made.
+const PLANNING: Duration = Duration::from_secs(30 * 60);
 
 /// How often in a row a job is picked up again before giving up.
 const PICK_UPS: u32 = 5;
@@ -171,6 +176,17 @@ impl Client {
         self.call(Call::Gc(how)).map(|job| self.note(job))
     }
 
+    /// `v1.plan`: plans `change` against the generation installed now. The
+    /// daemon keeps the plan for an hour. It may take minutes: the
+    /// repository is read, and one plan is made at a time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::version`].
+    pub fn plan(&mut self, change: Plan) -> Result<Planned, ClientError> {
+        self.call(Call::Plan(change))
+    }
+
     /// `v1.job.list`: the jobs the caller may see, oldest first.
     ///
     /// # Errors
@@ -281,11 +297,14 @@ impl Client {
     }
 
     fn call<T: DeserializeOwned>(&mut self, call: Call) -> Result<T, ClientError> {
-        let limit = if call.interactive() {
+        let limit = if matches!(call, Call::Plan(_)) {
+            self.answer.saturating_add(PLANNING)
+        } else if call.interactive() {
             self.answer.saturating_add(PROMPT)
         } else {
             self.answer
         };
+        let method = call.method();
         self.id = self.id.wrapping_add(1);
         let id = Id::Number(self.id);
         let request = Request {
@@ -308,7 +327,7 @@ impl Client {
             match self.message(deadline)? {
                 Message::Reply { id: of, result } if of == id => {
                     return serde_json::from_value(result)
-                        .map_err(|e| self.nonsense(format!("{}: {e}", call.method())));
+                        .map_err(|e| self.nonsense(format!("{method}: {e}")));
                 }
                 Message::Failure { id: of, error } if of.as_ref().is_none_or(|of| *of == id) => {
                     return Err(error.into());

@@ -263,7 +263,7 @@ pub(crate) fn resolving(ask: &verify::Ask) -> ordin_solve::Request {
     request
 }
 
-/// The problem of `ask` against `snapshot`.
+/// The problem of `ask` against `snapshot`, which frees nothing.
 pub(crate) fn problem(ask: verify::Ask, snapshot: &Snapshot<'_>) -> solve::Problem {
     solve::Problem {
         ask,
@@ -271,7 +271,23 @@ pub(crate) fn problem(ask: verify::Ask, snapshot: &Snapshot<'_>) -> solve::Probl
             name: snapshot.name().to_owned(),
             index: snapshot.digest(),
         },
+        free: BTreeSet::new(),
     }
+}
+
+/// The canonical bytes of a lock on `arch` that installs nothing: what is
+/// installed before a first install.
+pub(crate) fn nothing_installed(arch: Arch) -> Vec<u8> {
+    let lock = ordin_plan::Lock {
+        arch,
+        request: Vec::new(),
+        snapshot: None,
+        policy: ordin_plan::Policy::default(),
+        packages: Vec::new(),
+        choices: Vec::new(),
+        soft: Vec::new(),
+    };
+    lock.to_canonical_bytes().unwrap()
 }
 
 /// A vendor's two repositories (ORD-341): its bases, `web` and `lib`,

@@ -46,6 +46,11 @@ pub enum Command {
     /// List, follow or cancel the daemon's jobs.
     #[command(subcommand)]
     Job(JobCommand),
+    /// Work out what a change would do, from the repository this system
+    /// is set up to use, and change nothing: ordind makes the plan, checks
+    /// it, and keeps it for an hour.
+    #[command(subcommand)]
+    Plan(PlanCommand),
     /// Work out what a request installs, from a directory of packages.
     Resolve(Box<ResolveArgs>),
     /// Install a first generation into an empty root, from a directory of
@@ -653,6 +658,65 @@ pub enum JobCommand {
     /// Ask a job to stop, if it hasn't changed anything yet. It may still
     /// be running when this returns: `ordin job watch` says how it ends.
     Cancel(JobArgs),
+}
+
+/// `ordin plan`.
+#[derive(Debug, Subcommand)]
+pub enum PlanCommand {
+    /// Install what dependency expressions require, beside what is
+    /// installed.
+    Install(PlanInstallArgs),
+    /// Remove installed packages. Refused, naming them, if what stays
+    /// installed still needs any.
+    Remove(PlanRemoveArgs),
+    /// Take the newest versions the repository offers of installed
+    /// packages, or of every installed package if none is named.
+    Update(PlanUpdateArgs),
+}
+
+/// `ordin plan install`.
+#[derive(Debug, Args)]
+pub struct PlanInstallArgs {
+    /// What to install: dependency expressions, such as `nginx` or
+    /// `'openssh-server >= 9'`.
+    #[arg(value_name = "EXPR", required = true)]
+    pub requires: Vec<String>,
+    /// Where the daemon is, and how to say the plan.
+    #[command(flatten)]
+    pub out: PlanOut,
+}
+
+/// `ordin plan remove`.
+#[derive(Debug, Args)]
+pub struct PlanRemoveArgs {
+    /// The packages to remove.
+    #[arg(value_name = "NAME", required = true)]
+    pub names: Vec<PackageName>,
+    /// Where the daemon is, and how to say the plan.
+    #[command(flatten)]
+    pub out: PlanOut,
+}
+
+/// `ordin plan update`.
+#[derive(Debug, Args)]
+pub struct PlanUpdateArgs {
+    /// The packages to update; none updates every installed package.
+    #[arg(value_name = "NAME")]
+    pub names: Vec<PackageName>,
+    /// Where the daemon is, and how to say the plan.
+    #[command(flatten)]
+    pub out: PlanOut,
+}
+
+/// What every `ordin plan` takes.
+#[derive(Debug, Args)]
+pub struct PlanOut {
+    /// The daemon's socket.
+    #[command(flatten)]
+    pub daemon: DaemonArgs,
+    /// Print the plan as JSON, as the daemon gave it.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `ordin job list`.

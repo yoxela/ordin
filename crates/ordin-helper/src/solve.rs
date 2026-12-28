@@ -7,23 +7,25 @@
 //!
 //! The candidates are offered to the solver as resolving offers them, and
 //! the request is the one the verify helper found them for, so the lock is
-//! the one `ordin resolve` gives against the same snapshot.
+//! the one `ordin resolve` gives against the same snapshot. The packages
+//! the installed lock holds are preferred, as installing beside them
+//! prefers them, but for those the problem frees.
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use ordin_helper_api::solve::{Answer, MAX_EXPLANATION, Problem, Request};
 use ordin_helper_api::{Error as HelperError, Session};
-use ordin_plan::Snapshot;
+use ordin_plan::{Lock, Snapshot};
 use ordin_repo::index::{MAX_ENTRIES_LIST, entries_from_json};
 use ordin_solve::{Candidate, Error as SolveError, solve};
 
 use crate::memfd;
 use crate::verify::request;
 
-/// How many memfds a problem comes with: the candidates, and one for the
-/// answer.
-const FDS: usize = 2;
+/// How many memfds a problem comes with: the candidates, one for the
+/// answer, and the installed lock.
+const FDS: usize = 3;
 
 /// Serves one session: one problem, answered.
 pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
@@ -31,11 +33,15 @@ pub(crate) fn run(session: &Arc<Session>) -> Result<(), String> {
         None => return Ok(()),
         Some((Request::Solve(problem), fds)) => (problem, fds),
     };
-    let [candidates, out]: [OwnedFd; FDS] = fds
-        .try_into()
-        .map_err(|_| "a problem comes with two memfds: the candidates, and one for the answer")?;
+    let [candidates, out, installed]: [OwnedFd; FDS] = fds.try_into().map_err(|_| {
+        "a problem comes with three memfds: the candidates, one for the answer, and the installed lock"
+    })?;
     let listed = memfd::read_sealed(candidates, MAX_ENTRIES_LIST, "the candidates")?;
-    let (answer, bytes) = answer(&problem, &offered(&listed)?)?;
+    let installed =
+        memfd::read_sealed(installed, ordin_plan::MAX_SIZE as u64, "the installed lock")?;
+    let (installed, _) =
+        Lock::from_bytes(&installed).map_err(|e| format!("the installed lock: {e}"))?;
+    let (answer, bytes) = answer(&problem, &offered(&listed)?, installed)?;
     memfd::fill(out, &bytes, "the answer")?;
     session.send(&answer, &[]).map_err(|e| e.to_string())?;
     match next(session)? {
@@ -73,10 +79,26 @@ fn offered(listed: &[u8]) -> Result<Vec<Candidate>, String> {
         .collect()
 }
 
-/// What solving `problem` against `candidates` answers, and the bytes to
+/// The packages of `installed` the solver prefers for `problem`: all but
+/// those it frees.
+fn preferred(mut installed: Lock, problem: &Problem) -> Lock {
+    installed
+        .packages
+        .retain(|p| !problem.free.contains(&p.name));
+    installed
+}
+
+/// What solving `problem` against `candidates`, preferring the packages
+/// `installed` holds but for those it frees, answers, and the bytes to
 /// write for it.
-fn answer(problem: &Problem, candidates: &[Candidate]) -> Result<(Answer, Vec<u8>), String> {
-    match solve(candidates, &request(&problem.ask)?) {
+fn answer(
+    problem: &Problem,
+    candidates: &[Candidate],
+    installed: Lock,
+) -> Result<(Answer, Vec<u8>), String> {
+    let mut request = request(&problem.ask)?;
+    request.installed = Some(preferred(installed, problem));
+    match solve(candidates, &request) {
         Ok(mut lock) => {
             lock.snapshot = Some(Snapshot {
                 name: problem.snapshot.name.clone(),

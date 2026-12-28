@@ -16,7 +16,7 @@
 mod repository;
 
 pub use repository::{
-    AUTH_DIR, Login, MAX_MIRRORS, MAX_SIZE, PATH, Repositories, Repository, Updates,
+    AUTH_DIR, Login, MAX_MIRRORS, MAX_SIZE, PATH, Repositories, Repository, Updates, port,
 };
 
 /// Why a configuration file was refused: the line and column, from 1, of

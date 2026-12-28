@@ -26,13 +26,19 @@
 //! Exit codes: 0 when it stopped because it was idle or asked to, 1 when it
 //! couldn't run (the log says why), and 2 when the command line is wrong.
 
+mod asked;
+mod beneath;
 mod cli;
+mod config;
 mod connection;
+mod helpers;
 mod jobs;
 mod limits;
+mod plan;
 mod server;
 mod socket;
 mod system;
+mod trusted;
 
 use std::os::fd::AsFd;
 use std::process::ExitCode;
@@ -62,6 +68,10 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<()> {
+    // Whatever was inherited without close-on-exec would reach every
+    // helper, and a helper refuses a descriptor it wasn't handed. The
+    // listening socket is standard input, which stays as it is.
+    ordin_sandbox::close_on_exec_above_stdio().context("the inherited descriptors")?;
     let listener = socket::take(std::io::stdin().as_fd())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

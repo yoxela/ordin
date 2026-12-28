@@ -11,11 +11,11 @@
 use std::io::IsTerminal;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
-use ordin_api::{Client, Collected, Gc, Job, JobId, JobResult, State};
+use anyhow::{Context, Result, anyhow, bail};
+use ordin_api::{Client, Collected, Gc, Job, JobId, JobResult, Plan, Planned, State};
 
 use crate::agent::{self, Agent};
-use crate::cli::{GcArgs, JobArgs, JobListArgs};
+use crate::cli::{DaemonArgs, GcArgs, JobArgs, JobListArgs};
 use crate::exit::Cancelled;
 use crate::output;
 
@@ -150,6 +150,49 @@ fn ended(job: &Job) -> anyhow::Error {
             job.error.as_deref().unwrap_or("ordind didn't say why")
         ),
     }
+}
+
+/// A plan, as the daemon gave it and as it reads.
+#[derive(Debug)]
+pub struct Shown {
+    /// What the daemon answered.
+    pub planned: Planned,
+    /// The plan, read from its canonical JSON.
+    pub plan: ordin_plan::Plan,
+}
+
+/// The plan the daemon gave, once it is one, and its digest is the
+/// digest of its canonical JSON: the digest is what a person will apply,
+/// so it must be the one of the plan they were shown.
+///
+/// # Errors
+///
+/// The plan isn't one, or its digest isn't the one the daemon said.
+pub fn shown(planned: Planned) -> Result<Shown> {
+    let text = serde_json::to_string(&planned.plan).context("the daemon's plan")?;
+    let value =
+        ordin_core::json::parse(&text).map_err(|e| anyhow!("the daemon's plan: {}", e.0))?;
+    let canonical = ordin_core::json::canonical(&value);
+    let (plan, digest) =
+        ordin_plan::Plan::from_bytes(canonical.as_bytes()).context("the daemon's plan")?;
+    if digest != planned.digest {
+        bail!(
+            "the daemon's plan is {digest}, not {} as the daemon says",
+            planned.digest
+        );
+    }
+    Ok(Shown { planned, plan })
+}
+
+/// `ordin plan`: asks the daemon for the plan of `change`, and checks it.
+///
+/// # Errors
+///
+/// The daemon can't be reached or refuses, or what it gave isn't a plan.
+pub fn plan(daemon: &DaemonArgs, change: Plan) -> Result<Shown> {
+    let mut client = connect(&daemon.socket)?;
+    let planned = client.plan(change).context("asking ordind for a plan")?;
+    shown(planned)
 }
 
 /// `ordin job list`.

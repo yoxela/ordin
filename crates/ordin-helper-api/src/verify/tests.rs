@@ -14,7 +14,10 @@ fn pin() -> Digest {
 #[test]
 fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
     let setup = Setup {
-        repository: Repository { pin: pin() },
+        repository: Repository {
+            pin: pin(),
+            state: vec!["pin".to_owned(), "root.json".to_owned()],
+        },
         updates: None,
         allow_stale: false,
         trusted_root: None,
@@ -23,7 +26,7 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
     assert_eq!(
         text,
         format!(
-            r#"{{"repository":{{"pin":"{}"}},"updates":null,"allow_stale":false,"trusted_root":null}}"#,
+            r#"{{"repository":{{"pin":"{}","state":["pin","root.json"]}},"updates":null,"allow_stale":false,"trusted_root":null}}"#,
             pin()
         )
     );
@@ -31,8 +34,12 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
     let extra = text.replacen(r#""allow_stale""#, r#""mirrors":[],"allow_stale""#, 1);
     assert!(serde_json::from_str::<Setup>(&extra).is_err());
 
+    let stateless = text.replacen(r#","state":["pin","root.json"]"#, "", 1);
+    assert!(serde_json::from_str::<Setup>(&stateless).is_err());
+
     for (request, text) in [
         (Request::Open, r#""open""#.to_owned()),
+        (Request::State, r#""state""#.to_owned()),
         (
             Request::Fetched(fetch::Answer::Metadata(None)),
             r#"{"fetched":{"metadata":null}}"#.to_owned(),
@@ -103,8 +110,14 @@ fn the_updates_repository_has_its_own_forms() {
         .parse()
         .unwrap();
     let setup = Setup {
-        repository: Repository { pin: pin() },
-        updates: Some(Repository { pin: other }),
+        repository: Repository {
+            pin: pin(),
+            state: Vec::new(),
+        },
+        updates: Some(Repository {
+            pin: other,
+            state: vec!["pin".to_owned()],
+        }),
         allow_stale: true,
         trusted_root: None,
     };
@@ -112,7 +125,7 @@ fn the_updates_repository_has_its_own_forms() {
     assert_eq!(
         text,
         format!(
-            r#"{{"repository":{{"pin":"{}"}},"updates":{{"pin":"{other}"}},"allow_stale":true,"trusted_root":null}}"#,
+            r#"{{"repository":{{"pin":"{}","state":[]}},"updates":{{"pin":"{other}","state":["pin"]}},"allow_stale":true,"trusted_root":null}}"#,
             pin()
         )
     );
@@ -143,6 +156,26 @@ fn the_updates_repository_has_its_own_forms() {
         "{text}"
     );
     assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), opened);
+    let state = Answer::State(States {
+        repository: vec![StateFile {
+            name: "root.json".to_owned(),
+            length: 12,
+        }],
+        updates: Some(Vec::new()),
+    });
+    let text = r#"{"state":{"repository":[{"name":"root.json","length":12}],"updates":[]}}"#;
+    assert_eq!(serde_json::to_string(&state).unwrap(), text);
+    assert_eq!(serde_json::from_str::<Answer>(text).unwrap(), state);
+    for refused in [
+        r#"{"state":{"repository":[{"name":"root.json"}],"updates":null}}"#,
+        r#"{"state":{"repository":[],"updates":null,"more":1}}"#,
+        r#"{"state":{"repository":[{"name":"x","length":1,"mode":1}],"updates":null}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Answer>(refused).is_err(),
+            "{refused}"
+        );
+    }
     // The two state directories are two, and neither is the downloads'.
     let dirs = BTreeSet::from([STATE, DOWNLOADS, UPDATES_STATE, UPDATES_DOWNLOADS]);
     assert_eq!(dirs.len(), 4);
@@ -278,4 +311,40 @@ fn only_a_memfd_sealed_as_seal_seals_it_is_sealed() {
         e.to_string().starts_with("reading a memfd's seals: "),
         "{e}"
     );
+}
+
+#[test]
+fn the_trusted_state_has_only_the_names_ordin_tuf_keeps() {
+    for good in [
+        "pin",
+        "latest-known-time",
+        "root.json",
+        "timestamp.json",
+        "12.index.json",
+        "a%2Fb.json",
+        "x-y_z.json",
+    ] {
+        assert!(is_state_name(good), "{good}");
+    }
+    let longest = format!("{}.json", "a".repeat(250));
+    assert!(is_state_name(&longest));
+    let longer = format!("{}.json", "a".repeat(251));
+    for bad in [
+        "",
+        "versions",
+        "pin.json.tmp",
+        "Pin",
+        "latest_known_time",
+        ".root.json",
+        "a/b.json",
+        "../root.json",
+        "a b.json",
+        "root.json.tmp",
+        "ä.json",
+        "root",
+        "json",
+        longer.as_str(),
+    ] {
+        assert!(!is_state_name(bad), "{bad}");
+    }
 }

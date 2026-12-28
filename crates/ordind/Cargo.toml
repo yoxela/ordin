@@ -20,18 +20,27 @@ anyhow.workspace = true
 clap.workspace = true
 ordin-api = { path = "../ordin-api" }
 ordin-compose = { path = "../ordin-compose" }
+ordin-config = { path = "../ordin-config" }
+ordin-core = { path = "../ordin-core" }
+ordin-depexpr = { path = "../ordin-depexpr" }
+ordin-helper-api = { path = "../ordin-helper-api" }
+ordin-plan = { path = "../ordin-plan" }
 ordin-polkit = { path = "../ordin-polkit" }
+ordin-sandbox = { path = "../ordin-sandbox" }
 ordin-store = { path = "../ordin-store" }
-rustix = { workspace = true, features = ["net", "process", "rand"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "rand"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 futures-core.workspace = true
-ordin-core = { path = "../ordin-core" }
-ordin-plan = { path = "../ordin-plan" }
-serde_json.workspace = true
+# Only the HTTPS test server's, in the live test.
+rcgen.workspace = true
+rustls.workspace = true
 tempfile.workspace = true
 zbus = { workspace = true, features = ["bus-impl"] }
 

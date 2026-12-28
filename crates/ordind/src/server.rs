@@ -20,8 +20,10 @@ use tokio::sync::{Semaphore, watch};
 use tokio::time::timeout;
 
 use crate::connection;
+use crate::helpers::Roles;
 use crate::jobs::Jobs;
 use crate::limits::{Caller, Limits, Prompts, Refusals, Slots};
+use crate::plan::Plans;
 
 /// What the server is to do.
 #[derive(Clone, Debug)]
@@ -38,6 +40,8 @@ pub struct Config {
     pub limits: Limits,
     /// Who says what callers other than root may change.
     pub polkit: Polkit,
+    /// How the helpers a plan needs are started.
+    pub roles: Arc<dyn Roles>,
 }
 
 /// What every connection shares.
@@ -55,6 +59,10 @@ pub struct Shared {
     pub prompts: Arc<Prompts>,
     /// When a refusal was last logged.
     pub refusals: Refusals,
+    /// Held while a plan is made: one is made at a time.
+    pub planning: tokio::sync::Mutex<()>,
+    /// The plans made.
+    pub plans: Plans,
     slots: Arc<Slots>,
 }
 
@@ -133,6 +141,8 @@ pub async fn serve(
         questions: Semaphore::new(config.limits.questions),
         prompts: Arc::default(),
         refusals: Refusals::default(),
+        planning: tokio::sync::Mutex::new(()),
+        plans: Plans::default(),
         slots: Arc::default(),
         config,
     });

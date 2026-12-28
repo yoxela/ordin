@@ -112,6 +112,61 @@ pub enum Login {
     },
 }
 
+/// The TCP port a repository's URL is reached on: the one it names, or
+/// 443, since both `https://` and `oci://` are read over HTTPS. `None` if
+/// it names one that isn't a number from 1 to 65535. A host in brackets
+/// is an IPv6 address, whose colons name no port.
+#[must_use]
+pub fn port(url: &str) -> Option<u16> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("oci://"))
+        .unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or("");
+    let named = if let Some(v6) = host.strip_prefix('[') {
+        let (_, after) = v6.split_once(']')?;
+        if after.is_empty() {
+            None
+        } else {
+            Some(after.strip_prefix(':')?)
+        }
+    } else {
+        host.rsplit_once(':').map(|(_, p)| p)
+    };
+    match named {
+        None => Some(443),
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
+            digits.parse::<u16>().ok().filter(|p| *p != 0)
+        }
+        Some(_) => None,
+    }
+}
+
+impl Repository {
+    /// The ports its URL and its mirrors' are reached on, each once.
+    #[must_use]
+    pub fn ports(&self) -> Vec<u16> {
+        ports(&self.url, &self.mirrors)
+    }
+}
+
+impl Updates {
+    /// The ports its URL and its mirrors' are reached on, each once.
+    #[must_use]
+    pub fn ports(&self) -> Vec<u16> {
+        ports(&self.url, &self.mirrors)
+    }
+}
+
+/// The ports of `url` and `mirrors`, sorted, each once.
+fn ports(url: &str, mirrors: &[String]) -> Vec<u16> {
+    let all: BTreeSet<u16> = std::iter::once(url)
+        .chain(mirrors.iter().map(String::as_str))
+        .filter_map(port)
+        .collect();
+    all.into_iter().collect()
+}
+
 type Span = Range<usize>;
 type Value<'i> = Spanned<DeValue<'i>>;
 
@@ -234,6 +289,9 @@ impl Reader<'_> {
         }
         if url.contains(['?', '#']) {
             return bad("has a query or fragment, which no repository's URL has");
+        }
+        if port(url).is_none() {
+            return bad("has a port that isn't a number from 1 to 65535");
         }
         Ok(url.to_owned())
     }

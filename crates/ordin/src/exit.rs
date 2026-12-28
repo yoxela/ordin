@@ -20,8 +20,8 @@ pub const UNSIGNED: u8 = 4;
 pub const WARNINGS: u8 = 4;
 /// `ordin verify`: an intact package signed by no trusted key.
 pub const UNTRUSTED: u8 = 5;
-/// `ordin resolve`, `ordin install` and `ordin image`: the request can't
-/// be met.
+/// `ordin resolve`, `ordin install`, `ordin image` and `ordin plan`: the
+/// request can't be met.
 pub const UNSOLVABLE: u8 = 6;
 /// `ordin owns`: a path is from no package.
 pub const UNOWNED: u8 = 7;
@@ -67,6 +67,7 @@ fn of_client(e: &ClientError) -> u8 {
         ClientError::Refused(e) => match e.kind() {
             Some(ErrorKind::Forbidden | ErrorKind::AuthorizationRequired) => REFUSED,
             Some(ErrorKind::Busy) => BUSY,
+            Some(ErrorKind::Unsolvable) => UNSOLVABLE,
             Some(ErrorKind::Stopping | ErrorKind::TooManyConnections) => UNREACHABLE,
             _ => FAILED,
         },

@@ -566,4 +566,233 @@ mod daemon {
         assert_eq!(o.status.code(), Some(2));
         assert!(text(&o.stderr).contains("a job's ID is 32 lowercase hex digits"));
     }
+
+    /// A plan that adds nginx, updates app, and removes exim4, from
+    /// generation 4, with the canonical JSON the daemon would give.
+    fn a_plan() -> (ordin_plan::Plan, Value) {
+        use ordin_core::{Algorithm, Arch, Digest};
+        use ordin_plan::{
+            Bound, Lock, Package, Plan, Policy, Request, RoleVersions, Scope, Snapshot, Start,
+        };
+        let package = |name: &str, version: &str| Package {
+            name: name.parse().unwrap(),
+            version: version.parse().unwrap(),
+            arch: Arch::Noarch,
+            manifest: Digest::blake3(format!("{name} {version}").as_bytes()),
+            facets: ["runtime".parse().unwrap()].into(),
+        };
+        let snapshot = Snapshot {
+            name: "20261226T000000Z".to_owned(),
+            index: Digest::new(Algorithm::Sha256, [7; 32]),
+        };
+        let lock = |request: &[&str], packages: Vec<Package>, snapshot: Option<Snapshot>| Lock {
+            arch: Arch::X86_64,
+            request: request.iter().map(|r| r.parse().unwrap()).collect(),
+            snapshot,
+            policy: Policy::default(),
+            packages,
+            choices: Vec::new(),
+            soft: Vec::new(),
+        };
+        let before = lock(
+            &["app", "exim4"],
+            vec![package("app", "1.0-1"), package("exim4", "4.98-1")],
+            None,
+        );
+        let after = lock(
+            &["app", "nginx"],
+            vec![package("app", "1.1-1"), package("nginx", "1.2-1")],
+            Some(snapshot.clone()),
+        );
+        let plan = Plan {
+            request: Request::Install(vec!["nginx".parse().unwrap()]),
+            scope: Scope::System,
+            from: Start {
+                generation: 4,
+                digest: Digest::blake3(b"record"),
+                lock: before.digest().unwrap(),
+            },
+            changes: ordin_plan::diff(&before, &after),
+            lock: after,
+            repository: Bound {
+                url: "https://example.org/r/".to_owned(),
+                versions: RoleVersions {
+                    root: 1,
+                    targets: 2,
+                    snapshot: 3,
+                    timestamp: 4,
+                },
+                snapshot,
+            },
+            updates: None,
+            expires: 1_798_243_200,
+        };
+        let value = serde_json::from_slice(&plan.to_canonical_bytes().unwrap()).unwrap();
+        (plan, value)
+    }
+
+    fn planned(plan: &ordin_plan::Plan, value: &Value) -> Value {
+        json!({
+            "digest": plan.digest().unwrap().to_string(),
+            "plan": value,
+            "signers": [],
+            "updates": [{
+                "name": "app",
+                "version": "1.1-1+u1",
+                "package": ordin_core::Digest::blake3(b"u").to_string(),
+                "from_updates_repository": false,
+            }],
+            "passed_over": [{"mirror": "https://m.example.org/", "why": "late\u{1b}[2J"}],
+        })
+    }
+
+    fn plan_install(requires: &[&str]) -> Step {
+        Step::Expect(Call::Plan(ordin_api::Plan::Install(
+            requires.iter().map(|r| (*r).to_owned()).collect(),
+        )))
+    }
+
+    #[test]
+    fn plan_asks_the_daemon_and_says_what_would_change() {
+        let (plan, value) = a_plan();
+        let o = daemon(vec![
+            plan_install(&["nginx", "curl >= 8"]),
+            Step::Reply(planned(&plan, &value)),
+        ])
+        .ordin(&["plan", "install", "nginx", "curl >= 8"]);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        assert_eq!(text(&o.stderr), "");
+        assert_eq!(
+            text(&o.stdout),
+            format!(
+                "plan {}\n\
+                 from generation 4, until 2026-12-26T00:00:00Z\n\
+                 repository https://example.org/r/ at snapshot 20261226T000000Z\n\
+                 \x20 ~ app 1.0-1 (noarch) [runtime] -> 1.1-1 (noarch) [runtime]\n\
+                 \x20 - exim4 4.98-1 (noarch) [runtime]\n\
+                 \x20 + nginx 1.2-1 (noarch) [runtime]\n\
+                 updates offered, which no plan takes yet:\n\
+                 \x20 app 1.1-1+u1\n\
+                 passed over https://m.example.org/: late\\u{{1b}}[2J\n",
+                plan.digest().unwrap()
+            )
+        );
+        let names = |list: &[&str]| list.iter().map(|n| n.parse().unwrap()).collect();
+        for (args, change) in [
+            (
+                &["plan", "remove", "exim4"][..],
+                ordin_api::Plan::Remove(names(&["exim4"])),
+            ),
+            (&["plan", "update"][..], ordin_api::Plan::Update(Vec::new())),
+            (
+                &["plan", "update", "app", "libc"][..],
+                ordin_api::Plan::Update(names(&["app", "libc"])),
+            ),
+        ] {
+            let o = daemon(vec![
+                Step::Expect(Call::Plan(change)),
+                Step::Reply(planned(&plan, &value)),
+            ])
+            .ordin(args);
+            assert_eq!(o.status.code(), Some(0), "{args:?}: {}", text(&o.stderr));
+        }
+    }
+
+    #[test]
+    fn plan_as_json_is_what_the_daemon_gave() {
+        let (plan, value) = a_plan();
+        let given = planned(&plan, &value);
+        let o = daemon(vec![plan_install(&["nginx"]), Step::Reply(given.clone())])
+            .ordin(&["plan", "install", "nginx", "--json"]);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        assert_eq!(text(&o.stderr), "");
+        assert_eq!(json(&o), given);
+        // Canonical: as the plan's own bytes are, inside it.
+        let canonical = String::from_utf8(plan.to_canonical_bytes().unwrap()).unwrap();
+        assert!(text(&o.stdout).contains(&format!("\"plan\":{canonical}")));
+    }
+
+    #[test]
+    fn a_plan_whose_digest_isnt_its_own_is_refused() {
+        let (plan, value) = a_plan();
+        let mut given = planned(&plan, &value);
+        given["digest"] = json!(ordin_core::Digest::blake3(b"another plan").to_string());
+        let o = daemon(vec![plan_install(&["nginx"]), Step::Reply(given)])
+            .ordin(&["plan", "install", "nginx"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(text(&o.stdout).is_empty());
+        assert!(
+            text(&o.stderr).contains(&format!(
+                "the daemon's plan is {}, not",
+                plan.digest().unwrap()
+            )),
+            "{}",
+            text(&o.stderr)
+        );
+        // Nor is what isn't a plan at all.
+        let mut given = planned(&plan, &value);
+        given["plan"]["scope"] = json!("everywhere");
+        let o = daemon(vec![plan_install(&["nginx"]), Step::Reply(given)])
+            .ordin(&["plan", "install", "nginx", "--json"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(
+            json(&o)["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("the daemon's plan")
+        );
+    }
+
+    #[test]
+    fn a_plan_that_cant_be_met_says_why_and_exits_6() {
+        let why = "nothing provides zsh\nasked by \u{1b}[31myou";
+        let refuse = || Step::Refuse(RpcError::new(ErrorKind::Unsolvable, why));
+        let o = daemon(vec![plan_install(&["zsh"]), refuse()]).ordin(&["plan", "install", "zsh"]);
+        assert_eq!(o.status.code(), Some(6));
+        assert_eq!(
+            text(&o.stderr),
+            "ordin: error: the request can't be met:\n  nothing provides zsh\n  asked by \\u{1b}[31myou\n"
+        );
+        let o = daemon(vec![plan_install(&["zsh"]), refuse()])
+            .ordin(&["plan", "install", "zsh", "--json"]);
+        assert_eq!(o.status.code(), Some(6));
+        assert_eq!(
+            json(&o)["error"],
+            format!("asking ordind for a plan: {why}")
+        );
+        for (kind, code) in [
+            (ErrorKind::NotInstalled, 1),
+            (ErrorKind::StillNeeded, 1),
+            (ErrorKind::Misconfigured, 1),
+            (ErrorKind::RolledBack, 1),
+        ] {
+            let o = daemon(vec![
+                plan_install(&["zsh"]),
+                Step::Refuse(RpcError::new(kind, "no")),
+            ])
+            .ordin(&["plan", "install", "zsh"]);
+            assert_eq!(o.status.code(), Some(code), "{kind:?}");
+            assert_eq!(
+                text(&o.stderr),
+                "ordin: error: asking ordind for a plan: no\n"
+            );
+        }
+    }
+
+    #[test]
+    fn what_isnt_a_plan_request_is_never_asked() {
+        for args in [
+            &["plan", "install"][..],
+            &["plan", "remove"][..],
+            &["plan", "remove", "Not A Name"][..],
+            &["plan", "update", "-x-"][..],
+        ] {
+            let o = Command::new(env!("CARGO_BIN_EXE_ordin"))
+                .args(args)
+                .args(["--socket", "/nonexistent/ordind.sock"])
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {}", text(&o.stderr));
+        }
+    }
 }

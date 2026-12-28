@@ -31,7 +31,7 @@ use std::path::PathBuf;
 
 pub use channel::{Channel, MAX_FDS};
 pub use frame::MAX_FRAME;
-pub use launch::{Helper, Launcher, TIME_LIMIT, describe};
+pub use launch::{Helper, Launcher, TIME_LIMIT, Talk, describe};
 pub use message::{Confinement, Kinds, Limits, Outcome, PROTOCOL, Ready, Start};
 pub use serve::{Role, Run, Session, main};
 

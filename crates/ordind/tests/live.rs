@@ -11,6 +11,18 @@
 //! Ordin store, and stops polkit for a while. `ORDIN_TEST_LIVE_ORDIN` names
 //! the `ordin` program, whose answers the daemon's are compared with, and
 //! which asks the daemon as people would.
+//!
+//! It also has the daemon make plans (ORD-430) from a repository served
+//! over HTTPS, with real helpers: `ORDIN_TEST_LIVE_HELPER` names
+//! `ordin-helper`, which is installed where the unit starts it from. For
+//! that it makes the `ordin-helper` user from its sysusers file, writes
+//! `/etc/ordin`, and adds the test server's CA to the system's trust
+//! store, all of which it takes away again. The sandbox must be allowed
+//! first, as `scripts/ci/sandbox.sh` allows it.
+
+#[cfg(test)]
+#[path = "../../ordin-fetch/tests/server/mod.rs"]
+mod server;
 
 #[cfg(test)]
 mod live {
@@ -30,11 +42,16 @@ mod live {
     use ordin_store::{RefName, Store, Verity};
     use serde_json::{Value, json};
 
+    use crate::server::{Ca, Server};
+
     const STORE: &str = "/var/lib/ordin";
     const PROGRAMS: &str = "/usr/libexec/ordin";
     const UNITS: &str = "/run/systemd/system";
     const POLICY: &str = "/usr/share/polkit-1/actions/com.ordinpm.policy";
     const RULE: &str = "/etc/polkit-1/rules.d/00-ordin-test.rules";
+    const ETC: &str = "/etc/ordin";
+    const CA: &str = "/usr/local/share/ca-certificates/ordin-live-test.crt";
+    const HELPER_USER: &str = "ordin-helper";
     /// `nobody`, on every distribution there is.
     const NOBODY: u32 = 65534;
     const HANG: Duration = Duration::from_secs(30);
@@ -100,8 +117,10 @@ mod live {
         let installed = Installed;
         fs::create_dir_all(PROGRAMS).unwrap();
         let ordin = std::env::var("ORDIN_TEST_LIVE_ORDIN").unwrap();
+        let helper = std::env::var("ORDIN_TEST_LIVE_HELPER").unwrap();
         for (from, to) in [
             (Path::new(env!("CARGO_BIN_EXE_ordind")), "ordind"),
+            (Path::new(&helper), "ordin-helper"),
             // The ordinary user may not be able to reach the originals.
             (&std::env::current_exe().unwrap(), "client"),
             (Path::new(&ordin), "ordin"),
@@ -336,6 +355,253 @@ mod live {
         systemctl(&["unmask", "--runtime", "polkit.service"]);
     }
 
+    /// Runs `program` with `args`, which must succeed, and returns what
+    /// it printed.
+    fn run(program: &str, args: &[&str], dir: &Path) -> String {
+        let o = Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{program} {args:?}: {}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    /// Takes away what planning put on the machine.
+    struct Planning;
+
+    impl Drop for Planning {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(ETC);
+            if fs::remove_file(CA).is_ok() {
+                let _ = Command::new("update-ca-certificates")
+                    .arg("--fresh")
+                    .output();
+            }
+            let _ = Command::new("userdel").arg(HELPER_USER).output();
+            let _ = Command::new("groupdel").arg(HELPER_USER).output();
+        }
+    }
+
+    /// A repository in `dir/repo` with one package, `hello`, signed by a
+    /// key its grants allow every name, and the pin of its first root.
+    fn repository(dir: &Path) -> String {
+        let ordin = format!("{PROGRAMS}/ordin");
+        for key in ["alice", "root", "targets", "index", "snapshot", "timestamp"] {
+            run(&ordin, &["key", "generate", key, "--no-passphrase"], dir);
+        }
+        let public = fs::read_to_string(dir.join("alice.pub")).unwrap();
+        let hex = public.strip_prefix("ordin-ed25519 ").unwrap().trim_end();
+        fs::write(
+            dir.join("grants.toml"),
+            format!("[namespace.alice]\nprovides = [\"*\"]\nkeys = [\"ed25519:{hex}\"]\n"),
+        )
+        .unwrap();
+        let tree = dir.join("tree/usr/share/hello");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("README"), "hello\n").unwrap();
+        fs::write(
+            dir.join("hello.toml"),
+            "format = 1\n\n[package]\nname = \"hello\"\nversion = \"1.0\"\narch = \"noarch\"\n\
+             summary = \"A test package\"\nlicense = \"NONE\"\n",
+        )
+        .unwrap();
+        run(
+            &ordin,
+            &[
+                "pack",
+                "tree",
+                "--manifest",
+                "hello.toml",
+                "-o",
+                "hello.ordin",
+            ],
+            dir,
+        );
+        run(&ordin, &["sign", "hello.ordin", "--key", "alice"], dir);
+        let online = [
+            "--index-key",
+            "index",
+            "--snapshot-key",
+            "snapshot",
+            "--timestamp-key",
+            "timestamp",
+        ];
+        let mut init = vec![
+            "repo",
+            "init",
+            "repo",
+            "--grants",
+            "grants.toml",
+            "--root-key",
+            "root",
+            "--targets-key",
+            "targets",
+        ];
+        init.extend(online);
+        run(&ordin, &init, dir);
+        // The clock must pass the first snapshot's second.
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut publish = vec!["repo", "publish", "repo", "hello.ordin"];
+        publish.extend(online);
+        run(&ordin, &publish, dir);
+        let sum = run("sha256sum", &["repo/metadata/1.root.json"], dir);
+        format!("sha256:{}", sum.split_whitespace().next().unwrap())
+    }
+
+    /// Writes `/etc/ordin/repository.toml` as `text`, root's alone to
+    /// change.
+    fn configure(text: &str) {
+        let file = format!("{ETC}/repository.toml");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    /// What the daemon makes of plans: from a repository over HTTPS, whose
+    /// CA only the system's trust store holds, through the real helpers,
+    /// for root and for an ordinary user alike; and what it refuses.
+    fn plans() {
+        for path in [ETC, CA] {
+            assert!(
+                !Path::new(path).exists(),
+                "{path} is there: this machine isn't for tests"
+            );
+        }
+        let known = Command::new("getent")
+            .args(["passwd", HELPER_USER])
+            .status()
+            .unwrap();
+        assert!(!known.success(), "{HELPER_USER} is a user here already");
+        let _planning = Planning;
+        let dir = tempfile::tempdir().unwrap();
+        let sysusers = dir.path().join("ordin.conf");
+        fs::write(&sysusers, include_str!("../systemd/ordin.sysusers")).unwrap();
+        run(
+            "systemd-sysusers",
+            &[sysusers.to_str().unwrap()],
+            dir.path(),
+        );
+
+        let pin = repository(dir.path());
+        let ca = Ca::new();
+        fs::write(dir.path().join("ca.der"), ca.der()).unwrap();
+        fs::create_dir_all(Path::new(CA).parent().unwrap()).unwrap();
+        run(
+            "openssl",
+            &["x509", "-inform", "der", "-in", "ca.der", "-out", CA],
+            dir.path(),
+        );
+        run("update-ca-certificates", &[], dir.path());
+        let server = Server::directory(&ca, dir.path().join("repo"));
+        fs::create_dir_all(format!("{ETC}/auth")).unwrap();
+        fs::set_permissions(format!("{ETC}/auth"), fs::Permissions::from_mode(0o700)).unwrap();
+        let plain = format!("url = \"{}\"\npin = \"{pin}\"\n", server.url());
+        configure(&plain);
+
+        // Root, then an ordinary user, through the CLI.
+        let (code, v) = said(&ordin(0, &["plan", "install", "hello", "--json"]));
+        assert_eq!(code, Some(0), "{v}");
+        let plan = &v["plan"];
+        assert_eq!(plan["from"]["generation"], 3, "{v}");
+        assert_eq!(plan["repository"]["url"], server.url(), "{v}");
+        let changes = plan["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1, "{v}");
+        assert_eq!(changes[0]["name"], "hello", "{v}");
+        assert_eq!(changes[0]["to"]["version"], "1.0-1", "{v}");
+        assert_eq!(v["signers"].as_array().unwrap().len(), 1, "{v}");
+        let o = ordin(NOBODY, &["plan", "install", "hello"]);
+        let text = String::from_utf8_lossy(&o.stdout);
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{text}{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(text.contains("\n  + hello 1.0-1 (noarch)"), "{text}");
+        assert!(text.starts_with("plan blake3:"), "{text}");
+        // What isn't there can't be met.
+        let o = ordin(NOBODY, &["plan", "install", "no-such-package"]);
+        assert_eq!(
+            o.status.code(),
+            Some(6),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+
+        // The fetch helper reached the repository itself, by its name,
+        // and told it nothing: it has no credentials.
+        let asked = server.requests();
+        assert!(
+            asked.iter().any(|r| r.path == "metadata/timestamp.json"),
+            "{asked:?}"
+        );
+        let host = server
+            .url()
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_owned();
+        for r in &asked {
+            assert_eq!(
+                (&r.host, &r.authorization, r.certificate),
+                (&host, &None, false),
+                "{r:?}"
+            );
+        }
+
+        // The trusted state is kept, root's alone, with the versions the
+        // verify helper vouched for.
+        let kept = format!("/var/lib/ordin/repos/{}", pin.replace(':', "-"));
+        let record: Value =
+            serde_json::from_str(&fs::read_to_string(format!("{kept}/versions")).unwrap()).unwrap();
+        assert_eq!(
+            record["timestamp"],
+            plan["repository"]["versions"]["timestamp"]
+        );
+        let mode = fs::metadata("/var/lib/ordin/repos")
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        let scratch = fs::metadata("/var/lib/ordin/scratch").unwrap();
+        assert_eq!(scratch.permissions().mode() & 0o7777, 0o700);
+
+        // What the daemon refuses.
+        let refused = |args: &[&str], kind: &str| {
+            let (code, v) = said(&ordin(0, args));
+            assert_eq!(code, Some(1), "{v}");
+            let error = v["error"].as_str().unwrap();
+            assert!(error.contains(kind), "{kind}: {v}");
+            error.to_owned()
+        };
+        let install = ["plan", "install", "hello", "--json"];
+        // A configuration others could change.
+        let file = format!("{ETC}/repository.toml");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+        refused(&install, "repository.toml");
+        // A credential others could read.
+        let token = format!("{ETC}/auth/token");
+        fs::write(&token, "secret\n").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
+        configure(&format!("{plain}token-file = \"{token}\"\n"));
+        refused(&install, "auth/token");
+        fs::remove_file(&token).unwrap();
+        configure(&plain);
+        // Metadata older than what was kept: as if the repository went back.
+        let mut ahead = record.clone();
+        ahead["timestamp"] = json!(record["timestamp"].as_u64().unwrap() + 100);
+        fs::write(format!("{kept}/versions"), format!("{ahead}\n")).unwrap();
+        let why = refused(&install, "went back");
+        assert!(why.contains("timestamp metadata"), "{why}");
+        fs::write(format!("{kept}/versions"), format!("{record}\n")).unwrap();
+        let (code, v) = said(&ordin(0, &install));
+        assert_eq!(code, Some(0), "{v}");
+    }
+
     fn within(what: &str, mut done: impl FnMut() -> bool) {
         let start = Instant::now();
         while !done() {
@@ -403,7 +669,14 @@ mod live {
         assert_eq!(systemctl(&["is-active", "ordind.service"]), "active");
         let first = pid();
         let proc = fs::read_to_string(format!("/proc/{first}/status")).unwrap();
-        for line in ["CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2"] {
+        // Only what starting helpers takes (ordind.service says why):
+        // CAP_CHOWN, CAP_KILL, CAP_SETGID and CAP_SETUID, bits 0, 5, 6, 7.
+        for line in [
+            "CapEff:\t00000000000000e1",
+            "CapBnd:\t00000000000000e1",
+            "NoNewPrivs:\t1",
+            "Seccomp:\t2",
+        ] {
             assert!(proc.contains(line), "{line}: {proc}");
         }
         // It says what the CLI says.
@@ -424,6 +697,7 @@ mod live {
 
         polkit_decides();
         the_cli_asks();
+        plans();
         assert_eq!(store.generations().unwrap(), [1, 2, 3]);
 
         // A job whose client is killed goes on, and another follows it.

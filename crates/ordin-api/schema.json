@@ -267,6 +267,76 @@
               }
             }
           }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 11
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "unsolvable"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 12
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "not_installed"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 13
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "still_needed"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 14
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "misconfigured"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 15
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "rolled_back"
+                }
+              }
+            }
+          }
         }
       ],
       "properties": {
@@ -530,6 +600,36 @@
       ],
       "type": "object"
     },
+    "Offered": {
+      "description": "An update offered of a package chosen.",
+      "properties": {
+        "from_updates_repository": {
+          "description": "Whether it is in the repository of updates, not the repository.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "The package it updates.",
+          "pattern": "^[a-z0-9][a-z0-9+.-]{1,127}$",
+          "type": "string"
+        },
+        "package": {
+          "description": "The update package: the digest of its manifest.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version it brings, as text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "package",
+        "from_updates_repository"
+      ],
+      "type": "object"
+    },
     "Package": {
       "description": "An installed package.",
       "properties": {
@@ -602,6 +702,67 @@
       ],
       "type": "object"
     },
+    "PassedOver": {
+      "description": "A mirror passed over.",
+      "properties": {
+        "mirror": {
+          "description": "Its URL.",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mirror",
+        "why"
+      ],
+      "type": "object"
+    },
+    "Planned": {
+      "description": "`v1.plan`'s result: a plan, which the daemon keeps for an hour, and\nwhat was found in making it.",
+      "properties": {
+        "digest": {
+          "description": "The plan's identity: the BLAKE3 digest of its canonical JSON.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "passed_over": {
+          "description": "The mirrors passed over, and why.",
+          "items": {
+            "$ref": "#/$defs/PassedOver"
+          },
+          "type": "array"
+        },
+        "plan": {
+          "description": "The plan, as `ordin-plan`'s `PLAN.md` describes it: its canonical\nJSON is what the digest is of.",
+          "type": "object"
+        },
+        "signers": {
+          "description": "Who signed each package the plan's lock holds.",
+          "items": {
+            "$ref": "#/$defs/Signer"
+          },
+          "type": "array"
+        },
+        "updates": {
+          "description": "The updates the repositories offer of the packages chosen, which no\nplan takes yet (ORD-432).",
+          "items": {
+            "$ref": "#/$defs/Offered"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "digest",
+        "plan",
+        "signers",
+        "updates",
+        "passed_over"
+      ],
+      "type": "object"
+    },
     "Reply": {
       "description": "The answer to the request with the same ID. Its result is the definition named after the request's method, such as `v1.status.result`.",
       "properties": {
@@ -624,6 +785,9 @@
             },
             {
               "$ref": "#/$defs/v1.gc.result"
+            },
+            {
+              "$ref": "#/$defs/v1.plan.result"
             },
             {
               "$ref": "#/$defs/v1.job.list.result"
@@ -749,6 +913,30 @@
               "const": "2.0"
             },
             "method": {
+              "const": "v1.plan"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.plan.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
               "const": "v1.job.list"
             },
             "params": {
@@ -811,6 +999,25 @@
           "type": "object"
         }
       ]
+    },
+    "Signer": {
+      "description": "Who signed a package.",
+      "properties": {
+        "manifest": {
+          "description": "The package: the digest of its manifest.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "signer": {
+          "description": "Its signer, as the repository's grants name them.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "manifest",
+        "signer"
+      ],
+      "type": "object"
     },
     "State": {
       "description": "Whether a job is still running, and how it ended.",
@@ -1003,6 +1210,64 @@
     },
     "v1.list.result": {
       "$ref": "#/$defs/Packages"
+    },
+    "v1.plan.params": {
+      "description": "`v1.plan`'s parameters: the change to plan, against the generation\ninstalled now. Exactly one key.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Install what these dependency expressions require, beside what is\ninstalled. At least one.",
+          "properties": {
+            "install": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "install"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove these packages, which must be installed. At least one.",
+          "properties": {
+            "remove": {
+              "items": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,127}$",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "remove"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Take the newest the repository offers of these packages, which must\nbe installed, or of every installed package if there are none.",
+          "properties": {
+            "update": {
+              "items": {
+                "pattern": "^[a-z0-9][a-z0-9+.-]{1,127}$",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "update"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "v1.plan.result": {
+      "$ref": "#/$defs/Planned"
     },
     "v1.status.params": {
       "additionalProperties": false,

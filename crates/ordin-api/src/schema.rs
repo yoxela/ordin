@@ -18,8 +18,8 @@ use serde_json::{Map, Value, json};
 
 use crate::request::Nothing;
 use crate::{
-    Call, ErrorKind, Gc, Id, JOB_UPDATE, Job, JobId, Jobs, List, Named, Packages, RpcError, Status,
-    Version,
+    Call, ErrorKind, Gc, Id, JOB_UPDATE, Job, JobId, Jobs, List, Named, Packages, Plan, Planned,
+    RpcError, Status, Version,
 };
 
 mod check;
@@ -51,6 +51,17 @@ pub(crate) fn facets(_: &mut SchemaGenerator) -> Schema {
 
 pub(crate) fn name(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type": "string", "pattern": NAME})
+}
+
+pub(crate) fn plan(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "description": "A plan, as ordin-plan's PLAN.md describes it.",
+        "type": "object",
+    })
+}
+
+pub(crate) fn names(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "array", "items": {"type": "string", "pattern": NAME}})
 }
 
 impl JsonSchema for JobId {
@@ -101,6 +112,7 @@ fn schema() -> Value {
             "v1.status" => (whole::<Nothing>(&mut asks), shared::<Status>(&mut says)),
             "v1.list" => (whole::<List>(&mut asks), shared::<Packages>(&mut says)),
             "v1.gc" => (whole::<Gc>(&mut asks), shared::<Job>(&mut says)),
+            "v1.plan" => (whole::<Plan>(&mut asks), shared::<Planned>(&mut says)),
             "v1.job.list" => (whole::<Nothing>(&mut asks), shared::<Jobs>(&mut says)),
             "v1.job.watch" | "v1.job.cancel" => {
                 (whole::<Named>(&mut asks), shared::<Job>(&mut says))
@@ -108,7 +120,9 @@ fn schema() -> Value {
             _ => panic!("{method} isn't in the schema yet"),
         };
         let mut required = vec!["jsonrpc", "id", "method"];
-        if params.get("required").is_some() {
+        // Parameters that must say something, an object with required
+        // keys or one of several, must be given.
+        if params.get("required").is_some() || params.get("oneOf").is_some() {
             required.push("params");
         }
         requests.push(json!({

@@ -8,6 +8,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::thread::JoinHandle;
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::helpers::Launched;
 
 mod client;
 mod polkit;
@@ -68,6 +70,8 @@ fn config(root: &Path) -> Config {
         limits: Limits::default(),
         // Nobody is there to ask.
         polkit: Polkit::at("unix:path=/nonexistent/bus", HANG),
+        // No helper is there to start.
+        roles: Arc::new(Launched::new("/nonexistent/ordin-helper")),
     }
 }
 
@@ -265,6 +269,49 @@ fn reads_are_answered() {
         (&list["generation"], &list["packages"]),
         (&json!(3), &json!([]))
     );
+}
+
+#[test]
+fn a_plan_on_a_system_with_no_repository_is_refused_and_the_connection_goes_on() {
+    let d = Daemon::start(|_| {});
+    let mut c = d.connect();
+    let e = c.error("v1.plan", &json!({"install": ["nginx"]}));
+    assert_eq!(e["data"]["kind"], "misconfigured", "{e}");
+    let message = e["message"].as_str().unwrap();
+    assert!(message.contains("etc"), "{message}");
+    let e = c.error("v1.plan", &json!({"install": ["nginx ("]}));
+    assert_eq!(e["data"]["kind"], "invalid_params", "{e}");
+    assert_eq!(c.result("v1.list", &json!({}))["generation"], 3);
+}
+
+#[test]
+fn a_plan_made_by_the_helpers_is_answered_whole_and_the_connection_goes_on() {
+    let d = Daemon::start(|c| c.roles = Arc::new(crate::plan::tests::Fakes::scripted()));
+    let etc = d.dir.path().join("etc");
+    std::fs::create_dir_all(etc.join("ordin")).unwrap();
+    for dir in [etc.clone(), etc.join("ordin")] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let file = etc.join("ordin/repository.toml");
+    std::fs::write(&file, crate::plan::tests::plain()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut c = d.connect();
+    let planned = c.result("v1.plan", &json!({"install": ["nginx"]}));
+    // Its digest is of the plan's canonical JSON, as a client checks it.
+    let text = serde_json::to_string(&planned["plan"]).unwrap();
+    let canonical = ordin_core::json::canonical(&ordin_core::json::parse(&text).unwrap());
+    let (plan, digest) = ordin_plan::Plan::from_bytes(canonical.as_bytes()).unwrap();
+    assert_eq!(planned["digest"], digest.to_string());
+    assert_eq!(plan.from.generation, 3);
+    let added: Vec<&str> = plan
+        .changes
+        .iter()
+        .filter(|c| c.from.is_none())
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(added, ["app", "libc", "nginx"]);
+    assert_eq!(planned["signers"].as_array().unwrap().len(), 3);
+    assert_eq!(c.result("v1.list", &json!({}))["generation"], 3);
 }
 
 #[test]
@@ -695,6 +742,8 @@ fn refusals_are_logged_with_who_was_refused() {
         questions: Semaphore::new(1),
         prompts: Arc::default(),
         refusals: Refusals::default(),
+        planning: tokio::sync::Mutex::new(()),
+        plans: Plans::default(),
         slots: Arc::default(),
     };
     let caller = Caller::new(1234, Some(99), 0);

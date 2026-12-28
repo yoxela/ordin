@@ -23,12 +23,13 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
             name: "20261225T120000Z".to_owned(),
             index: index(),
         },
+        free: ["libc".parse().unwrap(), "curl".parse().unwrap()].into(),
     });
     let text = serde_json::to_string(&request).unwrap();
     assert_eq!(
         text,
         format!(
-            r#"{{"solve":{{"ask":{{"arch":"x86_64","requires":["web"],"soft":false}},"snapshot":{{"name":"20261225T120000Z","index":"{}"}}}}}}"#,
+            r#"{{"solve":{{"ask":{{"arch":"x86_64","requires":["web"],"soft":false}},"snapshot":{{"name":"20261225T120000Z","index":"{}"}},"free":["curl","libc"]}}}}"#,
             index()
         )
     );
@@ -38,6 +39,8 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
         text.replacen(r#""name""#, r#""version":1,"name""#, 1),
         text.replacen(r#""soft""#, r#""budget":1,"soft""#, 1),
         text.replacen("x86_64", "riscv64", 1),
+        text.replacen(r#""curl""#, r#""Not A Name""#, 1),
+        text.replacen(r#","free":["curl","libc"]"#, "", 1),
         text.replacen(r#""solve""#, r#""open""#, 1),
     ] {
         assert!(
