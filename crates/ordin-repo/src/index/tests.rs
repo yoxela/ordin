@@ -923,3 +923,83 @@ fn a_list_of_entries_is_no_larger_than_a_shard() {
         )
     );
 }
+
+#[test]
+fn a_chunk_is_opened_by_its_digest_alone() {
+    let plain = b"a chunk of a file, fetched by its digest".to_vec();
+    let digest = Digest::blake3(&plain);
+    let frame = zstd::bulk::compress(&plain, 3).unwrap();
+    assert_eq!(open_chunk(&frame, &digest).unwrap(), plain);
+    // Another chunk's bytes, the same bytes named another way, and bytes
+    // that aren't a frame, are refused.
+    let other = zstd::bulk::compress(b"another chunk", 3).unwrap();
+    assert_eq!(
+        open_chunk(&other, &digest).unwrap_err(),
+        "isn't the chunk its name says"
+    );
+    let sha = Digest::new(Algorithm::Sha256, *digest.bytes());
+    assert_eq!(
+        open_chunk(&frame, &sha).unwrap_err(),
+        "isn't the chunk its name says"
+    );
+    assert_eq!(
+        open_chunk(b"nope", &digest).unwrap_err(),
+        "isn't a zstd frame that records its size"
+    );
+    let mut c = Compressor::new(3).unwrap();
+    c.set_parameter(CParameter::ContentSizeFlag(false)).unwrap();
+    assert_eq!(
+        open_chunk(&c.compress(&plain).unwrap(), &digest).unwrap_err(),
+        "isn't a zstd frame that records its size"
+    );
+    // What a frame must be besides, as decompress says.
+    let two = [frame.clone(), frame.clone()].concat();
+    assert_eq!(
+        open_chunk(&two, &digest).unwrap_err(),
+        "isn't a single zstd frame"
+    );
+}
+
+#[test]
+fn a_chunk_is_no_larger_than_a_chunk_may_be() {
+    // The largest chunk opens; one byte more is refused before it is
+    // decompressed.
+    let largest = vec![1u8; usize::try_from(MAX_CHUNK).unwrap()];
+    let frame = zstd::bulk::compress(&largest, 1).unwrap();
+    assert_eq!(
+        open_chunk(&frame, &Digest::blake3(&largest)).unwrap().len() as u64,
+        MAX_CHUNK
+    );
+    let over = vec![1u8; usize::try_from(MAX_CHUNK + 1).unwrap()];
+    let frame = zstd::bulk::compress(&over, 1).unwrap();
+    assert_eq!(
+        open_chunk(&frame, &Digest::blake3(&over)).unwrap_err(),
+        format!(
+            "its zstd frame holds {} bytes, more than the {MAX_CHUNK} a chunk may",
+            MAX_CHUNK + 1
+        )
+    );
+    // A frame larger than any chunk's may be: incompressible bytes, more
+    // than MAX_FRAME of them stored.
+    let mut noise = vec![0u8; usize::try_from(MAX_FRAME).unwrap() + 16];
+    let mut x: u32 = 1;
+    for b in &mut noise {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        *b = x.to_le_bytes()[0];
+    }
+    let frame = zstd::bulk::compress(&noise, 1).unwrap();
+    assert!(frame.len() as u64 > MAX_FRAME);
+    assert_eq!(
+        open_chunk(&frame, &Digest::blake3(&noise)).unwrap_err(),
+        format!("is larger than {MAX_FRAME} bytes")
+    );
+    // Exactly as large as a frame may be is read as a frame, and these
+    // bytes aren't one.
+    let most = vec![0u8; usize::try_from(MAX_FRAME).unwrap()];
+    assert_eq!(
+        open_chunk(&most, &Digest::blake3(b"x")).unwrap_err(),
+        "isn't a zstd frame that records its size"
+    );
+}

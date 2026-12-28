@@ -24,6 +24,7 @@ fn object(bytes: &[u8], max: u64) -> fetch::File {
     fetch::File {
         path: format!("objects/blake3/{}/{hex}", &hex[..2]),
         tag: "20261206T164012Z".to_owned(),
+        kind: fetch::Kind::Object,
         digest,
         max,
     }
@@ -492,4 +493,82 @@ fn a_login_is_read_only_from_what_came_for_it() {
     };
     let why = entitled(&login, vec![holding(&key)]).unwrap_err();
     assert_eq!(why, "the setup came without a private key");
+}
+
+/// Each chunk of the fixture's repository in `dir`: its path there, the
+/// digest of what it decompresses to, and its frame.
+fn chunks_of(dir: &Path) -> Vec<(String, Digest, Vec<u8>)> {
+    crate::fixture::paths(&dir.join("chunks"))
+        .into_iter()
+        .map(|path| {
+            let hex = path.rsplit('/').next().unwrap();
+            let digest: Digest = format!("blake3:{hex}").parse().unwrap();
+            let frame = fs::read(dir.join("chunks").join(&path)).unwrap();
+            (format!("chunks/{path}"), digest, frame)
+        })
+        .collect()
+}
+
+#[test]
+fn a_chunk_is_checked_by_what_its_frame_decompresses_to() {
+    let ca = Ca::new();
+    let top = tempfile::tempdir().unwrap();
+    let repo = top.path().join("repo");
+    crate::fixture::related(&repo);
+    let chunks = chunks_of(&repo);
+    assert!(chunks.len() > 1);
+    let (path, digest, frame) = chunks[0].clone();
+    let (_, _, other) = chunks[1].clone();
+    let chunk = fetch::File {
+        path: path.clone(),
+        tag: "20261227T180000Z".to_owned(),
+        kind: fetch::Kind::Chunk,
+        digest,
+        max: ordin_archive::MAX_FRAME,
+    };
+    // The first mirror holds another chunk's frame under its name, and
+    // is passed over; the second holds the chunk.
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    put(one.path(), &path, &other);
+    put(two.path(), &path, &frame);
+    let (first, second) = (
+        Server::directory(&ca, one.path()),
+        Server::directory(&ca, two.path()),
+    );
+    let mut fetch = fetching(vec![first.url(), second.url()], &ca, None, &[]);
+    assert_eq!(
+        files(&mut fetch, vec![chunk.clone()]).unwrap(),
+        std::slice::from_ref(&frame)
+    );
+    assert!(first.requests().iter().any(|r| r.path.ends_with(&path)));
+    // Asked as an object, the frame itself isn't what the digest names.
+    let as_object = fetch::File {
+        kind: fetch::Kind::Object,
+        ..chunk.clone()
+    };
+    let why = files(&mut fetch, vec![as_object]).unwrap_err();
+    assert!(why.contains(&format!("isn't {digest}")), "{why}");
+    fetch.finish().unwrap();
+    // Where no mirror holds it, why is said; and bytes that aren't a
+    // frame at all are refused too.
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    put(one.path(), &path, &other);
+    put(two.path(), &path, b"not a zstd frame");
+    let (first, second) = (
+        Server::directory(&ca, one.path()),
+        Server::directory(&ca, two.path()),
+    );
+    let mut fetch = fetching(vec![first.url(), second.url()], &ca, None, &[]);
+    let why = files(&mut fetch, vec![chunk]).unwrap_err();
+    assert!(
+        why.contains(&format!(
+            "isn't the chunk its name says: it isn't the chunk {digest}"
+        )),
+        "{why}"
+    );
+    assert!(
+        why.contains("isn't a zstd frame that records its size"),
+        "{why}"
+    );
+    fetch.finish().unwrap();
 }

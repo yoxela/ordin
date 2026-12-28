@@ -37,12 +37,13 @@
 //! all. Nor does `ordind` read what the two pass between them, beyond
 //! counting the files.
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::BorrowedFd;
 
 use ordin_core::{Arch, Digest};
-use rustix::fs::{MemfdFlags, SealFlags};
 use serde::{Deserialize, Serialize};
 
+use crate::relay::{Asked, Relaying};
+pub use crate::relay::{memfd, seal, sealed};
 use crate::{Error, MAX_FDS, Talk, fetch};
 
 /// The role's name.
@@ -310,122 +311,51 @@ pub struct PassedOver {
     pub why: String,
 }
 
-/// How many memfds the fetch helper is handed for `request`.
-fn files_for(request: &fetch::Request) -> usize {
-    match request {
-        fetch::Request::Files(files) => files.len(),
-        fetch::Request::Metadata { .. } => 1,
-        fetch::Request::Mirrors | fetch::Request::Rank | fetch::Request::Distrust { .. } => 0,
+impl Relaying for Answer {
+    type Request = Request;
+
+    fn asked(self) -> Result<Asked, Self> {
+        match self {
+            Self::Fetch(request) => Ok(Asked {
+                updates: false,
+                request,
+            }),
+            Self::FetchUpdates(request) => Ok(Asked {
+                updates: true,
+                request,
+            }),
+            answer => Err(answer),
+        }
     }
-}
 
-/// How many of the memfds the fetch helper was handed hold something, by
-/// its `answer`: those are handed on.
-fn written(answer: &fetch::Answer, handed: usize) -> usize {
-    match answer {
-        fetch::Answer::Files(_) => handed,
-        fetch::Answer::Metadata(Some(_)) => 1,
-        fetch::Answer::Metadata(None) | fetch::Answer::Mirrors(_) | fetch::Answer::Failed(_) => 0,
+    fn fetched(answer: fetch::Answer) -> Request {
+        Request::Fetched(answer)
     }
-}
 
-/// How each memfd is made: closed in any program `ordind` starts, and
-/// sealable.
-const MEMFD: MemfdFlags = MemfdFlags::CLOEXEC.union(MemfdFlags::ALLOW_SEALING);
-
-/// The seals each memfd gets before it is handed on: nothing it holds can
-/// change, and no seal can be taken off or added.
-const SEALS: SealFlags = SealFlags::SEAL
-    .union(SealFlags::SHRINK)
-    .union(SealFlags::GROW)
-    .union(SealFlags::WRITE);
-
-/// A memfd for one helper to write into and another to read: a file the
-/// fetch helper fetches, or the candidates the verify helper writes for
-/// the solve helper.
-///
-/// # Errors
-///
-/// The system refused to make one.
-pub fn memfd() -> Result<OwnedFd, Error> {
-    rustix::fs::memfd_create("ordin-fetched", MEMFD)
-        .map_err(|e| Error::Io("making a memfd", e.into()))
-}
-
-/// Seals `fd`, so that nobody can change what it holds from now on.
-///
-/// # Errors
-///
-/// `fd` isn't a memfd [`memfd`] made, or is sealed already.
-pub fn seal(fd: &OwnedFd) -> Result<(), Error> {
-    rustix::fs::fcntl_add_seals(fd, SEALS).map_err(|e| Error::Io("sealing a memfd", e.into()))
-}
-
-/// Whether `fd` is sealed as [`seal`] seals it: what it holds can't change,
-/// whoever else has it.
-///
-/// # Errors
-///
-/// `fd` isn't a file whose seals can be read.
-pub fn sealed(fd: BorrowedFd<'_>) -> Result<bool, Error> {
-    let seals = rustix::fs::fcntl_get_seals(fd)
-        .map_err(|e| Error::Io("reading a memfd's seals", e.into()))?;
-    Ok(seals.contains(SEALS))
+    fn handed(request: Request) -> Result<fetch::Answer, Request> {
+        match request {
+            Request::Fetched(answer) => Ok(answer),
+            request => Err(request),
+        }
+    }
 }
 
 /// Sends `request` to the verify helper with `fds`, and relays each of its
 /// asks to the fetch helper, `fetch` for the repository and `updates` for
-/// the updates repository, until it answers.
-///
-/// Each file a fetch helper is asked for gets a memfd of its own, which
-/// is sealed before the verify helper is handed it.
+/// the updates repository, until it answers, as [`relay`](crate::relay)
+/// says.
 ///
 /// # Errors
 ///
-/// A helper failed, ended or sent something malformed, or a memfd
-/// couldn't be made or sealed. A verify helper that asks for more files
-/// at once than a frame can hand on is malformed, and so is one that asks
-/// the updates repository when there is no fetch helper for it.
+/// As [`relay`](crate::relay) says.
 pub fn relay<V: Talk, F: Talk>(
     verify: &mut V,
     fetch: &mut F,
-    mut updates: Option<&mut F>,
+    updates: Option<&mut F>,
     request: &Request,
     fds: &[BorrowedFd<'_>],
 ) -> Result<Answer, Error> {
-    verify.send(request, fds)?;
-    loop {
-        let (answer, _): (Answer, Vec<OwnedFd>) = verify.recv(0)?;
-        let (fetch, ask) = match answer {
-            Answer::Fetch(ask) => (&mut *fetch, ask),
-            Answer::FetchUpdates(ask) => match updates.as_deref_mut() {
-                Some(updates) => (updates, ask),
-                None => {
-                    return Err(Error::Frame(
-                        "the verify helper asked the updates repository, and there is none"
-                            .to_owned(),
-                    ));
-                }
-            },
-            answer => return Ok(answer),
-        };
-        let count = files_for(&ask);
-        if count > MAX_FDS {
-            return Err(Error::Descriptors(format!(
-                "the verify helper asked for {count} files at once, and at most {MAX_FDS} are"
-            )));
-        }
-        let fds = (0..count).map(|_| memfd()).collect::<Result<Vec<_>, _>>()?;
-        let lent: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
-        fetch.send(&ask, &lent)?;
-        let (fetched, _): (fetch::Answer, Vec<OwnedFd>) = fetch.recv(0)?;
-        let handed = &fds[..written(&fetched, count)];
-        for fd in handed {
-            seal(fd)?;
-        }
-        let lent: Vec<_> = handed.iter().map(AsFd::as_fd).collect();
-        verify.send(&Request::Fetched(fetched), &lent)?;
-    }
+    crate::relay::relay(verify, fetch, updates, request, fds)
 }
 
 #[cfg(test)]

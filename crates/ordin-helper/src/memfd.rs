@@ -13,6 +13,16 @@ use ordin_helper_api::verify::sealed;
 
 /// Writes `bytes`, which are `what`, into `out`, which must be empty.
 pub(crate) fn fill(out: OwnedFd, bytes: &[u8], what: &str) -> Result<(), String> {
+    fill_parts(out, [bytes], what)
+}
+
+/// Writes `parts`, which together are `what`, one after another, into
+/// `out`, which must be empty.
+pub(crate) fn fill_parts<'a>(
+    out: OwnedFd,
+    parts: impl IntoIterator<Item = &'a [u8]>,
+    what: &str,
+) -> Result<(), String> {
     let mut file = File::from(out);
     let held = file.metadata().map_err(|e| e.to_string())?.len();
     if held != 0 {
@@ -20,8 +30,11 @@ pub(crate) fn fill(out: OwnedFd, bytes: &[u8], what: &str) -> Result<(), String>
             "the memfd for {what} holds {held} bytes, and must be empty"
         ));
     }
-    file.write_all(bytes)
-        .map_err(|e| format!("writing {what}: {e}"))
+    for part in parts {
+        file.write_all(part)
+            .map_err(|e| format!("writing {what}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// What `fd`, which holds `what`, holds: it must be sealed, and hold at

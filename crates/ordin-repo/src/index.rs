@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ordin_archive::{WINDOW_LOG_MAX, zstd_window};
+use ordin_archive::{MAX_CHUNK, MAX_FRAME, WINDOW_LOG_MAX, zstd_window};
 use ordin_core::json::{self, Value};
 use ordin_core::{Algorithm, Digest};
 use ordin_depexpr::Expr;
@@ -1011,6 +1011,38 @@ pub fn decompress(frame: &[u8], size: u64) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(bytes)
+}
+
+/// Checks that `frame` is the chunk `digest` names, as one can who knows
+/// nothing else of it (ORD-431): a fetch helper, which is asked for a
+/// chunk by its digest alone, so that a mirror that serves anything else
+/// is passed over. It must be at most [`MAX_FRAME`] bytes, one frame as
+/// [`decompress`] requires, recording a size of at most [`MAX_CHUNK`], and
+/// decompress to bytes whose BLAKE3 digest is `digest`, which fixes their
+/// length too. Returns them.
+///
+/// # Errors
+///
+/// It isn't.
+pub fn open_chunk(frame: &[u8], digest: &Digest) -> Result<Vec<u8>, String> {
+    if frame.len() as u64 > MAX_FRAME {
+        return Err(format!("is larger than {MAX_FRAME} bytes"));
+    }
+    let size = match zstd_safe::get_frame_content_size(frame) {
+        Ok(Some(n)) if n <= MAX_CHUNK => n,
+        Ok(Some(n)) => {
+            return Err(format!(
+                "its zstd frame holds {n} bytes, more than the {MAX_CHUNK} a chunk may"
+            ));
+        }
+        _ => return Err("isn't a zstd frame that records its size".to_owned()),
+    };
+    let bytes = decompress(frame, size)?;
+    if Digest::blake3(&bytes) == *digest {
+        Ok(bytes)
+    } else {
+        Err("isn't the chunk its name says".to_owned())
+    }
 }
 
 #[cfg(test)]

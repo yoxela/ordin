@@ -70,7 +70,7 @@ fn a_start_that_doesnt_is_refused_with_the_reason() {
             },
             "compute",
             vec![],
-            "is for protocol 2, and this helper speaks 1",
+            "is for protocol 3, and this helper speaks 2",
         ),
         (
             start("write", Confinement::Compute, 0),

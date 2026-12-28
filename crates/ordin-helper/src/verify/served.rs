@@ -32,12 +32,12 @@ use crate::fixture::{
 use crate::serving::{self, Ordind, contents, holding, lent, sealed};
 
 /// The URL each repository is said to be served at.
-const MIRROR: &str = "https://mirror.test/";
+pub(crate) const MIRROR: &str = "https://mirror.test/";
 const UPDATES_MIRROR: &str = "https://updates.test/";
 
 /// A repository `ordind` reads for the verify helper.
 #[derive(Clone, Copy)]
-struct Served<'a> {
+pub(crate) struct Served<'a> {
     dir: &'a Path,
     mirror: &'static str,
     /// A mirror tried first that has nothing at all, if there is one.
@@ -46,7 +46,7 @@ struct Served<'a> {
 
 impl<'a> Served<'a> {
     /// The repository in `dir`, at `mirror` only.
-    fn at(dir: &'a Path, mirror: &'static str) -> Self {
+    pub(crate) fn at(dir: &'a Path, mirror: &'static str) -> Self {
         Self {
             dir,
             mirror,
@@ -70,7 +70,7 @@ impl<'a> Served<'a> {
 }
 
 /// What a fetch helper answers `ask` with, from `served`'s one mirror.
-fn fetched(served: Served<'_>, ask: fetch::Request) -> (fetch::Answer, Vec<OwnedFd>) {
+pub(crate) fn fetched(served: Served<'_>, ask: fetch::Request) -> (fetch::Answer, Vec<OwnedFd>) {
     match ask {
         fetch::Request::Mirrors | fetch::Request::Rank => {
             (fetch::Answer::Mirrors(served.mirrors(None)), Vec::new())

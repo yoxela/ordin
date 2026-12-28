@@ -25,6 +25,7 @@ ordin-plan = { path = "../ordin-plan" }
 ordin-repo = { path = "../ordin-repo" }
 ordin-sign = { path = "../ordin-sign" }
 ordin-solve = { path = "../ordin-solve" }
+ordin-tree = { path = "../ordin-tree" }
 ordin-tuf = { path = "../ordin-tuf" }
 tempfile.workspace = true
 thiserror.workspace = true
@@ -34,7 +35,6 @@ tokio = { workspace = true, features = ["rt"] }
 jiff.workspace = true
 ordin-archive = { path = "../ordin-archive" }
 ordin-manifest = { path = "../ordin-manifest" }
-ordin-tree = { path = "../ordin-tree" }
 ordin-sandbox = { path = "../ordin-sandbox" }
 serde.workspace = true
 # Only the test server's.

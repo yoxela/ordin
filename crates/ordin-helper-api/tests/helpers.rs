@@ -281,6 +281,7 @@ mod roles {
         let file = fetch::File {
             path: "objects/blake3/ab/cd".to_owned(),
             tag: String::new(),
+            kind: fetch::Kind::Object,
             digest: ordin_core::Digest::blake3(b"x"),
             max: 100,
         };
