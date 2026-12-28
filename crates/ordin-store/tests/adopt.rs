@@ -35,6 +35,14 @@ const NOBODY: u32 = 65534;
 /// Set in the writer, to the directory it writes into.
 const WRITE: &str = "ORDIN_TEST_ADOPT_WRITE";
 
+/// What the writer says once its files are written. The test harness
+/// puts its own words before it on the same line.
+const READY: &str = "ordin-test-writer-ready";
+
+/// How long the writer may take, from its start to its end, before it is
+/// killed, so that a writer that goes wrong fails the test, not the job.
+const WRITER_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// What each file holds. "wrong" is written with other bytes of the same
 /// length.
 const FILES: [(&str, &[u8]); 5] = [
@@ -79,7 +87,7 @@ fn writer() {
         }
     }
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-    println!("ready");
+    println!("{READY}");
     std::io::stdout().flush().unwrap();
     // Until the test closes its end.
     let mut rest = String::new();
@@ -148,12 +156,19 @@ fn root_with_the_units_capabilities_takes_in_what_another_user_wrote() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let (ended, watched) = std::sync::mpsc::channel::<()>();
+    let pid = rustix::process::Pid::from_child(&writer);
+    std::thread::spawn(move || {
+        if watched.recv_timeout(WRITER_LIMIT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    });
     let mut said = BufReader::new(writer.stdout.take().unwrap());
     let mut line = String::new();
     loop {
         line.clear();
         assert_ne!(said.read_line(&mut line).unwrap(), 0, "the writer ended");
-        if line.trim() == "ready" {
+        if line.trim_end().ends_with(READY) {
             break;
         }
     }
@@ -203,6 +218,7 @@ fn root_with_the_units_capabilities_takes_in_what_another_user_wrote() {
     // Once its writer has ended, the file held is taken too.
     drop(writer.stdin.take());
     let status = writer.wait().unwrap();
+    let _ = ended.send(());
     assert!(status.success(), "the writer: {status}");
     let added = store
         .adopt_file(dir.as_fd(), "held", &digests("held"))
