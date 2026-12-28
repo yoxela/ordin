@@ -44,6 +44,7 @@
 //! very inode it wrote, so a substituted `/proc` can't make it link
 //! anything else.
 
+mod adopt;
 mod error;
 mod gc;
 mod generation;
@@ -57,6 +58,7 @@ use std::path::Path;
 use rustix::fs::{self as sys, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
+pub use adopt::take_back;
 pub use error::Error;
 pub use gc::{Collected, DEFAULT_KEEP, Stage};
 pub use generation::{Exclusive, Locked, RefName};

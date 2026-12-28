@@ -6,19 +6,27 @@
 # test given runs as root under a copy of the shipped unit, as ordind would,
 # so a setting that keeps a helper from confining itself fails the run.
 #
-# Usage: scripts/ci/unit-helpers.sh UNIT TEST HELPER [ARG...]
+# Usage: scripts/ci/unit-helpers.sh [--as-shipped] UNIT TEST HELPER [ARG...]
 #
 # UNIT is the shipped ordind.service, TEST the installed test program, and
 # HELPER the installed ordin-helper, both somewhere nobody can run them; any
 # ARG goes to the test. Only what makes the copy a test is changed: the
 # program and its standard input, and no socket. The test also reads what
 # its helpers wrote, which ordind never does, so its copy has
-# CAP_DAC_READ_SEARCH besides. Everything is taken away again at the end.
+# CAP_DAC_READ_SEARCH besides, unless --as-shipped is given: then the
+# capabilities are the unit's own, and the test is told so by
+# ORDIN_TEST_UNIT_AS_SHIPPED (ORD-431). Everything is taken away again at
+# the end.
 
 set -euo pipefail
 
+as_shipped=0
+if [ "${1-}" = --as-shipped ]; then
+    as_shipped=1
+    shift
+fi
 if [ "$#" -lt 3 ]; then
-    echo "usage: $0 UNIT TEST HELPER [ARG...]" >&2
+    echo "usage: $0 [--as-shipped] UNIT TEST HELPER [ARG...]" >&2
     exit 2
 fi
 unit=$1
@@ -59,9 +67,13 @@ Type=oneshot
 ExecStart=$test$args
 StandardInput=null
 Environment=ORDIN_TEST_SANDBOX_REQUIRED=1 ORDIN_TEST_HELPER=$helper
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 TimeoutStartSec=20min
 EOF
+    if [ "$as_shipped" = 1 ]; then
+        echo "Environment=ORDIN_TEST_UNIT_AS_SHIPPED=1"
+    else
+        echo "CapabilityBoundingSet=CAP_DAC_READ_SEARCH"
+    fi
 } | sudo tee "$copy" >/dev/null
 sudo systemctl daemon-reload
 
