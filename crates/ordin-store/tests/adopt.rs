@@ -106,10 +106,10 @@ fn required() -> bool {
     true
 }
 
-/// What failed, and the system call's error, if `result` is one.
-fn io_errno(result: Result<ordin_store::Added, Error>) -> Option<(String, Option<i32>)> {
+/// What failed, and why, if `result` is a failed system call.
+fn io_error(result: Result<ordin_store::Added, Error>) -> Option<(String, String)> {
     match result {
-        Err(Error::Io { what, cause }) => Some((what, cause.raw_os_error())),
+        Err(Error::Io { what, cause }) => Some((what, cause.to_string())),
         _ => None,
     }
 }
@@ -194,10 +194,11 @@ fn root_with_the_units_capabilities_takes_in_what_another_user_wrote() {
         (0, 0, 0o444, 1)
     );
 
-    // Still open for writing by its writer: fs-verity can't be enabled.
-    let (what, errno) = io_errno(store.adopt_file(dir.as_fd(), "held", &digests("held"))).unwrap();
+    // Still open for writing by its writer: the kernel refuses to enable
+    // fs-verity (ETXTBSY, which composefs-ioctls names so).
+    let (what, why) = io_error(store.adopt_file(dir.as_fd(), "held", &digests("held"))).unwrap();
     assert!(what.starts_with("enabling fs-verity"), "{what}");
-    assert_eq!(errno, Some(etxtbsy()));
+    assert!(why.contains("opened for writing"), "{why}");
 
     match store.adopt_file(dir.as_fd(), "linked", &digests("linked")) {
         Err(Error::Unsafe(why)) => assert!(why.contains("has 2 links"), "{why}"),
@@ -228,9 +229,4 @@ fn root_with_the_units_capabilities_takes_in_what_another_user_wrote() {
     drop(store);
     fs::remove_dir_all(&store_path).unwrap();
     fs::remove_dir_all(&lent).unwrap();
-}
-
-/// `ETXTBSY`, which the kernel gives while a file is open for writing.
-fn etxtbsy() -> i32 {
-    rustix::io::Errno::TXTBSY.raw_os_error()
 }
