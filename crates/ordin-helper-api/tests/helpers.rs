@@ -865,7 +865,7 @@ mod cases {
         assert_eq!(
             error.to_string(),
             Error::Descriptors(format!(
-                "the verify helper asked for {} files at once, and at most {MAX_FDS} are",
+                "the helper asked for {} files at once, and at most {MAX_FDS} are",
                 MAX_FDS + 1
             ))
             .to_string()
@@ -890,7 +890,7 @@ mod cases {
         let error = failure(came);
         assert_eq!(
             error.to_string(),
-            "a frame: the verify helper asked the updates repository, and there is none"
+            "a frame: the helper asked the updates repository, and there is none"
         );
         assert!(matches!(error, Error::Frame(_)), "{error}");
         assert_eq!(asked, "asked 0");
