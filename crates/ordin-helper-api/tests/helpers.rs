@@ -281,6 +281,7 @@ mod roles {
         let file = fetch::File {
             path: "objects/blake3/ab/cd".to_owned(),
             tag: String::new(),
+            kind: fetch::Kind::Object,
             digest: ordin_core::Digest::blake3(b"x"),
             max: 100,
         };
@@ -710,8 +711,12 @@ mod cases {
         let mut other = start("echo", Confinement::Compute, 0);
         other.protocol = PROTOCOL + 1;
         let error = failure(env.launcher.start(&other, &[]));
+        let says = format!(
+            "the start is for protocol {}, and this helper speaks {PROTOCOL}",
+            PROTOCOL + 1
+        );
         assert!(
-            matches!(&error, Error::Refused(why) if why.contains("protocol 2")),
+            matches!(&error, Error::Refused(why) if why.contains(&says)),
             "{error}"
         );
     }
@@ -860,7 +865,7 @@ mod cases {
         assert_eq!(
             error.to_string(),
             Error::Descriptors(format!(
-                "the verify helper asked for {} files at once, and at most {MAX_FDS} are",
+                "the helper asked for {} files at once, and at most {MAX_FDS} are",
                 MAX_FDS + 1
             ))
             .to_string()
@@ -885,7 +890,7 @@ mod cases {
         let error = failure(came);
         assert_eq!(
             error.to_string(),
-            "a frame: the verify helper asked the updates repository, and there is none"
+            "a frame: the helper asked the updates repository, and there is none"
         );
         assert!(matches!(error, Error::Frame(_)), "{error}");
         assert_eq!(asked, "asked 0");

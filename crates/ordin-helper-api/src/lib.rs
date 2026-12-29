@@ -22,8 +22,10 @@ pub mod fetch;
 pub mod frame;
 mod launch;
 mod message;
+mod relay;
 mod serve;
 pub mod solve;
+pub mod unpack;
 pub mod verify;
 
 use std::io;
@@ -33,6 +35,7 @@ pub use channel::{Channel, MAX_FDS};
 pub use frame::MAX_FRAME;
 pub use launch::{Helper, Launcher, TIME_LIMIT, Talk, describe};
 pub use message::{Confinement, Kinds, Limits, Outcome, PROTOCOL, Ready, Start};
+pub use relay::{Asked, Relaying, relay};
 pub use serve::{Role, Run, Session, main};
 
 /// Why talking to a helper failed.

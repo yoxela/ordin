@@ -41,7 +41,7 @@ mod roles {
     use ordin_core::{Arch, Digest};
     use ordin_helper_api::fetch::{self, Answer, Login, Request, Setup};
     use ordin_helper_api::{
-        Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start, solve, verify,
+        Confinement, Error, Helper, Launcher, Limits, PROTOCOL, Start, solve, unpack, verify,
     };
     use ordin_repo::index::{entries_from_json, entries_to_json};
     use ordin_repo::{Freshness, GrantKeys, Lifetimes, LocalDir, RootPin, Snapshot, set_grants};
@@ -165,6 +165,7 @@ mod roles {
         fetch::File {
             path: format!("objects/blake3/{}/{hex}", &hex[..2]),
             tag: "20261206T164012Z".to_owned(),
+            kind: fetch::Kind::Object,
             digest,
             max,
         }
@@ -1494,5 +1495,266 @@ mod roles {
         drop(relay);
         fetch.finish().unwrap();
         updates_fetch.finish().unwrap();
+    }
+
+    /// The lock `ordin resolve` makes for `ask` against the repository in
+    /// `repo`, whose root `pin` names, and the snapshot it is bound to.
+    fn locked(repo: &Path, pin: Digest, ask: &verify::Ask) -> (ordin_plan::Lock, unpack::Bound) {
+        let sigstore = TrustedRoot::public_good().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let snapshot = direct(repo, state.path(), pin, &sigstore);
+        let request = resolving(ask);
+        let reached = ordin_install::reachable(&snapshot, &request).unwrap();
+        let mut lock = ordin_solve::solve(&reached.candidates, &request).unwrap();
+        lock.snapshot = Some(ordin_plan::Snapshot {
+            name: snapshot.name().to_owned(),
+            index: snapshot.digest(),
+        });
+        let bound = unpack::Bound {
+            snapshot: snapshot.name().to_owned(),
+            index: snapshot.digest(),
+        };
+        (lock, bound)
+    }
+
+    /// An unpack helper writing into `scratch`, for the repository whose
+    /// root `pin` names, bound to `bound`.
+    fn unpack_helper(
+        launcher: &Launcher,
+        scratch: &Path,
+        pin: Digest,
+        bound: unpack::Bound,
+    ) -> Result<Helper, Error> {
+        let start = Start {
+            protocol: PROTOCOL,
+            role: unpack::ROLE.to_owned(),
+            confinement: Confinement::WriteInto,
+            limits: Limits::default(),
+            fds: 1,
+        };
+        let dir = File::open(scratch).unwrap();
+        let mut helper = launcher.start(&start, &[dir.as_fd()])?;
+        let setup = unpack::Setup {
+            repository: verify::Repository {
+                pin,
+                state: Vec::new(),
+            },
+            snapshot: bound,
+            allow_stale: false,
+            trusted_root: None,
+        };
+        helper.send(&setup, &[])?;
+        Ok(helper)
+    }
+
+    /// Asks `unpack` `request` with `fds`, relaying its fetches to `fetch`.
+    fn unpacked(
+        unpack: &mut Helper,
+        fetch: &mut Helper,
+        request: &unpack::Request,
+        fds: &[BorrowedFd<'_>],
+    ) -> Result<unpack::Answer, Error> {
+        ordin_helper_api::relay::<unpack::Answer, _, _>(unpack, fetch, None, request, fds)
+    }
+
+    /// The fs-verity digest of the one file of the fixture's package `name`.
+    fn file_of(name: &str) -> Digest {
+        let bytes = format!("{name} at level 0").into_bytes();
+        crate::fixture::tree(name, &bytes)
+            .entries()
+            .iter()
+            .find_map(|e| match &e.kind {
+                ordin_tree::Kind::File(file) => Some(file.fsverity),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn unpack_writes_a_plans_files_through_a_fetch_helper() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let server = Server::directory(&ca, &repo);
+        let ask = asking(&["web"]);
+        let (lock, bound) = locked(&repo, pin, &ask);
+        let bytes = lock.to_canonical_bytes().unwrap();
+        let scratch = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
+        let mut unpack = unpack_helper(&launcher, scratch.path(), pin, bound.clone()).unwrap();
+        let fd = sealed(&bytes);
+        let answer = unpacked(
+            &mut unpack,
+            &mut fetch,
+            &unpack::Request::Open(ask),
+            &[fd.as_fd()],
+        )
+        .unwrap();
+        let unpack::Answer::Opened(opened) = answer else {
+            panic!("the snapshot was answered with {answer:?}");
+        };
+        assert_eq!(opened.repository.snapshot, bound.snapshot);
+        assert_eq!(opened.repository.index, bound.index);
+        assert_eq!(opened.lock, Digest::blake3(&bytes));
+        let fetched_chunks = |scratch: &Path| {
+            paths(&scratch.join("tmp"))
+                .into_iter()
+                .filter(|p| p.contains("chunks/"))
+                .count()
+        };
+        for (n, chosen) in lock.packages.iter().enumerate() {
+            let out = memfd();
+            let request = unpack::Request::Package {
+                manifest: chosen.manifest,
+            };
+            let answer = unpacked(&mut unpack, &mut fetch, &request, &[out.as_fd()]).unwrap();
+            // Asking for a package ends the one before, whose chunks are
+            // removed: only the files written stay.
+            if n > 0 {
+                assert_eq!(
+                    fetched_chunks(scratch.path()),
+                    0,
+                    "{:?}",
+                    paths(scratch.path())
+                );
+            }
+            let unpack::Answer::Package(objects) = answer else {
+                panic!("a package was answered with {answer:?}");
+            };
+            let written = contents(out);
+            for object in &objects {
+                let at = usize::try_from(object.offset).unwrap();
+                let end = at + usize::try_from(object.length).unwrap();
+                assert_eq!(Digest::blake3(&written[at..end]), object.digest);
+            }
+            assert_eq!(objects[0].kind, unpack::ObjectKind::Manifest);
+            assert_eq!(objects[0].digest, chosen.manifest);
+            let file = file_of(chosen.name.as_str());
+            let list = sealed(&unpack::list(&[file]));
+            let request = unpack::Request::Files {
+                manifest: chosen.manifest,
+            };
+            let answer = unpacked(&mut unpack, &mut fetch, &request, &[list.as_fd()]).unwrap();
+            assert_ne!(fetched_chunks(scratch.path()), 0, "its chunks were fetched");
+            let size = format!("{} at level 0", chosen.name).len() as u64;
+            assert_eq!(
+                answer,
+                unpack::Answer::Written(unpack::Written {
+                    files: 1,
+                    bytes: size
+                })
+            );
+        }
+        unpack.finish().unwrap();
+        fetch.finish().unwrap();
+        // Each file is the helper's own, kept from everyone else, for
+        // ordind to take in; and nothing fetched is left.
+        let files = scratch.path().join(unpack::FILES);
+        let names: BTreeSet<String> = paths(&files);
+        let expected: BTreeSet<String> = lock
+            .packages
+            .iter()
+            .map(|p| unpack::file_name(&file_of(p.name.as_str())))
+            .collect();
+        assert_eq!(names, expected);
+        for chosen in &lock.packages {
+            let at = files.join(unpack::file_name(&file_of(chosen.name.as_str())));
+            assert_eq!(
+                fs::read(&at).unwrap(),
+                format!("{} at level 0", chosen.name).into_bytes()
+            );
+            let stat = rustix::fs::stat(&at).unwrap();
+            assert_eq!(stat.st_mode & 0o7777, 0o600);
+            if rustix::process::geteuid().is_root() {
+                assert_eq!(stat.st_uid, nobody().0);
+            }
+        }
+        let left = fs::read_dir(scratch.path().join("tmp")).unwrap();
+        assert_eq!(left.count(), 0, "nothing fetched should be left");
+    }
+
+    #[test]
+    fn unpack_refuses_a_snapshot_that_isnt_the_plans_and_a_chunk_that_isnt_its_name() {
+        let Some(launcher) = launcher() else { return };
+        let ca = Ca::new();
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo");
+        let pin = related(&repo);
+        let server = Server::directory(&ca, &repo);
+        let ask = asking(&["web"]);
+        let (lock, bound) = locked(&repo, pin, &ask);
+        let bytes = lock.to_canonical_bytes().unwrap();
+        // Another snapshot than the plan's.
+        let other = unpack::Bound {
+            snapshot: "20000101T000000Z".to_owned(),
+            index: bound.index,
+        };
+        let scratch_dir = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
+        let mut unpack = unpack_helper(&launcher, scratch_dir.path(), pin, other).unwrap();
+        let fd = sealed(&bytes);
+        let Err(Error::Failed(why)) = unpacked(
+            &mut unpack,
+            &mut fetch,
+            &unpack::Request::Open(ask.clone()),
+            &[fd.as_fd()],
+        ) else {
+            panic!("a snapshot that isn't the plan's should be refused");
+        };
+        assert!(why.ends_with(": plan again"), "{why}");
+        fetch.finish().unwrap();
+
+        // Every chunk on the mirror holds another's frame: the fetch helper
+        // passes the mirror over, and nothing is written.
+        let chunks = repo.join("chunks");
+        let names: Vec<String> = paths(&chunks).into_iter().collect();
+        assert!(names.len() > 1, "{names:?}");
+        let frames: Vec<Vec<u8>> = names
+            .iter()
+            .map(|n| fs::read(chunks.join(n)).unwrap())
+            .collect();
+        for (n, name) in names.iter().enumerate() {
+            fs::write(chunks.join(name), &frames[(n + 1) % frames.len()]).unwrap();
+        }
+        let scratch_dir = scratch();
+        let mut fetch = fetch_helper(&launcher, &[&server], &ca).unwrap();
+        let mut unpack = unpack_helper(&launcher, scratch_dir.path(), pin, bound).unwrap();
+        let fd = sealed(&bytes);
+        let request = unpack::Request::Open(ask);
+        unpacked(&mut unpack, &mut fetch, &request, &[fd.as_fd()]).unwrap();
+        let web = lock
+            .packages
+            .iter()
+            .find(|p| p.name.as_str() == "web")
+            .unwrap();
+        let out = memfd();
+        let request = unpack::Request::Package {
+            manifest: web.manifest,
+        };
+        unpacked(&mut unpack, &mut fetch, &request, &[out.as_fd()]).unwrap();
+        let list = sealed(&unpack::list(&[file_of("web")]));
+        let request = unpack::Request::Files {
+            manifest: web.manifest,
+        };
+        let Err(Error::Failed(why)) = unpacked(&mut unpack, &mut fetch, &request, &[list.as_fd()])
+        else {
+            panic!("a chunk that isn't what its name says should be refused");
+        };
+        // By the fetch helper, which checks each chunk before handing it on.
+        assert!(why.contains("chunks/blake3/"), "{why}");
+        assert!(
+            why.contains("isn't the chunk its name says: it isn't the chunk blake3:"),
+            "{why}"
+        );
+        fetch.finish().unwrap();
+        let files = scratch_dir.path().join(unpack::FILES);
+        let written = if files.exists() {
+            paths(&files).len()
+        } else {
+            0
+        };
+        assert_eq!(written, 0, "nothing should be written from a bad chunk");
     }
 }

@@ -156,11 +156,27 @@ pub struct File {
     pub path: String,
     /// The tag of the registry image it is in, for an `oci://` mirror.
     pub tag: String,
-    /// Its BLAKE3 digest, which fixes its bytes, and so its size.
+    /// What it is, and so what its digest is of.
+    pub kind: Kind,
+    /// Its BLAKE3 digest, which fixes its bytes, and so its size: of the
+    /// bytes themselves for an object, and of the bytes a chunk's zstd
+    /// frame holds for a chunk.
     pub digest: Digest,
     /// The most bytes it may be: its size, where the index gives it. A
     /// mirror that sends more is cut off there.
     pub max: u64,
+}
+
+/// What a file is, and so how a fetch helper checks it against its
+/// digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// An object in `objects/`, which is the bytes its digest is of.
+    Object,
+    /// A chunk in `chunks/` (ORD-431): one zstd frame, which must hold the
+    /// bytes its digest is of, as `ordin_repo::index::open_chunk` checks.
+    Chunk,
 }
 
 /// What a fetch helper answers.

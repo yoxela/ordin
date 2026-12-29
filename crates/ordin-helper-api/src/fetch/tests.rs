@@ -8,6 +8,7 @@ fn a_request_reads_back_and_refuses_what_it_doesnt_know() {
     let request = Request::Files(vec![File {
         path: "objects/ab/cd".to_owned(),
         tag: "20261206T164012Z".to_owned(),
+        kind: Kind::Object,
         digest: Digest::blake3(b"x"),
         max: 10,
     }]);
@@ -15,7 +16,7 @@ fn a_request_reads_back_and_refuses_what_it_doesnt_know() {
     assert_eq!(
         text,
         format!(
-            r#"{{"files":[{{"path":"objects/ab/cd","tag":"20261206T164012Z","digest":"{}","max":10}}]}}"#,
+            r#"{{"files":[{{"path":"objects/ab/cd","tag":"20261206T164012Z","kind":"object","digest":"{}","max":10}}]}}"#,
             Digest::blake3(b"x")
         )
     );
@@ -24,6 +25,16 @@ fn a_request_reads_back_and_refuses_what_it_doesnt_know() {
     assert!(serde_json::from_str::<Request>(&extra).is_err());
     let bad = text.replacen("blake3:", "blake4:", 1);
     assert!(serde_json::from_str::<Request>(&bad).is_err());
+    // A chunk is asked as one, and nothing else is either.
+    let chunk = text.replacen(r#""object""#, r#""chunk""#, 1);
+    let Request::Files(files) = serde_json::from_str::<Request>(&chunk).unwrap() else {
+        panic!("{chunk} is files");
+    };
+    assert_eq!(files[0].kind, Kind::Chunk);
+    let other = text.replacen(r#""object""#, r#""pack""#, 1);
+    assert!(serde_json::from_str::<Request>(&other).is_err());
+    let missing = text.replacen(r#""kind":"object","#, "", 1);
+    assert!(serde_json::from_str::<Request>(&missing).is_err());
     let setup = Setup {
         mirrors: vec!["https://repo.example.org/".to_owned()],
         roots: None,

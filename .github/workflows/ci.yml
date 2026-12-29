@@ -246,6 +246,27 @@ jobs:
         run: |
           scripts/ci/unit-helpers.sh crates/ordind/systemd/ordind.service \
             /usr/local/libexec/ordin-test/roles /usr/local/libexec/ordin-test/ordin-helper
+      # ORD-431: root inside the same sandbox, with only the capabilities
+      # the unit ships with, takes in files another user wrote and left with
+      # no permissions, into a store on ext4 with fs-verity, mounted on
+      # /var/lib/ordin, the one place the unit may write. The step refuses
+      # to run if /var/lib/ordin is there already.
+      - name: Take in files a helper wrote, inside the daemon's unit
+        run: |
+          set -euo pipefail
+          bin=$(cargo test --locked -p ordin-store --test adopt --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "adopt") | .executable')
+          sudo install -D -m 0755 "$bin" /usr/local/libexec/ordin-test/adopt
+          img="$RUNNER_TEMP/var-lib-ordin.img"
+          truncate -s 64M "$img"
+          mkfs.ext4 -q -O verity "$img"
+          test ! -e /var/lib/ordin
+          sudo mkdir /var/lib/ordin
+          sudo mount -o loop "$img" /var/lib/ordin
+          trap 'sudo umount /var/lib/ordin && sudo rmdir /var/lib/ordin' EXIT
+          sudo chmod 0755 /var/lib/ordin
+          scripts/ci/unit-helpers.sh --as-shipped crates/ordind/systemd/ordind.service \
+            /usr/local/libexec/ordin-test/adopt /usr/local/libexec/ordin-test/ordin-helper
       # ORD-410: the daemon under systemd, from the units it ships with,
       # asked by root and by an ordinary user. The test installs them on
       # this machine, which is made for the run, and takes them away again.

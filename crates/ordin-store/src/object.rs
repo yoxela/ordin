@@ -22,7 +22,7 @@ const OBJECT_MODE: u32 = 0o444;
 /// An object's mode while fs-verity is enabled on it. The kernel requires
 /// whoever enables it to be allowed to write the file, though the
 /// descriptor must be read-only; root always is, its owner only with this.
-const ENABLING_MODE: u32 = 0o644;
+pub(crate) const ENABLING_MODE: u32 = 0o644;
 
 /// How an object is opened to be read or checked: read-only, not inherited,
 /// and never through a symbolic link.
@@ -56,13 +56,13 @@ fn hex(digest: &Digest) -> String {
 }
 
 /// An object's directory and name: the first two hex digits, and the rest.
-fn split(digest: &Digest) -> (String, String) {
+pub(crate) fn split(digest: &Digest) -> (String, String) {
     let text = hex(digest);
     let (dir, rest) = text.split_at(2);
     (dir.to_owned(), rest.to_owned())
 }
 
-fn require(digest: &Digest, algorithm: Algorithm) -> Result<(), Error> {
+pub(crate) fn require(digest: &Digest, algorithm: Algorithm) -> Result<(), Error> {
     if digest.algorithm() == algorithm {
         Ok(())
     } else {
@@ -74,7 +74,11 @@ fn require(digest: &Digest, algorithm: Algorithm) -> Result<(), Error> {
 }
 
 /// Opens the object `name` in `dir`, if it is there.
-fn open_object(dir: &OwnedFd, name: &str, label: &str) -> Result<Option<OwnedFd>, Error> {
+pub(crate) fn open_object(
+    dir: &OwnedFd,
+    name: &str,
+    label: &str,
+) -> Result<Option<OwnedFd>, Error> {
     match sys::openat2(dir, name, OBJECT_OPEN, Mode::empty(), RESOLVE) {
         Ok(fd) => Ok(Some(fd)),
         Err(Errno::NOENT) => Ok(None),
@@ -110,7 +114,7 @@ impl Read for ReadAt<'_> {
 
 /// Every byte of a file of `size` bytes, hashed both ways. A file that
 /// ends early, or goes on, has other digests.
-fn digests_of(fd: BorrowedFd<'_>, size: u64, label: &str) -> Result<FileDigests, Error> {
+pub(crate) fn digests_of(fd: BorrowedFd<'_>, size: u64, label: &str) -> Result<FileDigests, Error> {
     copy_digests(fd, size, label, &mut io::sink())
 }
 
@@ -142,7 +146,7 @@ fn copy_digests(
 }
 
 /// How a file object is named in errors.
-fn file_label(digests: &FileDigests) -> String {
+pub(crate) fn file_label(digests: &FileDigests) -> String {
     let (prefix, rest) = split(&digests.fsverity);
     format!("objects/files/{prefix}/{rest}")
 }
@@ -355,7 +359,7 @@ impl Store {
     /// fs-verity digest as the kernel measures it, enabling fs-verity first
     /// where it can. Where the file system can't, both digests are computed
     /// from its bytes.
-    fn check_file(
+    pub(crate) fn check_file(
         &self,
         fd: &OwnedFd,
         expected: &FileDigests,

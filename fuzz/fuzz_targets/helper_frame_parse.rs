@@ -4,11 +4,13 @@
 //! A frame a helper sends ordind (ORD-420), which ordind reads as untrusted.
 //! Whatever the bytes, reading them never panics, never takes more than the
 //! limit, and what is read as an answer is written and read back the same:
-//! any answer, and each role's (ORD-430) as its own type.
+//! any answer, and each role's (ORD-430, ORD-431) as its own type.
 //!
 //! The fetch helper reads the asks the verify helper makes, which ordind
 //! relays: a metadata path either is refused or, joined onto a mirror,
-//! stays beneath it.
+//! stays beneath it. An unpack helper reads the list of files it is asked
+//! for: it is refused, or is whole digests, none twice, written back the
+//! same.
 
 #![no_main]
 
@@ -16,7 +18,7 @@ use libfuzzer_sys::fuzz_target;
 use ordin_fetch::Url;
 use ordin_helper_api::fetch::{self, is_metadata_path};
 use ordin_helper_api::frame::{HEADER, MAX_FRAME, decode, encode};
-use ordin_helper_api::{Outcome, Ready, Start, solve, verify};
+use ordin_helper_api::{Outcome, Ready, Start, solve, unpack, verify};
 use serde_json::Value;
 
 /// Reads `data` as a frame of the type `T`, and if it is one, writes and
@@ -78,6 +80,18 @@ fuzz_target!(|data: &[u8]| {
         && let Some(path) = asked(&answer)
     {
         beneath(path);
+    }
+    if let Some(Outcome::Ok(unpack::Answer::Fetch(fetch::Request::Metadata { path, .. }))) =
+        again!(Outcome<unpack::Answer>, data)
+    {
+        beneath(&path);
+    }
+    again!(unpack::Request, data);
+    if let Ok(files) = unpack::listed(data) {
+        assert!(files.len() <= unpack::MAX_FILES);
+        assert_eq!(unpack::list(&files), data);
+        let distinct: std::collections::BTreeSet<_> = files.iter().collect();
+        assert_eq!(distinct.len(), files.len());
     }
     if let Some(fetch::Request::Metadata { path, .. }) = again!(fetch::Request, data) {
         beneath(&path);

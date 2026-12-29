@@ -231,86 +231,37 @@ fn a_check_and_what_it_found_have_one_form() {
 }
 
 #[test]
-fn each_file_asked_for_gets_a_memfd_and_only_written_ones_are_handed_on() {
-    let file = fetch::File {
-        path: "objects/blake3/ab/cd".to_owned(),
-        tag: String::new(),
-        digest: Digest::blake3(b"x"),
-        max: 1,
-    };
-    let metadata = fetch::Request::Metadata {
-        mirror: "https://a.example/".to_owned(),
-        path: "metadata/timestamp.json".to_owned(),
-    };
-    for (request, count) in [
-        (
-            fetch::Request::Files(vec![file.clone(), file.clone(), file]),
-            3,
-        ),
-        (fetch::Request::Files(Vec::new()), 0),
-        (metadata, 1),
-        (fetch::Request::Mirrors, 0),
-        (fetch::Request::Rank, 0),
-        (
-            fetch::Request::Distrust {
-                mirror: "https://a.example/".to_owned(),
-            },
-            0,
-        ),
-    ] {
-        assert_eq!(files_for(&request), count, "{request:?}");
-    }
-    for (answer, handed, count) in [
-        (fetch::Answer::Files(vec![1, 2]), 2, 2),
-        (fetch::Answer::Metadata(Some(3)), 1, 1),
-        (fetch::Answer::Metadata(None), 1, 0),
-        (fetch::Answer::Failed("no".to_owned()), 2, 0),
-        (fetch::Answer::Mirrors(Vec::new()), 0, 0),
-    ] {
-        assert_eq!(written(&answer, handed), count, "{answer:?}");
-    }
-}
-
-#[test]
-fn a_sealed_memfd_cant_be_changed() {
-    use std::io::Write;
-    let fd = memfd().unwrap();
-    let mut file = std::fs::File::from(fd.try_clone().unwrap());
-    file.write_all(b"kept").unwrap();
-    seal(&fd).unwrap();
-    assert!(file.write_all(b"more").is_err());
-    assert!(file.set_len(0).is_err());
-    assert!(file.set_len(100).is_err());
-    // Exactly these, so no seal can be taken off or added either.
-    let seals = rustix::fs::fcntl_get_seals(&fd).unwrap();
+fn a_verify_answer_is_an_ask_only_if_it_asks_a_fetch_helper() {
+    let ask = fetch::Request::Mirrors;
     assert_eq!(
-        seals,
-        SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE
+        Answer::Fetch(ask.clone()).asked(),
+        Ok(Asked {
+            updates: false,
+            request: ask.clone()
+        })
     );
-    assert!(rustix::fs::fcntl_add_seals(&fd, SealFlags::FUTURE_WRITE).is_err());
-    // No program ordind starts inherits it.
-    let flags = rustix::io::fcntl_getfd(&fd).unwrap();
-    assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
-}
-
-#[test]
-fn only_a_memfd_sealed_as_seal_seals_it_is_sealed() {
-    use std::os::fd::AsFd;
-    let fd = memfd().unwrap();
-    assert!(!sealed(fd.as_fd()).unwrap());
-    // Some of the seals aren't enough.
-    rustix::fs::fcntl_add_seals(&fd, SealFlags::WRITE | SealFlags::SHRINK).unwrap();
-    assert!(!sealed(fd.as_fd()).unwrap());
-    let fd = memfd().unwrap();
-    seal(&fd).unwrap();
-    assert!(sealed(fd.as_fd()).unwrap());
-    // What can't have seals is an error, not unsealed.
-    let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
-    let e = sealed(socket.as_fd()).unwrap_err();
-    assert!(
-        e.to_string().starts_with("reading a memfd's seals: "),
-        "{e}"
+    assert_eq!(
+        Answer::FetchUpdates(ask.clone()).asked(),
+        Ok(Asked {
+            updates: true,
+            request: ask
+        })
     );
+    let answer = Answer::State(States {
+        repository: Vec::new(),
+        updates: None,
+    });
+    assert_eq!(answer.clone().asked(), Err(answer));
+    let fetched = <Answer as Relaying>::fetched(fetch::Answer::Mirrors(Vec::new()));
+    assert_eq!(
+        fetched,
+        Request::Fetched(fetch::Answer::Mirrors(Vec::new()))
+    );
+    assert_eq!(
+        Answer::handed(fetched),
+        Ok(fetch::Answer::Mirrors(Vec::new()))
+    );
+    assert_eq!(Answer::handed(Request::Open), Err(Request::Open));
 }
 
 #[test]

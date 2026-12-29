@@ -10,7 +10,8 @@
 //! Its roles come with the stories that use them: `fetch` (the transport),
 //! `verify` (a repository checked without the network) and `solve` (a
 //! request resolved against the candidates `verify` found), with plans
-//! (ORD-430); unpack with apply (ORD-431), the `/etc` merge with ORD-530,
+//! (ORD-430); `unpack` (a plan's packages read for applying it) with
+//! apply (ORD-431); the `/etc` merge with ORD-530,
 //! and payload identification with ORD-841. It refuses a start for any
 //! other role.
 
@@ -20,7 +21,9 @@ use ordin_helper_api::{Kinds, Role};
 
 mod fetch;
 mod memfd;
+mod relay;
 mod solve;
+mod unpack;
 mod verify;
 
 #[cfg(test)]
@@ -46,6 +49,11 @@ const ROLES: &[Role] = &[
         name: ordin_helper_api::solve::ROLE,
         kind: Kinds::Compute,
         run: solve::run,
+    },
+    Role {
+        name: ordin_helper_api::unpack::ROLE,
+        kind: Kinds::WriteInto,
+        run: unpack::run,
     },
     Role {
         name: ordin_helper_api::verify::ROLE,

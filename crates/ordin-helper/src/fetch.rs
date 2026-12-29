@@ -277,24 +277,40 @@ fn write(out: &mut File, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// What `ordin-fetch` is asked for `file`: it reads no more than the file
-/// may be, and passes over a mirror whose bytes aren't the digest asked
-/// for.
+/// may be, and passes over a mirror whose bytes aren't what the digest
+/// asked for names. An object must be those bytes; a chunk must be a zstd
+/// frame that holds them (ORD-431), as `ordin_repo::index::open_chunk`
+/// checks, so a mirror that serves another chunk is passed over too.
 fn want(file: fetch::File) -> Want {
     let digest = file.digest;
+    let (item, check): (Item, ordin_fetch::Check) = match file.kind {
+        fetch::Kind::Object => (
+            Item::Blob(digest),
+            Arc::new(move |bytes: &[u8]| {
+                if ordin_core::Digest::blake3(bytes) == digest {
+                    Ok(())
+                } else {
+                    Err(format!("isn't {digest}"))
+                }
+            }),
+        ),
+        fetch::Kind::Chunk => (
+            Item::Chunk(digest),
+            Arc::new(move |bytes: &[u8]| {
+                ordin_repo::index::open_chunk(bytes, &digest)
+                    .map(|_| ())
+                    .map_err(|why| format!("{why}: it isn't the chunk {digest}"))
+            }),
+        ),
+    };
     Want {
         path: file.path,
         place: Place {
             tag: file.tag,
-            item: Item::Blob(digest),
+            item,
         },
         max: file.max,
-        check: Arc::new(move |bytes: &[u8]| {
-            if ordin_core::Digest::blake3(bytes) == digest {
-                Ok(())
-            } else {
-                Err(format!("isn't {digest}"))
-            }
-        }),
+        check,
     }
 }
 
