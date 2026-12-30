@@ -24,7 +24,7 @@ fn a_start_is_written_as_documented() {
     assert_eq!(
         value,
         json!({
-            "protocol": 2,
+            "protocol": PROTOCOL,
             "role": "solve",
             "confinement": {"network": {"ports": [443], "read": ["/etc/ssl"]}},
             "limits": {"memory": 4_u64 << 30, "open_files": 256, "file_size": 4_u64 << 30},

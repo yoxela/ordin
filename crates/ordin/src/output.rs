@@ -1263,6 +1263,7 @@ mod tests {
             changes: Vec::new(),
             repository: bound("https://example.org/r/", "20261226T000000Z"),
             updates: Some(bound("https://example.org/u/", "20261225T000000Z")),
+            signatures: std::collections::BTreeMap::new(),
             expires: 1_798_243_200,
         };
         let digest = plan.digest().unwrap();

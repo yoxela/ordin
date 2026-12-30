@@ -604,6 +604,14 @@ mod daemon {
             vec![package("app", "1.1-1"), package("nginx", "1.2-1")],
             Some(snapshot.clone()),
         );
+        let signatures = after
+            .packages
+            .iter()
+            .map(|p| {
+                let signature = Digest::blake3(format!("signature of {}", p.manifest).as_bytes());
+                (p.manifest, [signature].into())
+            })
+            .collect();
         let plan = Plan {
             request: Request::Install(vec!["nginx".parse().unwrap()]),
             scope: Scope::System,
@@ -625,6 +633,7 @@ mod daemon {
                 snapshot,
             },
             updates: None,
+            signatures,
             expires: 1_798_243_200,
         };
         let value = serde_json::from_slice(&plan.to_canonical_bytes().unwrap()).unwrap();

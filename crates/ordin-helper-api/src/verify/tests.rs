@@ -194,11 +194,13 @@ fn a_check_and_what_it_found_have_one_form() {
     let web = Digest::blake3(b"web");
     let update = Digest::blake3(b"web+u1");
     let lock = Digest::blake3(b"lock");
+    let signature = Digest::blake3(b"signature");
     let checked = Answer::Checked(Checked {
         lock,
         packages: vec![Signed {
             manifest: web,
             signer: "key:abc".to_owned(),
+            signatures: vec![signature],
         }],
         updates: vec![Update {
             name: "web".to_owned(),
@@ -211,7 +213,7 @@ fn a_check_and_what_it_found_have_one_form() {
     assert_eq!(
         text,
         format!(
-            r#"{{"checked":{{"lock":"{lock}","packages":[{{"manifest":"{web}","signer":"key:abc"}}],"updates":[{{"name":"web","version":"1.0-1+u1","package":"{update}","from_updates_repository":true}}]}}}}"#
+            r#"{{"checked":{{"lock":"{lock}","packages":[{{"manifest":"{web}","signer":"key:abc","signatures":["{signature}"]}}],"updates":[{{"name":"web","version":"1.0-1+u1","package":"{update}","from_updates_repository":true}}]}}}}"#
         )
     );
     assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), checked);
@@ -221,6 +223,7 @@ fn a_check_and_what_it_found_have_one_form() {
         r#"{"check":{"length":3}}"#,
         r#"{"checked":{"lock":"x","packages":[],"updates":[]}}"#,
         r#"{"checked":{"packages":[],"updates":[]}}"#,
+        r#"{"checked":{"lock":"blake3:0000000000000000000000000000000000000000000000000000000000000000","packages":[{"manifest":"blake3:0000000000000000000000000000000000000000000000000000000000000000","signer":"key:abc"}],"updates":[]}}"#,
     ] {
         assert!(
             serde_json::from_str::<Request>(text).is_err()

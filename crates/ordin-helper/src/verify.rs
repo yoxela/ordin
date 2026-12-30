@@ -28,6 +28,7 @@
 //! grants. The solve helper reads what the repository sent, so its answer
 //! is never taken on trust.
 
+use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -361,19 +362,24 @@ fn check(
     Ok(checked(digest, &verified, &updates))
 }
 
+/// What `ordind` is told of a package a lock chose, once it is verified:
+/// its identity, its signer, and the BLAKE3 digest of each of its
+/// signatures, sorted.
+pub(crate) fn signed(package: &ordin_repo::Package) -> Signed {
+    let signatures: BTreeSet<Digest> = package.signatures().map(|s| Digest::blake3(&s)).collect();
+    Signed {
+        manifest: package.digest(),
+        signer: package.signer(),
+        signatures: signatures.into_iter().collect(),
+    }
+}
+
 /// What `ordind` is told of the lock `digest` names, once it is verified,
 /// and of the `updates` found for it.
 fn checked(digest: Digest, verified: &Verified, updates: &[ordin_install::Update]) -> Checked {
     Checked {
         lock: digest,
-        packages: verified
-            .packages
-            .iter()
-            .map(|p| Signed {
-                manifest: p.digest(),
-                signer: p.signer(),
-            })
-            .collect(),
+        packages: verified.packages.iter().map(signed).collect(),
         updates: updates
             .iter()
             .map(|u| Update {

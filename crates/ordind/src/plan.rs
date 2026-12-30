@@ -28,7 +28,7 @@
 //! each no longer than the helper said, and text it sends is shown only
 //! once anything that could move a terminal is taken out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -38,10 +38,10 @@ use std::sync::Mutex;
 
 use ordin_api::{ErrorKind, Offered, PassedOver, Planned, RpcError, Signer};
 use ordin_config::{Repositories, Repository, Updates};
-use ordin_core::{Digest, PackageName};
+use ordin_core::{Algorithm, Digest, PackageName};
 use ordin_helper_api::verify::{self, Current, MAX_STATE_FILE, MAX_STATE_FILES, StateFile};
 use ordin_helper_api::{Confinement, Limits, PROTOCOL, Start, fetch, solve};
-use ordin_plan::{Bound, Lock, Plan, Request, RoleVersions, Scope, Snapshot};
+use ordin_plan::{Bound, Lock, MAX_SIGNATURES, Plan, Request, RoleVersions, Scope, Snapshot};
 use ordin_store::{RefName, Store, Verity};
 
 use crate::asked::{self, AskError};
@@ -501,6 +501,7 @@ pub fn make(
     let solved = solve(&starting, &wanted, &opened, &candidates, &installed.lock)?;
     let checked = talk.check(&solved.fd)?;
     let lock = believed(&solved, &checked, &opened, &installed.lock)?;
+    let signatures = signatures(&checked, &lock)?;
     verifier
         .finish()
         .map_err(helper("ending the verify helper"))?;
@@ -542,6 +543,7 @@ pub fn make(
             }),
             _ => None,
         },
+        signatures,
         expires: now.saturating_add(LIFETIME),
     };
     planned(plan, &checked, &opened, opened_updates.as_ref())
@@ -794,6 +796,55 @@ fn believed(
         )));
     }
     Ok(lock)
+}
+
+/// The signatures of each package of `lock`, as the verify helper checked
+/// them: every package of the lock, once, and no other, each with from 1
+/// to [`MAX_SIGNATURES`] BLAKE3 digests, sorted, without duplicates.
+fn signatures(
+    checked: &verify::Checked,
+    lock: &Lock,
+) -> Result<BTreeMap<Digest, BTreeSet<Digest>>, RpcError> {
+    let names: BTreeMap<Digest, &PackageName> = lock
+        .packages
+        .iter()
+        .map(|p| (p.manifest, &p.name))
+        .collect();
+    let mut out = BTreeMap::new();
+    for package in &checked.packages {
+        let m = package.manifest;
+        if !names.contains_key(&m) {
+            return Err(malformed(format!(
+                "the verify helper checked {m}, which the lock doesn't hold"
+            )));
+        }
+        let count = package.signatures.len();
+        if !(1..=MAX_SIGNATURES).contains(&count) {
+            return Err(malformed(format!(
+                "the verify helper found {count} signatures of {m}, and a package has from 1 to {MAX_SIGNATURES}"
+            )));
+        }
+        if package
+            .signatures
+            .iter()
+            .any(|d| d.algorithm() != Algorithm::Blake3)
+            || !package.signatures.is_sorted_by(|a, b| a < b)
+        {
+            return Err(malformed(format!(
+                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+            )));
+        }
+        let digests: BTreeSet<Digest> = package.signatures.iter().copied().collect();
+        if out.insert(m, digests).is_some() {
+            return Err(malformed(format!("the verify helper checked {m} twice")));
+        }
+    }
+    if let Some((_, name)) = names.iter().find(|(m, _)| !out.contains_key(m)) {
+        return Err(malformed(format!(
+            "the verify helper didn't check {name}, which the lock holds"
+        )));
+    }
+    Ok(out)
 }
 
 // The server's tests make plans with the same fake helpers.

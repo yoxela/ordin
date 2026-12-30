@@ -54,6 +54,17 @@ fn lock(request: &[&str], packages: &[(&str, &str)], snapshot: Option<Snapshot>)
     }
 }
 
+/// The signatures the fake verify helper finds of the package whose
+/// manifest is `manifest`: two, sorted.
+pub(crate) fn signatures_of(manifest: Digest) -> Vec<Digest> {
+    let mut digests: Vec<Digest> = ["signature", "bundle"]
+        .iter()
+        .map(|kind| Digest::blake3(format!("the {kind} of {manifest}").as_bytes()))
+        .collect();
+    digests.sort();
+    digests
+}
+
 /// A SHA-256 digest, for `of`.
 fn sha256(of: &[u8]) -> Digest {
     Digest::new(Algorithm::Sha256, *Digest::blake3(of).bytes())
@@ -105,6 +116,9 @@ struct World {
     /// The lock the verify helper says it checked, if not the one handed.
     checked: Option<Digest>,
     signer: String,
+    /// What the verify helper says it checked, if not each package of the
+    /// lock with [`signatures_of`] its manifest.
+    checked_packages: Option<Vec<Signed>>,
     updates: Vec<Update>,
     /// Roles whose helper fails as it starts.
     failing: Vec<&'static str>,
@@ -138,6 +152,7 @@ impl World {
             solved_length: None,
             checked: None,
             signer: "release".to_owned(),
+            checked_packages: None,
             updates: Vec::new(),
             failing: Vec::new(),
             starts: Vec::new(),
@@ -295,16 +310,18 @@ impl Scripted {
                 let lock = world
                     .checked
                     .unwrap_or_else(|| Digest::blake3(&bytes_of(&fds[0])));
-                let packages = match &world.solved {
-                    Ok(l) => l
+                let packages = match (&world.checked_packages, &world.solved) {
+                    (Some(packages), _) => packages.clone(),
+                    (None, Ok(l)) => l
                         .packages
                         .iter()
                         .map(|p| Signed {
                             manifest: p.manifest,
                             signer: world.signer.clone(),
+                            signatures: signatures_of(p.manifest),
                         })
                         .collect(),
-                    Err(_) => Vec::new(),
+                    (None, Err(_)) => Vec::new(),
                 };
                 reply(&verify::Answer::Checked(Checked {
                     lock,
@@ -551,6 +568,15 @@ fn a_plan_is_the_lock_the_helpers_found_and_checked_bound_to_what_it_starts_from
     assert_eq!(plan.expires, NOW + LIFETIME);
     assert_eq!(made.planned.signers.len(), 3);
     assert!(made.planned.signers.iter().all(|s| s.signer == "release"));
+    // Each package's signatures, as the verify helper found them.
+    let signed: BTreeMap<Digest, BTreeSet<Digest>> = plan
+        .lock
+        .packages
+        .iter()
+        .map(|p| (p.manifest, signatures_of(p.manifest).into_iter().collect()))
+        .collect();
+    assert_eq!(plan.signatures, signed);
+    assert!(plan.signatures.values().all(|s| s.len() == 2));
     assert!(made.planned.updates.is_empty());
     assert!(made.planned.passed_over.is_empty());
 
@@ -889,6 +915,106 @@ fn a_helper_that_says_what_isnt_so_is_not_believed() {
         "isn't the name of a package",
     );
     system.world().updates.clear();
+
+    // Signatures of packages the lock doesn't hold, of only some it does,
+    // of one twice, or too few, too many, out of order or not BLAKE3.
+    let solved = system.world().solved.clone().unwrap();
+    let signed = |p: &Package, signatures: Vec<Digest>| Signed {
+        manifest: p.manifest,
+        signer: "release".to_owned(),
+        signatures,
+    };
+    let fair: Vec<Signed> = solved
+        .packages
+        .iter()
+        .map(|p| signed(p, signatures_of(p.manifest)))
+        .collect();
+    let first = &solved.packages[0];
+    let mut stranger = fair.clone();
+    stranger.push(Signed {
+        manifest: Digest::blake3(b"stranger"),
+        ..fair[0].clone()
+    });
+    let mut twice = fair.clone();
+    twice.push(fair[0].clone());
+    let mut reversed = fair.clone();
+    reversed[0].signatures.reverse();
+    let mut doubled = fair.clone();
+    doubled[0].signatures[1] = doubled[0].signatures[0];
+    let mut sha = fair.clone();
+    sha[0].signatures[0] = sha256(b"signature");
+    sha[0].signatures.sort();
+    let many: Vec<Digest> = {
+        let mut d: Vec<Digest> = (0..=ordin_plan::MAX_SIGNATURES)
+            .map(|i| Digest::blake3(&i.to_le_bytes()))
+            .collect();
+        d.sort();
+        d
+    };
+    let mut too_many = fair.clone();
+    too_many[0].signatures = many.clone();
+    let mut as_many = fair.clone();
+    as_many[0].signatures = many[..ordin_plan::MAX_SIGNATURES].to_vec();
+    let mut none = fair.clone();
+    none[0].signatures.clear();
+    let m = first.manifest;
+    for (packages, says) in [
+        (
+            stranger,
+            format!(
+                "the verify helper checked {}, which the lock doesn't hold",
+                Digest::blake3(b"stranger")
+            ),
+        ),
+        (
+            fair[1..].to_vec(),
+            format!(
+                "the verify helper didn't check {}, which the lock holds",
+                first.name
+            ),
+        ),
+        (twice, format!("the verify helper checked {m} twice")),
+        (
+            none,
+            format!(
+                "the verify helper found 0 signatures of {m}, and a package has from 1 to {}",
+                ordin_plan::MAX_SIGNATURES
+            ),
+        ),
+        (
+            too_many,
+            format!(
+                "the verify helper found {} signatures of {m}, and a package has from 1 to {}",
+                ordin_plan::MAX_SIGNATURES + 1,
+                ordin_plan::MAX_SIGNATURES
+            ),
+        ),
+        (
+            reversed,
+            format!(
+                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+            ),
+        ),
+        (
+            doubled,
+            format!(
+                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+            ),
+        ),
+        (
+            sha,
+            format!(
+                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+            ),
+        ),
+    ] {
+        system.world().checked_packages = Some(packages);
+        system.fails(&install(&["nginx"]), ErrorKind::Failed, &says);
+    }
+    system.world().checked_packages = Some(as_many);
+    let made = system.plan(&install(&["nginx"])).unwrap();
+    assert_eq!(made.plan.signatures[&m].len(), ordin_plan::MAX_SIGNATURES);
+    system.world().checked_packages = None;
 
     system.world().signer = "re\x07lease".to_owned();
     let made = system.plan(&install(&["nginx"])).unwrap();
