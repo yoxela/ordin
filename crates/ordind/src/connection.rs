@@ -17,8 +17,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use ordin_api::{
-    Call, ErrorKind, Gc, Job, JobId, Jobs, MAX_REQUEST, Plan, Planned, Request, RpcError, State,
-    Version, error_line, reply_line, update_line,
+    Apply, Call, ErrorKind, Gc, Job, JobId, Jobs, MAX_REQUEST, Plan, Planned, Request, RpcError,
+    State, Version, error_line, reply_line, update_line,
 };
 use ordin_polkit::{Answer, Error as PolkitError, Question, Subject};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -28,7 +28,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::limits::Caller;
 use crate::server::Shared;
-use crate::{plan, system};
+use crate::{apply, plan, system};
 
 /// How much is read at once.
 const CHUNK: usize = 4096;
@@ -274,6 +274,13 @@ impl Connection<'_> {
                 let made = self.plan(change).await;
                 made.and_then(|p| reply_line(&id, &p))
             }
+            Call::Apply(params) => match self.apply(&call, params).await {
+                Ok((job, started)) => {
+                    self.follow(job, &started).await?;
+                    reply_line(&id, &started)
+                }
+                Err(e) => Err(e),
+            },
             Call::Gc(params) => match self.gc(&call, params).await {
                 Ok((job, started)) => {
                     self.follow(job, &started).await?;
@@ -476,6 +483,65 @@ impl Connection<'_> {
         made.map(|m| m.planned)
     }
 
+    /// Starts applying a plan, once it is found applicable and the caller
+    /// allowed: it is checked first, so that nobody gives a password for a
+    /// plan that can't be applied. The plan is forgotten as its job starts,
+    /// and kept again only if none could start. Returns the job, as
+    /// [`gc`](Self::gc) does.
+    async fn apply(
+        &mut self,
+        call: &Call,
+        params: Apply,
+    ) -> Result<(watch::Receiver<Job>, Job), RpcError> {
+        let stopped = |_| {
+            RpcError::new(
+                ErrorKind::Internal,
+                "checking the plan stopped unexpectedly",
+            )
+        };
+        let shared = Arc::clone(self.shared);
+        let digest = params.plan;
+        tokio::task::spawn_blocking(move || {
+            let config = &shared.config;
+            apply::check(applying(config), &shared.plans, &digest, plan::now())
+        })
+        .await
+        .map_err(stopped)??;
+        self.allowed(call).await?;
+        let now = plan::now();
+        let plan = self
+            .shared
+            .plans
+            .take(&digest, now)
+            .ok_or_else(|| apply::no_plan(&digest))?;
+        let (running, mut job) =
+            match self
+                .shared
+                .jobs
+                .start(new_job_id()?, self.caller.uid, call.method())
+            {
+                Ok(started) => started,
+                Err(e) => {
+                    self.shared.plans.keep(digest, plan, now);
+                    return Err(e);
+                }
+            };
+        tracing::info!(
+            job = %running.id(),
+            uid = self.caller.uid,
+            pid = self.caller.pid,
+            plan = %digest,
+            "{} started",
+            call.method()
+        );
+        let started = job.borrow_and_update().clone();
+        let shared = Arc::clone(self.shared);
+        tokio::task::spawn_blocking(move || {
+            apply::run(applying(&shared.config), digest, &plan, running);
+        });
+        Ok((job, started))
+    }
+
     /// Starts a collection. Returns its job, and how that was before any
     /// work began: the work may be over before the client is answered.
     async fn gc(
@@ -484,15 +550,10 @@ impl Connection<'_> {
         params: Gc,
     ) -> Result<(watch::Receiver<Job>, Job), RpcError> {
         self.allowed(call).await?;
-        let mut id = [0; 16];
-        rustix::rand::getrandom(&mut id, rustix::rand::GetRandomFlags::empty())
-            .ok()
-            .filter(|n| *n == id.len())
-            .ok_or_else(|| RpcError::new(ErrorKind::Internal, "the kernel gave no random bytes"))?;
         let (running, mut job) =
             self.shared
                 .jobs
-                .start(JobId::from_bytes(id), self.caller.uid, call.method())?;
+                .start(new_job_id()?, self.caller.uid, call.method())?;
         tracing::info!(
             job = %running.id(),
             uid = self.caller.uid,
@@ -505,5 +566,25 @@ impl Connection<'_> {
         let root = self.shared.config.root.clone();
         tokio::task::spawn_blocking(move || system::gc(&root, params, running));
         Ok((job, started))
+    }
+}
+
+/// A new job's ID: random, so that nobody can guess another's.
+fn new_job_id() -> Result<JobId, RpcError> {
+    let mut id = [0; 16];
+    rustix::rand::getrandom(&mut id, rustix::rand::GetRandomFlags::empty())
+        .ok()
+        .filter(|n| *n == id.len())
+        .ok_or_else(|| RpcError::new(ErrorKind::Internal, "the kernel gave no random bytes"))?;
+    Ok(JobId::from_bytes(id))
+}
+
+/// How `config` applies plans.
+fn applying(config: &crate::server::Config) -> apply::Applying<'_> {
+    apply::Applying {
+        roles: &*config.roles,
+        root: &config.root,
+        me: config.me,
+        verity: config.verity,
     }
 }

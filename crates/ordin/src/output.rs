@@ -36,7 +36,7 @@ use crate::resolve::{OfRepository, Origin, Outcome, Resolution};
 use crate::sign::{By, Signed};
 use crate::unpack::Unpacked;
 use crate::verify::{Report as Verification, Signer, Verdict};
-use ordin_api::{Collected, Job, State};
+use ordin_api::{Collected, Job, Staged, State};
 use ordin_store::{Finding as StoreFinding, Problem, Verification as StoreCheck};
 
 fn text(s: impl ToString) -> Value {
@@ -340,6 +340,35 @@ fn gc_value(c: &Collected) -> Value {
     ])
 }
 
+/// What `v1.apply`'s job staged, for people.
+pub fn staged_text(s: &Staged) -> String {
+    format!(
+        "staged generation {}, from plan {}
+took {} from the repository, and added {}, {}
+",
+        s.generation,
+        s.plan,
+        if s.packages == 1 {
+            "1 package".to_owned()
+        } else {
+            format!("{} packages", s.packages)
+        },
+        objects(s.files, "file"),
+        show::size(s.bytes)
+    )
+}
+
+fn staged_value(s: &Staged) -> Value {
+    object([
+        ("bytes", int(s.bytes)),
+        ("files", int(s.files)),
+        ("generation", int(s.generation)),
+        ("packages", int(s.packages)),
+        ("plan", text(s.plan)),
+        ("record", text(s.record)),
+    ])
+}
+
 /// One side of a package's change, for people: its version, then its
 /// machine and facets.
 fn side(s: &ordin_plan::Side) -> String {
@@ -463,6 +492,7 @@ pub fn job_text(j: &Job) -> String {
     let mut out = format!("job {}\n", job_line(j));
     match &j.result {
         Some(ordin_api::JobResult::Gc(c)) => out.push_str(&gc_text(c)),
+        Some(ordin_api::JobResult::Apply(a)) => out.push_str(&staged_text(a)),
         Some(ordin_api::JobResult::Other(_)) => {
             out.push_str("its result is of a kind this version of ordin doesn't know\n");
         }
@@ -489,6 +519,7 @@ fn job_value(j: &Job) -> Value {
     let opt_text = |t: &Option<String>| t.as_ref().map_or(Value::Null, text);
     let result = match &j.result {
         Some(ordin_api::JobResult::Gc(c)) => object([("gc", gc_value(c))]),
+        Some(ordin_api::JobResult::Apply(a)) => object([("apply", staged_value(a))]),
         Some(ordin_api::JobResult::Other(other)) => serde_json::to_string(other)
             .ok()
             .and_then(|t| json::parse(&t).ok())
@@ -1220,6 +1251,27 @@ pub fn print_failure(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_staged_is_counted_in_words() {
+        let plan = ordin_core::Digest::blake3(b"a plan");
+        let staged = |packages, files| Staged {
+            plan,
+            generation: 2,
+            record: ordin_core::Digest::blake3(b"a record"),
+            packages,
+            files,
+            bytes: 0,
+        };
+        assert_eq!(
+            staged_text(&staged(2, 1)),
+            format!(
+                "staged generation 2, from plan {plan}\n\
+                 took 2 packages from the repository, and added 1 file object, 0 B\n"
+            )
+        );
+        assert!(staged_text(&staged(0, 0)).contains("took 0 packages"));
+    }
 
     /// A plan from generation 2 that changes nothing, bound to a
     /// repository and its updates repository.

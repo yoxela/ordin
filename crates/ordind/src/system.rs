@@ -118,6 +118,7 @@ pub fn details(call: &Call) -> Vec<(&'static str, String)> {
             ("keep", keep(*params).to_string()),
             ("dry_run", params.dry_run.to_string()),
         ],
+        Call::Apply(params) => vec![("plan", params.plan.to_string())],
         Call::Version
         | Call::Plan(_)
         | Call::Status
@@ -170,3 +171,6 @@ pub fn gc(root: &Path, params: Gc, running: Running) {
     };
     running.end(end);
 }
+
+#[cfg(test)]
+mod tests;

@@ -325,6 +325,35 @@ fn the_lock_is_shared_or_exclusive() {
 }
 
 #[test]
+fn an_exclusive_store_is_had_without_waiting_only_if_nobody_holds_the_lock() {
+    let s = setup();
+    let probe = sys::open(
+        s.path.join("lock"),
+        OFlags::RDWR | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap();
+    // Held shared by someone else, it isn't had, and the other keeps it.
+    sys::flock(&probe, FlockOperation::NonBlockingLockShared).unwrap();
+    assert!(s.store.try_exclusive().unwrap().is_none());
+    sys::flock(&probe, FlockOperation::Unlock).unwrap();
+    {
+        let held = s.store.try_exclusive().unwrap().unwrap();
+        assert!(std::ptr::eq(held.store(), &s.store));
+        assert_eq!(
+            sys::flock(&probe, FlockOperation::NonBlockingLockShared),
+            Err(Errno::WOULDBLOCK)
+        );
+        // Not twice.
+        assert!(s.store.try_exclusive().unwrap().is_none());
+    }
+    sys::flock(&probe, FlockOperation::NonBlockingLockExclusive).unwrap();
+    sys::flock(&probe, FlockOperation::Unlock).unwrap();
+    fs::remove_file(s.path.join("lock")).unwrap();
+    assert!(s.store.try_exclusive().is_err());
+}
+
+#[test]
 fn an_exclusive_store_numbers_and_moves_refs_under_one_lock() {
     let s = setup();
     let probe = sys::open(

@@ -104,6 +104,22 @@ fn whoever_polkit_allows_may_change_the_system() {
 }
 
 #[test]
+fn nobody_is_asked_for_a_password_for_a_plan_that_cant_be_applied() {
+    let Some(a) = asking(|_| YES, |_| {}) else {
+        return;
+    };
+    let mut c = a.d.connect();
+    let digest = ordin_core::Digest::blake3(b"no plan");
+    let e = c.error(
+        "v1.apply",
+        &json!({"plan": digest.to_string(), "interactive": true}),
+    );
+    assert_eq!(e["data"]["kind"], "no_such_plan");
+    assert_eq!(a.polkit.rest(), []);
+    a.untouched();
+}
+
+#[test]
 fn whatever_isnt_a_yes_is_a_no() {
     for (reply, message) in [
         (NO, "polkit doesn't let you call v1.gc"),

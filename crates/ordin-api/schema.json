@@ -337,6 +337,48 @@
               }
             }
           }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 16
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "no_such_plan"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 17
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "plan_stale"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": 18
+            },
+            "data": {
+              "properties": {
+                "kind": {
+                  "const": "already_staged"
+                }
+              }
+            }
+          }
         }
       ],
       "properties": {
@@ -580,6 +622,19 @@
             "gc"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A plan applied: the generation it staged.",
+          "properties": {
+            "apply": {
+              "$ref": "#/$defs/Staged"
+            }
+          },
+          "required": [
+            "apply"
+          ],
+          "type": "object"
         }
       ],
       "description": "What a finished job did, under the name of what it was."
@@ -790,6 +845,9 @@
               "$ref": "#/$defs/v1.plan.result"
             },
             {
+              "$ref": "#/$defs/v1.apply.result"
+            },
+            {
               "$ref": "#/$defs/v1.job.list.result"
             },
             {
@@ -937,6 +995,30 @@
               "const": "2.0"
             },
             "method": {
+              "const": "v1.apply"
+            },
+            "params": {
+              "$ref": "#/$defs/v1.apply.params"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Id"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
               "const": "v1.job.list"
             },
             "params": {
@@ -1016,6 +1098,54 @@
       "required": [
         "manifest",
         "signer"
+      ],
+      "type": "object"
+    },
+    "Staged": {
+      "description": "What `v1.apply`'s job did: the generation it staged, and what it took\ninto the store for it.",
+      "properties": {
+        "bytes": {
+          "description": "How many bytes those files hold.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "description": "How many file objects were added.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "description": "The generation's number, which `refs/staged` names.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packages": {
+          "description": "How many packages were taken from the repository: those the store\ndidn't hold whole.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plan": {
+          "description": "The plan applied.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "record": {
+          "description": "The BLAKE3 digest of its record.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan",
+        "generation",
+        "record",
+        "packages",
+        "files",
+        "bytes"
       ],
       "type": "object"
     },
@@ -1118,6 +1248,29 @@
         "methods"
       ],
       "type": "object"
+    },
+    "v1.apply.params": {
+      "additionalProperties": false,
+      "description": "`v1.apply`'s parameters.",
+      "properties": {
+        "interactive": {
+          "default": false,
+          "description": "Whether a person is there who can be asked for a password.",
+          "type": "boolean"
+        },
+        "plan": {
+          "description": "The plan to apply, by the digest `v1.plan` gave: the daemon applies\nonly a plan it made, once, before it expires.",
+          "pattern": "^(blake3|sha256):[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "type": "object"
+    },
+    "v1.apply.result": {
+      "$ref": "#/$defs/Job"
     },
     "v1.gc.params": {
       "additionalProperties": false,

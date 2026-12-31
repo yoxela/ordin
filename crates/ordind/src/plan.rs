@@ -56,7 +56,10 @@ pub const LIFETIME: i64 = 60 * 60;
 pub const MAX_PLANS: usize = 32;
 
 /// Where the store is below a system's root.
-const STORE: &str = "var/lib/ordin";
+pub(crate) const STORE: &str = "var/lib/ordin";
+
+/// How long each helper making a plan may take.
+const PLAN_TIME_LIMIT: std::time::Duration = ordin_helper_api::TIME_LIMIT;
 
 /// A plan made, as kept and as answered.
 #[derive(Debug)]
@@ -98,6 +101,26 @@ impl Plans {
         }
     }
 
+    /// The plan `digest`, if it is kept and hasn't expired at `now`. It is
+    /// forgotten: a plan is applied once.
+    pub fn take(&self, digest: &Digest, now: i64) -> Option<Plan> {
+        let mut plans = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plans.remove(digest).filter(|p| !p.expired(now))
+    }
+
+    /// The plan `digest`, if it is kept and hasn't expired at `now`, still
+    /// kept.
+    pub fn get(&self, digest: &Digest, now: i64) -> Option<Plan> {
+        let plans = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plans.get(digest).filter(|p| !p.expired(now)).cloned()
+    }
+
     /// The identities of the plans kept, and when each expires.
     #[cfg(test)]
     pub fn kept(&self) -> Vec<(Digest, i64)> {
@@ -117,7 +140,7 @@ pub fn now() -> i64 {
 }
 
 /// An error with a message, of `kind`.
-fn error(kind: ErrorKind, message: impl Into<String>) -> RpcError {
+pub(crate) fn error(kind: ErrorKind, message: impl Into<String>) -> RpcError {
     RpcError::new(kind, message)
 }
 
@@ -136,12 +159,12 @@ pub fn printable(text: &str) -> String {
 }
 
 /// A helper's failure, for `what` it was doing.
-fn helper(what: &str) -> impl FnOnce(ordin_helper_api::Error) -> RpcError + '_ {
+pub(crate) fn helper(what: &str) -> impl FnOnce(ordin_helper_api::Error) -> RpcError + '_ {
     move |e| error(ErrorKind::Failed, printable(&format!("{what}: {e}")))
 }
 
 /// A helper said what it shouldn't.
-fn malformed(what: impl Into<String>) -> RpcError {
+pub(crate) fn malformed(what: impl Into<String>) -> RpcError {
     error(
         ErrorKind::Failed,
         printable(&format!("a helper answered wrongly: {}", what.into())),
@@ -150,7 +173,7 @@ fn malformed(what: impl Into<String>) -> RpcError {
 
 /// What can't be read or kept, for `misconfigured`, an error in what the
 /// administrator wrote.
-fn input(misconfigured: bool) -> impl FnOnce(InputError) -> RpcError {
+pub(crate) fn input(misconfigured: bool) -> impl FnOnce(InputError) -> RpcError {
     move |e| {
         let kind = if misconfigured {
             ErrorKind::Misconfigured
@@ -162,7 +185,7 @@ fn input(misconfigured: bool) -> impl FnOnce(InputError) -> RpcError {
 }
 
 /// What a request can't ask.
-fn refused(e: AskError) -> RpcError {
+pub(crate) fn refused(e: AskError) -> RpcError {
     let kind = match e {
         AskError::NotInstalled(_) => ErrorKind::NotInstalled,
         AskError::Expression { .. } | AskError::Nothing(_) => ErrorKind::InvalidParams,
@@ -210,7 +233,7 @@ fn installed(root: &Path) -> Result<Installed, RpcError> {
 }
 
 /// A memfd holding `bytes`, sealed.
-fn holding(bytes: &[u8]) -> Result<OwnedFd, RpcError> {
+pub(crate) fn holding(bytes: &[u8]) -> Result<OwnedFd, RpcError> {
     let fd = verify::memfd().map_err(helper("making a memfd"))?;
     let mut file = File::from(fd);
     file.write_all(bytes)
@@ -253,7 +276,7 @@ fn empty(count: usize) -> Result<Vec<OwnedFd>, RpcError> {
 /// Seals `fd`, which a helper wrote, so that it can change it no more,
 /// and checks it holds `length` bytes, as the helper said, and no more
 /// than `max`.
-fn written(fd: &OwnedFd, length: u64, max: u64, what: &str) -> Result<(), RpcError> {
+pub(crate) fn written(fd: &OwnedFd, length: u64, max: u64, what: &str) -> Result<(), RpcError> {
     verify::seal(fd).map_err(helper("sealing what a helper wrote"))?;
     let stat = rustix::fs::fstat(fd)
         .map_err(|e| error(ErrorKind::Failed, format!("reading {what}'s length: {e}")))?;
@@ -284,15 +307,17 @@ fn contents(fd: &OwnedFd, length: u64, what: &str) -> Result<Vec<u8>, RpcError> 
     Ok(bytes)
 }
 
-/// How a helper runs: as the helpers' user, within the default limits.
-struct Starting<'a> {
-    roles: &'a dyn Roles,
-    user: Option<(u32, u32)>,
+/// How a helper runs: as the helpers' user, within the default limits,
+/// for at most `time`.
+pub(crate) struct Starting<'a> {
+    pub(crate) roles: &'a dyn Roles,
+    pub(crate) user: Option<(u32, u32)>,
+    pub(crate) time: std::time::Duration,
 }
 
 impl Starting<'_> {
     /// Starts the role `role`, confined as `confinement`, handed `fds`.
-    fn start(
+    pub(crate) fn start(
         &self,
         role: &str,
         confinement: Confinement,
@@ -307,14 +332,14 @@ impl Starting<'_> {
         };
         let started = self
             .roles
-            .start(self.user, &start, fds)
+            .start(self.user, &start, fds, self.time)
             .map_err(helper(&format!("starting the {role} helper")))?;
         Ok(Running::new(started))
     }
 
     /// A fetch helper for `mirrors`, reached on `ports`, telling the first
     /// `login`, if there is one.
-    fn fetch(
+    pub(crate) fn fetch(
         &self,
         mirrors: Vec<String>,
         ports: Vec<u16>,
@@ -340,14 +365,16 @@ impl Starting<'_> {
 }
 
 /// A repository's URL, then its mirrors'.
-fn mirrors(url: &str, mirrors: &[String]) -> Vec<String> {
+pub(crate) fn mirrors(url: &str, mirrors: &[String]) -> Vec<String> {
     std::iter::once(url.to_owned())
         .chain(mirrors.iter().cloned())
         .collect()
 }
 
 /// The names of a kept state, and memfds holding its files.
-fn handed(state: Option<&crate::trusted::State>) -> Result<(Vec<String>, Vec<OwnedFd>), RpcError> {
+pub(crate) fn handed(
+    state: Option<&crate::trusted::State>,
+) -> Result<(Vec<String>, Vec<OwnedFd>), RpcError> {
     let mut names = Vec::new();
     let mut fds = Vec::new();
     for (name, file) in state.map(|s| s.files.as_slice()).unwrap_or_default() {
@@ -368,7 +395,7 @@ fn versions(v: &verify::Versions) -> RoleVersions {
 }
 
 /// The snapshot a verify helper opened.
-fn snapshot(current: &Current) -> Snapshot {
+pub(crate) fn snapshot(current: &Current) -> Snapshot {
     Snapshot {
         name: current.snapshot.clone(),
         index: current.index,
@@ -410,7 +437,10 @@ fn keep(
 
 /// Refuses an opened repository whose role versions are lower than those
 /// kept for it.
-fn not_back(kept: Option<&crate::trusted::State>, opened: &Current) -> Result<(), RpcError> {
+pub(crate) fn not_back(
+    kept: Option<&crate::trusted::State>,
+    opened: &Current,
+) -> Result<(), RpcError> {
     match kept {
         Some(kept) => check_versions(&kept.versions, &opened.versions)
             .map_err(|e| error(ErrorKind::RolledBack, e.to_string())),
@@ -446,7 +476,11 @@ pub fn make(
         None => None,
     };
     let scratch = helpers::scratch(&top, me, user).map_err(input(false))?;
-    let starting = Starting { roles, user };
+    let starting = Starting {
+        roles,
+        user,
+        time: PLAN_TIME_LIMIT,
+    };
 
     // The verify helper, with the trusted state.
     let (names, mut fds) = handed(kept.as_ref())?;
@@ -501,7 +535,7 @@ pub fn make(
     let solved = solve(&starting, &wanted, &opened, &candidates, &installed.lock)?;
     let checked = talk.check(&solved.fd)?;
     let lock = believed(&solved, &checked, &opened, &installed.lock)?;
-    let signatures = signatures(&checked, &lock)?;
+    let signatures = signatures(&checked.packages, &lock)?;
     verifier
         .finish()
         .map_err(helper("ending the verify helper"))?;
@@ -798,11 +832,12 @@ fn believed(
     Ok(lock)
 }
 
-/// The signatures of each package of `lock`, as the verify helper checked
-/// them: every package of the lock, once, and no other, each with from 1
-/// to [`MAX_SIGNATURES`] BLAKE3 digests, sorted, without duplicates.
-fn signatures(
-    checked: &verify::Checked,
+/// The signatures of each package of `lock`, as a helper checked them,
+/// `checked`: every package of the lock, once, and no other, each with
+/// from 1 to [`MAX_SIGNATURES`] BLAKE3 digests, sorted, without
+/// duplicates.
+pub(crate) fn signatures(
+    checked: &[verify::Signed],
     lock: &Lock,
 ) -> Result<BTreeMap<Digest, BTreeSet<Digest>>, RpcError> {
     let names: BTreeMap<Digest, &PackageName> = lock
@@ -811,17 +846,17 @@ fn signatures(
         .map(|p| (p.manifest, &p.name))
         .collect();
     let mut out = BTreeMap::new();
-    for package in &checked.packages {
+    for package in checked {
         let m = package.manifest;
         if !names.contains_key(&m) {
             return Err(malformed(format!(
-                "the verify helper checked {m}, which the lock doesn't hold"
+                "the helper checked {m}, which the lock doesn't hold"
             )));
         }
         let count = package.signatures.len();
         if !(1..=MAX_SIGNATURES).contains(&count) {
             return Err(malformed(format!(
-                "the verify helper found {count} signatures of {m}, and a package has from 1 to {MAX_SIGNATURES}"
+                "the helper found {count} signatures of {m}, and a package has from 1 to {MAX_SIGNATURES}"
             )));
         }
         if package
@@ -831,17 +866,17 @@ fn signatures(
             || !package.signatures.is_sorted_by(|a, b| a < b)
         {
             return Err(malformed(format!(
-                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+                "the helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
             )));
         }
         let digests: BTreeSet<Digest> = package.signatures.iter().copied().collect();
         if out.insert(m, digests).is_some() {
-            return Err(malformed(format!("the verify helper checked {m} twice")));
+            return Err(malformed(format!("the helper checked {m} twice")));
         }
     }
     if let Some((_, name)) = names.iter().find(|(m, _)| !out.contains_key(m)) {
         return Err(malformed(format!(
-            "the verify helper didn't check {name}, which the lock holds"
+            "the helper didn't check {name}, which the lock holds"
         )));
     }
     Ok(out)

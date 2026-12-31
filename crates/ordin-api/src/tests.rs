@@ -8,6 +8,9 @@ use super::*;
 
 const JOB: &str = "000102030405060708090a0b0c0d0eff";
 
+/// A plan's digest.
+const PLAN: &str = "blake3:0000000000000000000000000000000000000000000000000000000000000001";
+
 fn job_id() -> JobId {
     JOB.parse().unwrap()
 }
@@ -77,6 +80,22 @@ fn every_method_is_read_with_its_parameters() {
             json!({"update": []}),
             Call::Plan(Plan::Update(Vec::new())),
         ),
+        (
+            "v1.apply",
+            json!({"plan": PLAN}),
+            Call::Apply(Apply {
+                plan: PLAN.parse().unwrap(),
+                interactive: false,
+            }),
+        ),
+        (
+            "v1.apply",
+            json!({"plan": PLAN, "interactive": true}),
+            Call::Apply(Apply {
+                plan: PLAN.parse().unwrap(),
+                interactive: true,
+            }),
+        ),
         ("v1.job.list", json!({}), Call::JobList),
         ("v1.job.watch", json!({"job": JOB}), Call::JobWatch(named)),
         ("v1.job.cancel", json!({"job": JOB}), Call::JobCancel(named)),
@@ -89,10 +108,14 @@ fn every_method_is_read_with_its_parameters() {
         assert_eq!(call.method(), method);
         assert!(Call::METHODS.contains(&method));
         // What changes the system needs an action, and the rest has none.
-        let action = (method == "v1.gc").then_some("com.ordinpm.gc");
+        let action = match method {
+            "v1.gc" => Some("com.ordinpm.gc"),
+            "v1.apply" => Some("com.ordinpm.apply"),
+            _ => None,
+        };
         assert_eq!(call.action(), action, "{method}");
         assert!(action.is_none_or(|a| Call::ACTIONS.contains(&a)));
-        assert_eq!(call.interactive(), params == json!({"interactive": true}));
+        assert_eq!(call.interactive(), params["interactive"] == json!(true));
         // What a client writes reads back the same.
         let line = request.line().unwrap();
         assert_eq!(parse(line.trim_end()).unwrap(), request);
@@ -296,6 +319,9 @@ fn error_codes_and_names_are_fixed_and_distinct() {
             (13, "still_needed"),
             (14, "misconfigured"),
             (15, "rolled_back"),
+            (16, "no_such_plan"),
+            (17, "plan_stale"),
+            (18, "already_staged"),
         ]
     );
 }

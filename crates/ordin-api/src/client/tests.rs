@@ -177,6 +177,36 @@ fn what_it_doesnt_know_is_ignored() {
 }
 
 #[test]
+fn a_plan_is_applied_by_its_digest_and_followed_as_a_job() {
+    let plan = ordin_core::Digest::blake3(b"a plan");
+    let fake = Fake::new(vec![part(move |mut p| {
+        let asked = p.asked();
+        assert_eq!(asked["method"], "v1.apply");
+        assert_eq!(
+            asked["params"],
+            json!({"plan": plan.to_string(), "interactive": true})
+        );
+        let id = Id::Number(1);
+        p.say(
+            crate::reply_line(&id, &job(State::Running))
+                .unwrap()
+                .trim_end(),
+        );
+        p.update(&job(State::Done));
+    })]);
+    let mut c = fake.client();
+    let started = c
+        .apply(Apply {
+            plan,
+            interactive: true,
+        })
+        .unwrap();
+    assert_eq!(started.state, State::Running);
+    assert_eq!(c.follow(started.job, |_| {}).unwrap(), job(State::Done));
+    fake.done();
+}
+
+#[test]
 fn updates_that_come_before_an_answer_arent_lost() {
     let fake = Fake::new(vec![part(|mut p| {
         p.answer("v1.gc", &json!(job(State::Running)));

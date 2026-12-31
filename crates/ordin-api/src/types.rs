@@ -109,6 +109,28 @@ pub struct Collected {
     pub removed: Vec<u64>,
 }
 
+/// What `v1.apply`'s job did: the generation it staged, and what it took
+/// into the store for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Staged {
+    /// The plan applied.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
+    pub plan: Digest,
+    /// The generation's number, which `refs/staged` names.
+    pub generation: u64,
+    /// The BLAKE3 digest of its record.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
+    pub record: Digest,
+    /// How many packages were taken from the repository: those the store
+    /// didn't hold whole.
+    pub packages: u64,
+    /// How many file objects were added.
+    pub files: u64,
+    /// How many bytes those files hold.
+    pub bytes: u64,
+}
+
 /// `v1.plan`'s result: a plan, which the daemon keeps for an hour, and
 /// what was found in making it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +278,8 @@ pub enum State {
 pub enum JobResult {
     /// A collection.
     Gc(Collected),
+    /// A plan applied: the generation it staged.
+    Apply(Staged),
     /// Something this version doesn't know, as the daemon sent it. The
     /// daemon itself never makes one.
     #[serde(untagged)]

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Call, ErrorKind, Gc, Id, Job, JobId, Jobs, List, MAX_REPLY, Message, Named, NotAMessage,
+    Apply, Call, ErrorKind, Gc, Id, Job, JobId, Jobs, List, MAX_REPLY, Message, Named, NotAMessage,
     Packages, Plan, Planned, Request, RpcError, SOCKET, State, Status, Version,
 };
 
@@ -185,6 +185,16 @@ impl Client {
     /// As [`Client::version`].
     pub fn plan(&mut self, change: Plan) -> Result<Planned, ClientError> {
         self.call(Call::Plan(change))
+    }
+
+    /// `v1.apply`: starts staging the generation the plan `how` names, and
+    /// returns the job that does it. [`Client::follow`] waits for its end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::version`].
+    pub fn apply(&mut self, how: Apply) -> Result<Job, ClientError> {
+        self.call(Call::Apply(how)).map(|job| self.note(job))
     }
 
     /// `v1.job.list`: the jobs the caller may see, oldest first.

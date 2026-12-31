@@ -18,8 +18,8 @@ use serde_json::{Map, Value, json};
 
 use crate::request::Nothing;
 use crate::{
-    Call, ErrorKind, Gc, Id, JOB_UPDATE, Job, JobId, Jobs, List, Named, Packages, Plan, Planned,
-    RpcError, Status, Version,
+    Apply, Call, ErrorKind, Gc, Id, JOB_UPDATE, Job, JobId, Jobs, List, Named, Packages, Plan,
+    Planned, RpcError, Status, Version,
 };
 
 mod check;
@@ -113,6 +113,7 @@ fn schema() -> Value {
             "v1.list" => (whole::<List>(&mut asks), shared::<Packages>(&mut says)),
             "v1.gc" => (whole::<Gc>(&mut asks), shared::<Job>(&mut says)),
             "v1.plan" => (whole::<Plan>(&mut asks), shared::<Planned>(&mut says)),
+            "v1.apply" => (whole::<Apply>(&mut asks), shared::<Job>(&mut says)),
             "v1.job.list" => (whole::<Nothing>(&mut asks), shared::<Jobs>(&mut says)),
             "v1.job.watch" | "v1.job.cancel" => {
                 (whole::<Named>(&mut asks), shared::<Job>(&mut says))

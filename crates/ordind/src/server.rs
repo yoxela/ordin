@@ -36,6 +36,8 @@ pub struct Config {
     pub keep_jobs: Duration,
     /// The user the daemon runs as.
     pub me: u32,
+    /// Whether the store must have fs-verity on what is added to it.
+    pub verity: ordin_store::Verity,
     /// Its limits.
     pub limits: Limits,
     /// Who says what callers other than root may change.

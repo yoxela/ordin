@@ -124,6 +124,8 @@ struct World {
     failing: Vec<&'static str>,
     // What happened.
     starts: Vec<HelperStart>,
+    /// How long each helper was given.
+    times: Vec<std::time::Duration>,
     verify_setup: Option<verify::Setup>,
     handed_state: Vec<Vec<u8>>,
     fetch_setups: Vec<(fetch::Setup, usize)>,
@@ -156,6 +158,7 @@ impl World {
             updates: Vec::new(),
             failing: Vec::new(),
             starts: Vec::new(),
+            times: Vec::new(),
             verify_setup: None,
             handed_state: Vec::new(),
             fetch_setups: Vec::new(),
@@ -183,6 +186,12 @@ impl Fakes {
             Some(snapshot),
         ));
         Self(Arc::new(Mutex::new(world)))
+    }
+
+    /// These helpers, but `role`'s fails as it starts.
+    pub(crate) fn refusing(self, role: &'static str) -> Self {
+        self.world().failing.push(role);
+        self
     }
 
     fn world(&self) -> MutexGuard<'_, World> {
@@ -413,8 +422,10 @@ impl Roles for Fakes {
         user: Option<(u32, u32)>,
         start: &Start,
         fds: &[BorrowedFd<'_>],
+        time: std::time::Duration,
     ) -> Result<Box<dyn Started>, Error> {
         let mut world = self.world();
+        world.times.push(time);
         assert_eq!(start.protocol, PROTOCOL);
         assert_eq!(start.limits, Limits::default());
         assert_eq!(usize::try_from(start.fds).unwrap(), fds.len());
@@ -587,6 +598,8 @@ fn a_plan_is_the_lock_the_helpers_found_and_checked_bound_to_what_it_starts_from
         .map(|(role, _, _, fds)| (role.as_str(), *fds))
         .collect();
     assert_eq!(kinds, [("verify", 1), ("fetch", 0), ("solve", 0)]);
+    // Each as long as a helper may take by default.
+    assert_eq!(world.times, [ordin_helper_api::TIME_LIMIT; 3]);
     assert!(world.starts.iter().all(|s| s.2 == helpers_user()));
     assert_eq!(world.starts[0].1, Confinement::WriteInto);
     let Confinement::Network { ports, read } = &world.starts[1].1 else {
@@ -962,29 +975,29 @@ fn a_helper_that_says_what_isnt_so_is_not_believed() {
         (
             stranger,
             format!(
-                "the verify helper checked {}, which the lock doesn't hold",
+                "the helper checked {}, which the lock doesn't hold",
                 Digest::blake3(b"stranger")
             ),
         ),
         (
             fair[1..].to_vec(),
             format!(
-                "the verify helper didn't check {}, which the lock holds",
+                "the helper didn't check {}, which the lock holds",
                 first.name
             ),
         ),
-        (twice, format!("the verify helper checked {m} twice")),
+        (twice, format!("the helper checked {m} twice")),
         (
             none,
             format!(
-                "the verify helper found 0 signatures of {m}, and a package has from 1 to {}",
+                "the helper found 0 signatures of {m}, and a package has from 1 to {}",
                 ordin_plan::MAX_SIGNATURES
             ),
         ),
         (
             too_many,
             format!(
-                "the verify helper found {} signatures of {m}, and a package has from 1 to {}",
+                "the helper found {} signatures of {m}, and a package has from 1 to {}",
                 ordin_plan::MAX_SIGNATURES + 1,
                 ordin_plan::MAX_SIGNATURES
             ),
@@ -992,19 +1005,19 @@ fn a_helper_that_says_what_isnt_so_is_not_believed() {
         (
             reversed,
             format!(
-                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+                "the helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
             ),
         ),
         (
             doubled,
             format!(
-                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+                "the helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
             ),
         ),
         (
             sha,
             format!(
-                "the verify helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
+                "the helper's signatures of {m} aren't BLAKE3 digests, sorted, without duplicates"
             ),
         ),
     ] {

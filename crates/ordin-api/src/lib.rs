@@ -25,10 +25,10 @@ mod types;
 pub use client::{Client, ClientError};
 pub use error::{ErrorData, ErrorKind, RpcError};
 pub use message::{Message, NotAMessage};
-pub use request::{Call, Gc, Id, List, MAX_ID, Named, Plan, Refused, Request};
+pub use request::{Apply, Call, Gc, Id, List, MAX_ID, Named, Plan, Refused, Request};
 pub use types::{
     Collected, Generation, Job, JobId, JobResult, Jobs, NotAJobId, Offered, Package, Packages,
-    PassedOver, Planned, Signer, State, Status, Version,
+    PassedOver, Planned, Signer, Staged, State, Status, Version,
 };
 
 use serde::Serialize;

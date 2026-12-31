@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Starting the helpers a plan needs (ORD-430), as the `ordin-helper` user,
-//! and the directory a verify helper writes into.
+//! Starting the helpers a plan needs (ORD-430) and those applying one
+//! needs (ORD-431), as the `ordin-helper` user, and the directories they
+//! write into.
 //!
 //! [`Roles`] starts a helper and hands back something to talk to. The
 //! daemon's is [`Launched`], `ordin-helper` started by
@@ -14,6 +15,7 @@
 use std::fmt;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use ordin_helper_api::{Error, Helper, Launcher, Start, Talk};
 use rustix::fs::{self as sys, FileType, Gid, Mode, OFlags, Uid};
@@ -34,6 +36,10 @@ const MAX_PASSWD: usize = 4 << 20;
 
 /// The directory a verify helper writes into, beneath the store.
 const SCRATCH: &str = "scratch";
+
+/// The directory an unpack helper writes into, beneath the store: apart
+/// from [`SCRATCH`], so that a plan can be made while another is applied.
+pub const UNPACK: &str = "unpack";
 
 /// The store, beneath the root.
 const STORE: [&str; 3] = ["var", "lib", "ordin"];
@@ -57,12 +63,14 @@ pub trait Started: Send {
 /// How helpers are started.
 pub trait Roles: fmt::Debug + Send + Sync {
     /// Starts the helper `start` says, as `user` if one is given (the
-    /// daemon is root), handing it `fds`, once it says it is confined.
+    /// daemon is root), handing it `fds`, once it says it is confined. It
+    /// is ended if it hasn't ended `time` after it started.
     fn start(
         &self,
         user: Option<(u32, u32)>,
         start: &Start,
         fds: &[BorrowedFd<'_>],
+        time: Duration,
     ) -> Result<Box<dyn Started>, Error>;
 }
 
@@ -139,8 +147,9 @@ impl Roles for Launched {
         user: Option<(u32, u32)>,
         start: &Start,
         fds: &[BorrowedFd<'_>],
+        time: Duration,
     ) -> Result<Box<dyn Started>, Error> {
-        let mut launcher = Launcher::new(&self.program);
+        let mut launcher = Launcher::new(&self.program).time_limit(time);
         if let Some((uid, gid)) = user {
             launcher = launcher.as_user(uid, gid)?;
         }
@@ -195,16 +204,34 @@ pub fn helper_user(root: &Dir, me: u32) -> Result<Option<(u32, u32)>, InputError
 }
 
 /// The directory a verify helper writes into, `/var/lib/ordin/scratch`
-/// beneath `root`, made if it isn't there, then given to `user`, or to the
-/// daemon's own user if there is none. Only the daemon can change the
-/// store, so nobody else can put another in its place. Whatever its owner
-/// or mode was, it ends kept from everyone but its user: it is first made
-/// the daemon's own again, so that its mode can be set, then given away.
-/// The helper empties it.
+/// beneath `root`, as [`lent`] lends it.
 pub fn scratch(root: &Dir, me: u32, user: Option<(u32, u32)>) -> Result<OwnedFd, InputError> {
-    let store = root.dirs(&STORE, me, Kept::Public)?;
-    let path = store.at(SCRATCH);
-    match sys::mkdirat(store.fd(), SCRATCH, Mode::RWXU) {
+    lent(root, me, user, SCRATCH)
+}
+
+/// The directory an unpack helper writes into, `/var/lib/ordin/unpack`
+/// beneath `root`, as [`lent`] lends it. Being in the store, what is
+/// written there can be renamed into it.
+pub fn unpack(root: &Dir, me: u32, user: Option<(u32, u32)>) -> Result<OwnedFd, InputError> {
+    lent(root, me, user, UNPACK)
+}
+
+/// The store, `/var/lib/ordin` beneath `root`, checked as root's and
+/// nobody else's to write.
+pub fn store(root: &Dir, me: u32) -> Result<Dir, InputError> {
+    root.dirs(&STORE, me, Kept::Public)
+}
+
+/// The directory `name` in the store beneath `root`, made if it isn't
+/// there, then given to `user`, or to the daemon's own user if there is
+/// none. Only the daemon can change the store, so nobody else can put
+/// another in its place. Whatever its owner or mode was, it ends kept from
+/// everyone but its user: it is first made the daemon's own again, so that
+/// its mode can be set, then given away. The helper empties it.
+fn lent(root: &Dir, me: u32, user: Option<(u32, u32)>, name: &str) -> Result<OwnedFd, InputError> {
+    let store = store(root, me)?;
+    let path = store.at(name);
+    match sys::mkdirat(store.fd(), name, Mode::RWXU) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(e) => return Err(InputError::io(&path, "making it", e)),
     }
@@ -218,7 +245,7 @@ pub fn scratch(root: &Dir, me: u32, user: Option<(u32, u32)>) -> Result<OwnedFd,
     // first descriptor, and must be the same directory.
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let reached =
-        sys::openat2(store.fd(), SCRATCH, flags, Mode::empty(), RESOLVE).map_err(|e| match e {
+        sys::openat2(store.fd(), name, flags, Mode::empty(), RESOLVE).map_err(|e| match e {
             Errno::LOOP | Errno::XDEV | Errno::NOTDIR => InputError::Unsafe {
                 path: path.clone(),
                 why: "isn't a directory, or is reached through a symbolic link".to_owned(),
@@ -241,7 +268,7 @@ pub fn scratch(root: &Dir, me: u32, user: Option<(u32, u32)>) -> Result<OwnedFd,
         sys::AtFlags::EMPTY_PATH,
     )
     .map_err(|e| InputError::io(&path, "taking it back", e))?;
-    sys::chmodat(store.fd(), SCRATCH, Mode::RWXU, sys::AtFlags::empty())
+    sys::chmodat(store.fd(), name, Mode::RWXU, sys::AtFlags::empty())
         .map_err(|e| InputError::io(&path, "keeping it from others", e))?;
     let read = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let fd = sys::openat2(&reached, ".", read, Mode::empty(), RESOLVE)
