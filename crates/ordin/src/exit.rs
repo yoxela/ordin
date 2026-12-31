@@ -34,6 +34,11 @@ pub const BUSY: u8 = 9;
 pub const UNREACHABLE: u8 = 10;
 /// The job was cancelled before it changed anything.
 pub const CANCELLED: u8 = 11;
+/// `ordin apply`: the plan is gone, or no longer holds: plan again.
+pub const PLAN_AGAIN: u8 = 12;
+/// `ordin apply`: a generation is staged already, to be committed or
+/// rejected first.
+pub const STAGED: u8 = 13;
 
 /// A job that was cancelled.
 #[derive(Debug)]
@@ -68,6 +73,8 @@ fn of_client(e: &ClientError) -> u8 {
             Some(ErrorKind::Forbidden | ErrorKind::AuthorizationRequired) => REFUSED,
             Some(ErrorKind::Busy) => BUSY,
             Some(ErrorKind::Unsolvable) => UNSOLVABLE,
+            Some(ErrorKind::NoSuchPlan | ErrorKind::PlanStale) => PLAN_AGAIN,
+            Some(ErrorKind::AlreadyStaged) => STAGED,
             Some(ErrorKind::Stopping | ErrorKind::TooManyConnections) => UNREACHABLE,
             _ => FAILED,
         },

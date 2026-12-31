@@ -9,7 +9,7 @@ use ordin_api::{ClientError, ErrorKind, JobId, NotAJobId, RpcError};
 use super::*;
 
 /// Every code.
-const CODES: [u8; 13] = [
+const CODES: [u8; 15] = [
     OK,
     FAILED,
     USAGE,
@@ -23,6 +23,8 @@ const CODES: [u8; 13] = [
     BUSY,
     UNREACHABLE,
     CANCELLED,
+    PLAN_AGAIN,
+    STAGED,
 ];
 
 #[test]
@@ -56,6 +58,8 @@ fn what_the_daemon_said_decides() {
             ErrorKind::Forbidden | ErrorKind::AuthorizationRequired => REFUSED,
             ErrorKind::Busy => BUSY,
             ErrorKind::Unsolvable => UNSOLVABLE,
+            ErrorKind::NoSuchPlan | ErrorKind::PlanStale => PLAN_AGAIN,
+            ErrorKind::AlreadyStaged => STAGED,
             ErrorKind::Stopping | ErrorKind::TooManyConnections => UNREACHABLE,
             _ => FAILED,
         };

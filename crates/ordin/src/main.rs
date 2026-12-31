@@ -191,6 +191,21 @@ fn main() -> ExitCode {
                 },
             }
         }
+        Command::Apply(args) => {
+            let asker = daemon::Asker::here(args.no_ask_password, args.json);
+            let dirs = ordin_image::DIRS.map(Path::new);
+            match daemon::apply(&args, asker, &dirs) {
+                Ok(staged) if args.json => {
+                    output::print(&output::staged_json(&staged), &[]);
+                    ExitCode::SUCCESS
+                }
+                Ok(staged) => {
+                    output::print(&output::staged_text(&staged), &[]);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e, args.json),
+            }
+        }
         Command::Job(JobCommand::List(args)) => match daemon::list(&args) {
             Ok(jobs) if args.json => {
                 output::print(&output::jobs_json(&jobs), &[]);

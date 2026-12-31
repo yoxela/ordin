@@ -600,6 +600,97 @@ mod live {
         fs::write(format!("{kept}/versions"), format!("{record}\n")).unwrap();
         let (code, v) = said(&ordin(0, &install));
         assert_eq!(code, Some(0), "{v}");
+        applies(v["digest"].as_str().unwrap());
+    }
+
+    /// What the daemon makes of applying the plan `digest`, made from
+    /// generation 3 while nothing is staged: polkit decides for others,
+    /// and for root the plan is staged, once, through the real helpers,
+    /// into a store on a file system with fs-verity, as ordind requires
+    /// by default.
+    fn applies(digest: &str) {
+        // Someone else needs a password, and isn't asked for one here;
+        // the plan is still kept.
+        let (code, v) = said(&ordin(NOBODY, &["apply", digest, "--json"]));
+        assert_eq!(code, Some(8), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("password"), "{v}");
+
+        let (code, v) = said(&ordin(0, &["apply", digest, "--json"]));
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(
+            (&v["plan"], &v["generation"], &v["packages"], &v["files"]),
+            (&json!(digest), &json!(4), &json!(1), &json!(1)),
+            "{v}"
+        );
+        let store = Store::open(Path::new(STORE), Verity::Require).unwrap();
+        let (staged, generation) = store.read_ref(RefName::Staged).unwrap().unwrap();
+        assert_eq!(staged.generation, 4);
+        assert_eq!(json!(staged.digest.to_string()), v["record"]);
+        assert!(generation.usr.is_some(), "{generation:?}");
+        let (current, _) = store.read_ref(RefName::Current).unwrap().unwrap();
+        assert_eq!(current.generation, 3);
+        assert_eq!(
+            generation.parent.map(|p| (p.number, p.digest)),
+            Some((3, current.digest))
+        );
+        // hello's one file is in the store: root's, read-only, with
+        // fs-verity, and nothing is left where the helper wrote it.
+        let mut found = Vec::new();
+        for prefix in fs::read_dir(format!("{STORE}/objects/files")).unwrap() {
+            for object in fs::read_dir(prefix.unwrap().path()).unwrap() {
+                let path = object.unwrap().path();
+                if fs::read(&path).unwrap() == b"hello\n" {
+                    found.push(path);
+                }
+            }
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        let x = rustix::fs::statx(
+            rustix::fs::CWD,
+            &found[0],
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            rustix::fs::StatxFlags::BASIC_STATS,
+        )
+        .unwrap();
+        let verity = rustix::fs::StatxAttributes::VERITY;
+        assert!(
+            x.stx_attributes_mask.contains(verity),
+            "fs-verity isn't reported"
+        );
+        assert!(
+            x.stx_attributes.contains(verity),
+            "{} has no fs-verity",
+            found[0].display()
+        );
+        assert_eq!((x.stx_uid, x.stx_gid, x.stx_mode & 0o7777), (0, 0, 0o444));
+        let left: Vec<_> = fs::read_dir(format!("{STORE}/unpack/files"))
+            .map(|d| d.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default();
+        assert_eq!(left, Vec::<std::path::PathBuf>::new());
+        // The whole store checks.
+        let o = ordin(0, &["verify", "--store", "--root", "/", "--json"]);
+        let (code, v) = said(&o);
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(v["damaged"], false, "{v}");
+
+        // A plan is applied once.
+        let (code, v) = said(&ordin(0, &["apply", digest, "--json"]));
+        assert_eq!(code, Some(12), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("no plan"), "{v}");
+        // Nothing more is staged while a generation is.
+        let (code, v) = said(&ordin(0, &["plan", "install", "hello", "--json"]));
+        assert_eq!(code, Some(0), "{v}");
+        let again = v["digest"].as_str().unwrap();
+        let (code, v) = said(&ordin(0, &["apply", again, "--json"]));
+        assert_eq!(code, Some(13), "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("generation 4 is staged already"),
+            "{v}"
+        );
+        assert_eq!(store.generations().unwrap(), [1, 2, 3, 4]);
     }
 
     fn within(what: &str, mut done: impl FnMut() -> bool) {
@@ -698,7 +789,7 @@ mod live {
         polkit_decides();
         the_cli_asks();
         plans();
-        assert_eq!(store.generations().unwrap(), [1, 2, 3]);
+        assert_eq!(store.generations().unwrap(), [1, 2, 3, 4]);
 
         // A job whose client is killed goes on, and another follows it.
         let held = store.lock_shared().unwrap();
@@ -746,8 +837,8 @@ mod live {
             panic!("{end:?}");
         };
         assert_eq!(gc.removed, [1, 2]);
-        // So its sandbox lets it do its work.
-        assert_eq!(store.generations().unwrap(), [3]);
+        // So its sandbox lets it do its work; what a ref names stays.
+        assert_eq!(store.generations().unwrap(), [3, 4]);
 
         // Once nobody needs it, it goes; the next client starts another.
         drop(c);
@@ -765,6 +856,6 @@ mod live {
         systemctl(&["stop", "ordind.socket", "ordind.service"]);
         let (code, v) = said(&ordin(0, &["gc", "--json"]));
         assert_eq!(code, Some(10), "{v}");
-        assert_eq!(store.generations().unwrap(), [3]);
+        assert_eq!(store.generations().unwrap(), [3, 4]);
     }
 }

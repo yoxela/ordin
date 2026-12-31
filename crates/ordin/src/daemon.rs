@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! Asking ordind: `ordin gc` without `--root`, and `ordin job`. Each is a
-//! call of the API through [`ordin_api::Client`], and a job is followed to
+//! Asking ordind: `ordin gc` without `--root`, `ordin plan`, `ordin apply`
+//! and `ordin job`. Each is a call of the API through [`ordin_api::Client`], and a job is followed to
 //! its end. Nothing here changes the system itself.
 //!
 //! A change started here keeps running if this program is stopped; it
@@ -12,10 +12,12 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use ordin_api::{Client, Collected, Gc, Job, JobId, JobResult, Plan, Planned, State};
+use ordin_api::{
+    Apply, Client, ClientError, Collected, Gc, Job, JobId, JobResult, Plan, Planned, Staged, State,
+};
 
 use crate::agent::{self, Agent};
-use crate::cli::{DaemonArgs, GcArgs, JobArgs, JobListArgs};
+use crate::cli::{ApplyArgs, DaemonArgs, GcArgs, JobArgs, JobListArgs};
 use crate::exit::Cancelled;
 use crate::output;
 
@@ -77,19 +79,75 @@ fn connect(socket: &Path) -> Result<Client> {
 /// The daemon can't be reached or refuses, or the job fails or is
 /// cancelled.
 pub fn gc(args: &GcArgs, asker: Asker, agents: &[&Path]) -> Result<Collected> {
-    let mut client = connect(&args.daemon.socket)?;
+    let gc = Gc {
+        keep: args.keep,
+        dry_run: args.dry_run,
+        interactive: asker.interactive,
+    };
+    let end = change(
+        &args.daemon.socket,
+        asker,
+        agents,
+        |client| client.gc(gc),
+        "asking ordind to collect garbage",
+    )?;
+    match end.result {
+        Some(JobResult::Gc(collected)) => Ok(collected),
+        _ => Err(anyhow!(
+            "job {} ended without a collection's result",
+            end.job
+        )),
+    }
+}
+
+/// `ordin apply`: asks the daemon to stage the plan, and follows the job
+/// to its end.
+///
+/// # Errors
+///
+/// The daemon can't be reached or refuses, or the job fails or is
+/// cancelled.
+pub fn apply(args: &ApplyArgs, asker: Asker, agents: &[&Path]) -> Result<Staged> {
+    let apply = Apply {
+        plan: args.plan,
+        interactive: asker.interactive,
+    };
+    let end = change(
+        &args.daemon.socket,
+        asker,
+        agents,
+        |client| client.apply(apply),
+        &format!("asking ordind to apply the plan {}", args.plan),
+    )?;
+    match end.result {
+        Some(JobResult::Apply(staged)) if staged.plan == args.plan => Ok(staged),
+        Some(JobResult::Apply(staged)) => Err(anyhow!(
+            "job {} staged the plan {}, not {}",
+            end.job,
+            staged.plan,
+            args.plan
+        )),
+        _ => Err(anyhow!("job {} ended without staging anything", end.job)),
+    }
+}
+
+/// A change: `start`ed through a client of the daemon at `socket`, with
+/// polkit's agent from `agents` if someone other than root may be asked
+/// for a password, and followed to its end. The job, done.
+fn change(
+    socket: &Path,
+    asker: Asker,
+    agents: &[&Path],
+    start: impl FnOnce(&mut Client) -> Result<Job, ClientError>,
+    what: &str,
+) -> Result<Job> {
+    let mut client = connect(socket)?;
     let _agent = if asker.interactive && !asker.root {
         start_agent(agents, asker.progress)
     } else {
         None
     };
-    let job = client
-        .gc(Gc {
-            keep: args.keep,
-            dry_run: args.dry_run,
-            interactive: asker.interactive,
-        })
-        .context("asking ordind to collect garbage")?;
+    let job = start(&mut client).with_context(|| what.to_owned())?;
     if asker.progress {
         output::print_note(&format!(
             "job {} started; if this stops, `ordin job watch {}` follows it again",
@@ -98,13 +156,7 @@ pub fn gc(args: &GcArgs, asker: Asker, agents: &[&Path]) -> Result<Collected> {
     }
     let end = follow(&mut client, job.job, asker.progress)?;
     match end.state {
-        State::Done => match end.result {
-            Some(JobResult::Gc(collected)) => Ok(collected),
-            _ => Err(anyhow!(
-                "job {} ended without a collection's result",
-                end.job
-            )),
-        },
+        State::Done => Ok(end),
         _ => Err(ended(&end)),
     }
 }

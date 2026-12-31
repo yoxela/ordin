@@ -172,12 +172,23 @@ Writes a package's files to a new directory, without root, to see exactly what i
 
 ## `ordin plan`
 
-`ordin plan install EXPR…`, `ordin plan remove NAME…` and `ordin plan update [NAME…]` ask `ordind` what a change would do, and change nothing. The daemon takes the packages from the repository in `/etc/ordin/repository.toml` (`ordin-config`'s `REPOSITORY.md`), never one the caller names. Its helpers check the repository and solve the request, and it keeps the plan for an hour. Applying a plan, by its digest, comes later (ORD-431). Anyone may ask; no password is needed.
+`ordin plan install EXPR…`, `ordin plan remove NAME…` and `ordin plan update [NAME…]` ask `ordind` what a change would do, and change nothing. The daemon takes the packages from the repository in `/etc/ordin/repository.toml` (`ordin-config`'s `REPOSITORY.md`), never one the caller names. Its helpers check the repository and solve the request, and it keeps the plan for an hour, to be applied by its digest with `ordin apply`. Anyone may ask; no password is needed.
 
 - **What is said.** The plan's digest, the generation it starts from and when it expires, the repository's snapshot, then each package that would change: `+` added, `-` removed, `~` changed, with its version, machine and facets. Updates the repository offers that no plan takes yet, and mirrors passed over, follow. `ordin` checks that the digest is that of the plan's canonical JSON before saying anything, so the digest shown is the plan shown.
 - **Install** adds what the expressions require to what is installed. **Remove** is refused, naming the packages, if what stays installed still needs one, and so are names that aren't installed. **Update** with no names takes the newest of every installed package.
 - **Exit codes.** 6 if the request can't be met, with the solver's reason on standard error; 1 if the daemon refused otherwise, as when the repository's configuration is unsafe or its metadata went back to an earlier version.
 - **`--json`** prints the plan as the daemon gave it, in canonical JSON, as `ordin-api`'s `API.md` describes `v1.plan`'s answer. **`--socket PATH`** names the daemon's socket.
+
+## `ordin apply`
+
+`ordin apply DIGEST` asks `ordind` to stage the generation the plan `DIGEST` makes, as `ordin plan` said it, and follows the job to its end as `ordin gc` does: the job's ID first on standard error, then each stage it reaches. The daemon applies only a plan it made and still keeps, and only once; the running system stays as it is, and nothing switches to the new generation yet.
+
+- **What it checks first.** Before anyone is asked for a password, the plan must be one the daemon keeps and not expired, its repository and the generation it starts from must still be the system's, and nothing may be staged already.
+- **Passwords.** Root may apply. Anyone else needs an administrator's password every time, through polkit's action `com.ordinpm.apply`, asked for as `ordin gc` asks: at a terminal, through `pkttyagent`, and never with `--no-ask-password`.
+- **What the daemon does.** It fetches and checks only what the store lacks, from the plan's own snapshot: each package's manifest, trees, license texts and signatures must be the plan's, and each file's fs-verity digest the one its tree names, before it goes into the store. A package with `check` or `pre-apply` hooks is refused, naming them, until a later version runs them. Then it composes `/usr` and stages the new generation. The job can be cancelled until it starts to stage, and leaves nothing staged if it is.
+- **What is said.** The generation staged and the plan it came from, and how many packages it took from the repository, and how many file objects and bytes it added.
+- **Exit codes.** 12 if the plan is gone or no longer holds, so plan again; 13 if a generation is staged already; 8 if polkit didn't allow it; 9 if another change is running; 11 if the job was cancelled; 1 if it failed, with the daemon's reason.
+- **`--json`** prints what was staged: `bytes`, `files`, `generation`, `packages`, `plan` and `record`, the digest of the new generation's record. **`--socket PATH`** names the daemon's socket.
 
 ## Exit codes
 
@@ -197,3 +208,5 @@ Every command uses these, and each keeps its meaning once released. Scripts that
 | 9 | The daemon is busy with another change |
 | 10 | The daemon can't be reached, or is stopping or has too many connections |
 | 11 | The job was cancelled before it changed anything |
+| 12 | `ordin apply`: the plan is gone or no longer holds; make it again |
+| 13 | `ordin apply`: a generation is staged already; commit or reject it first |
