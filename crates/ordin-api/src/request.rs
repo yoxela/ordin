@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use ordin_core::PackageName;
 use ordin_core::json::{self, Value};
+use ordin_core::{Digest, PackageName};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +62,20 @@ pub struct Gc {
     pub interactive: bool,
 }
 
+/// `v1.apply`'s parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Apply {
+    /// The plan to apply, by the digest `v1.plan` gave: the daemon applies
+    /// only a plan it made, once, before it expires.
+    #[cfg_attr(test, schemars(schema_with = "crate::schema::digest"))]
+    pub plan: Digest,
+    /// Whether a person is there who can be asked for a password.
+    #[serde(default)]
+    pub interactive: bool,
+}
+
 /// `v1.plan`'s parameters: the change to plan, against the generation
 /// installed now. Exactly one key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +120,8 @@ pub enum Call {
     Gc(Gc),
     /// `v1.plan`: plan a change, and keep the plan for an hour.
     Plan(Plan),
+    /// `v1.apply`: start staging the generation a plan makes.
+    Apply(Apply),
     /// `v1.job.list`: the jobs the caller may see.
     JobList,
     /// `v1.job.watch`: a job, and an update each time it changes.
@@ -116,12 +132,13 @@ pub enum Call {
 
 impl Call {
     /// Every method's name.
-    pub const METHODS: [&'static str; 8] = [
+    pub const METHODS: [&'static str; 9] = [
         "v1.version",
         "v1.status",
         "v1.list",
         "v1.gc",
         "v1.plan",
+        "v1.apply",
         "v1.job.list",
         "v1.job.watch",
         "v1.job.cancel",
@@ -136,6 +153,7 @@ impl Call {
             Self::List(_) => "v1.list",
             Self::Gc(_) => "v1.gc",
             Self::Plan(_) => "v1.plan",
+            Self::Apply(_) => "v1.apply",
             Self::JobList => "v1.job.list",
             Self::JobWatch(_) => "v1.job.watch",
             Self::JobCancel(_) => "v1.job.cancel",
@@ -143,7 +161,7 @@ impl Call {
     }
 
     /// Every polkit action there is.
-    pub const ACTIONS: [&'static str; 1] = ["com.ordinpm.gc"];
+    pub const ACTIONS: [&'static str; 2] = ["com.ordinpm.gc", "com.ordinpm.apply"];
 
     /// The polkit action that a caller other than root needs, if it changes
     /// the system: only one such call runs at a time. A dry run counts: it
@@ -157,6 +175,7 @@ impl Call {
     pub fn action(&self) -> Option<&'static str> {
         match self {
             Self::Gc(_) => Some("com.ordinpm.gc"),
+            Self::Apply(_) => Some("com.ordinpm.apply"),
             Self::Version
             | Self::Status
             | Self::List(_)
@@ -173,6 +192,7 @@ impl Call {
     pub fn interactive(&self) -> bool {
         match self {
             Self::Gc(p) => p.interactive,
+            Self::Apply(p) => p.interactive,
             Self::Version
             | Self::Status
             | Self::List(_)
@@ -191,6 +211,7 @@ impl Call {
             "v1.list" => params_of(method, params).map(Self::List),
             "v1.gc" => params_of(method, params).map(Self::Gc),
             "v1.plan" => params_of(method, params).map(Self::Plan),
+            "v1.apply" => params_of(method, params).map(Self::Apply),
             "v1.job.list" => nothing(Self::JobList),
             "v1.job.watch" => params_of(method, params).map(Self::JobWatch),
             "v1.job.cancel" => params_of(method, params).map(Self::JobCancel),
@@ -207,6 +228,7 @@ impl Call {
             Self::List(p) => serde_json::to_value(p),
             Self::Gc(p) => serde_json::to_value(p),
             Self::Plan(p) => serde_json::to_value(p),
+            Self::Apply(p) => serde_json::to_value(p),
             Self::JobWatch(p) | Self::JobCancel(p) => serde_json::to_value(p),
         }
     }

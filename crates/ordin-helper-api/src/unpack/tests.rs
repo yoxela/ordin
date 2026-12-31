@@ -99,15 +99,17 @@ fn every_message_has_one_form_and_refuses_what_it_doesnt_know() {
         packages: vec![Signed {
             manifest,
             signer: "ed25519:x".to_owned(),
+            signatures: vec![lock_signature()],
         }],
     });
     let text = serde_json::to_string(&opened).unwrap();
     assert_eq!(
         text,
         format!(
-            r#"{{"opened":{{"repository":{{"snapshot":"20261227T180000Z","index":"{p}","versions":{{"root":1,"targets":2,"snapshot":3,"timestamp":4}},"stale":[],"passed_over":[{{"mirror":"https://a.example/","why":"no"}}]}},"lock":"{m}","packages":[{{"manifest":"{m}","signer":"ed25519:x"}}]}}}}"#,
+            r#"{{"opened":{{"repository":{{"snapshot":"20261227T180000Z","index":"{p}","versions":{{"root":1,"targets":2,"snapshot":3,"timestamp":4}},"stale":[],"passed_over":[{{"mirror":"https://a.example/","why":"no"}}]}},"lock":"{m}","packages":[{{"manifest":"{m}","signer":"ed25519:x","signatures":["{s}"]}}]}}}}"#,
             p = pin(),
-            m = manifest
+            m = manifest,
+            s = lock_signature()
         )
     );
     assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), opened);
@@ -238,4 +240,9 @@ fn the_limits_are_those_documented() {
     assert_eq!(LISTED, 32);
     assert_eq!(MAX_OBJECTS, 1024);
     assert_eq!(MAX_METADATA, 256 * 1024 * 1024);
+}
+
+/// A signature's digest, for the forms' tests.
+fn lock_signature() -> Digest {
+    Digest::blake3(b"a signature")
 }

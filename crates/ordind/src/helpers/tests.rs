@@ -200,12 +200,12 @@ fn a_helper_is_started_only_from_an_absolute_path_and_never_as_root() {
         fds: 0,
     };
     let e = Launched::new("ordin-helper")
-        .start(None, &start, &[])
+        .start(None, &start, &[], ordin_helper_api::TIME_LIMIT)
         .err()
         .unwrap();
     assert!(matches!(e, Error::Program(_)), "{e:?}");
     let e = Launched::new(PROGRAM)
-        .start(Some((0, 5)), &start, &[])
+        .start(Some((0, 5)), &start, &[], ordin_helper_api::TIME_LIMIT)
         .err()
         .unwrap();
     assert!(matches!(e, Error::Root), "{e:?}");

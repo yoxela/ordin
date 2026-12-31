@@ -26,6 +26,7 @@
 //! Exit codes: 0 when it stopped because it was idle or asked to, 1 when it
 //! couldn't run (the log says why), and 2 when the command line is wrong.
 
+mod apply;
 mod asked;
 mod beneath;
 mod cli;

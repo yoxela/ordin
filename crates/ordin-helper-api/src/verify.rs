@@ -232,6 +232,9 @@ pub struct Signed {
     pub manifest: Digest,
     /// The signer the snapshot's grants allow it from.
     pub signer: String,
+    /// The BLAKE3 digest of each signature and sigstore bundle it carries,
+    /// sorted, without duplicates.
+    pub signatures: Vec<Digest>,
 }
 
 /// An update package of a package a lock chose.

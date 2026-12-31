@@ -24,6 +24,10 @@ pub const PLAN_FORMAT: i64 = 1;
 /// The largest plan, in bytes: a whole lock, and the changes besides.
 pub const MAX_PLAN_SIZE: usize = 32 << 20;
 
+/// The most signatures a plan lists for one package: as many signatures
+/// and sigstore bundles as a `.ordin` file may carry.
+pub const MAX_SIGNATURES: usize = 64;
+
 /// What a change would do to a host: the lock it would install, how that
 /// differs from the lock installed now, what was asked for, and what the
 /// plan is bound to. Its identity is the BLAKE3 digest of its canonical
@@ -47,6 +51,11 @@ pub struct Plan {
     /// The repository updates were looked for in (ORD-341), if there was
     /// one.
     pub updates: Option<Bound>,
+    /// The signatures of each package of the lock, by its manifest's
+    /// digest: the BLAKE3 digest of every signature and sigstore bundle it
+    /// carried when it was checked. Applying the plan keeps exactly these
+    /// with each package it adds.
+    pub signatures: BTreeMap<Digest, BTreeSet<Digest>>,
     /// When it may no longer be applied: seconds since 1970-01-01T00:00:00
     /// UTC.
     pub expires: i64,
@@ -318,6 +327,23 @@ fn encode(p: &Plan) -> R<Value> {
     if let Some(updates) = &p.updates {
         o.insert("updates".to_owned(), encode_bound(updates, "updates")?);
     }
+    let signatures = p
+        .signatures
+        .iter()
+        .map(|(manifest, digests)| {
+            let mut e = BTreeMap::new();
+            e.insert("manifest".to_owned(), s(manifest));
+            put(
+                &mut e,
+                "digests",
+                strings(digests.iter().map(ToString::to_string).collect()),
+            );
+            Value::Object(e)
+        })
+        .collect::<Vec<_>>();
+    if !signatures.is_empty() {
+        o.insert("signatures".to_owned(), Value::Array(signatures));
+    }
     o.insert("expires".to_owned(), int(p.expires, "expires")?);
     Ok(Value::Object(o))
 }
@@ -421,6 +447,29 @@ fn decode(v: &Value) -> R<Plan> {
         None => None,
         Some((v, p)) => Some(decode_bound(v, &p)?),
     };
+    let signatures = match o.opt("signatures") {
+        None => BTreeMap::new(),
+        Some((v, p)) => decode_signatures(v, &p)?,
+    };
+    // Each package of the lock has its signatures listed, and nothing
+    // else does.
+    let manifests: BTreeMap<Digest, &PackageName> = lock
+        .packages
+        .iter()
+        .map(|p| (p.manifest, &p.name))
+        .collect();
+    if let Some(manifest) = signatures.keys().find(|m| !manifests.contains_key(m)) {
+        return rule(
+            "signatures",
+            format!("the plan's lock holds no package whose manifest is {manifest}"),
+        );
+    }
+    if let Some((_, name)) = manifests.iter().find(|(m, _)| !signatures.contains_key(m)) {
+        return rule(
+            "signatures",
+            format!("the signatures of {name}, a package of the plan's lock, aren't listed"),
+        );
+    }
     let (e, p) = o.req("expires")?;
     let expires = positive(e, &p, "a time")?;
     o.finish()?;
@@ -432,8 +481,54 @@ fn decode(v: &Value) -> R<Plan> {
         changes,
         repository,
         updates,
+        signatures,
         expires,
     })
+}
+
+/// The signatures of each package, sorted by manifest, one entry per
+/// package, each with at least one signature and at most
+/// [`MAX_SIGNATURES`], sorted and without duplicates.
+fn decode_signatures(v: &Value, path: &str) -> R<BTreeMap<Digest, BTreeSet<Digest>>> {
+    let mut out: BTreeMap<Digest, BTreeSet<Digest>> = BTreeMap::new();
+    for (i, item) in array(v, path)?.iter().enumerate() {
+        let at = format!("{path}[{i}]");
+        let mut o = Obj::new(item, &at)?;
+        let (m, mp) = o.req("manifest")?;
+        let manifest = digest_of(m, &mp, Algorithm::Blake3)?;
+        if out
+            .last_key_value()
+            .is_some_and(|(last, _)| *last >= manifest)
+        {
+            return rule(
+                &mp,
+                "signatures must be sorted by manifest, one entry per package",
+            );
+        }
+        let (d, dp) = o.req("digests")?;
+        let items = array(d, &dp)?;
+        if items.len() > MAX_SIGNATURES {
+            return rule(
+                &dp,
+                format!(
+                    "a package carries at most {MAX_SIGNATURES} signatures, not {}",
+                    items.len()
+                ),
+            );
+        }
+        let mut digests = BTreeSet::new();
+        for (j, item) in items.iter().enumerate() {
+            let at = format!("{dp}[{j}]");
+            let digest = digest_of(item, &at, Algorithm::Blake3)?;
+            if digests.last().is_some_and(|last: &Digest| *last >= digest) {
+                return rule(&at, "digests must be sorted, without duplicates");
+            }
+            digests.insert(digest);
+        }
+        o.finish()?;
+        out.insert(manifest, digests);
+    }
+    Ok(out)
 }
 
 fn decode_request(v: &Value, path: &str) -> R<Request> {

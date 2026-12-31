@@ -13,7 +13,7 @@ mod tests;
 /// The version of these messages. A helper refuses a start for another.
 /// 2 (ORD-431): a file a fetch helper is asked for says whether it is an
 /// object or a chunk.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The first message to a helper: what it is to do, and how it is to be
 /// confined. Its descriptors are the ones the helper is handed.

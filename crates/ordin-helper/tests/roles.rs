@@ -1101,12 +1101,21 @@ mod roles {
         let signed: Vec<verify::Signed> = verified
             .packages
             .iter()
-            .map(|p| verify::Signed {
-                manifest: p.digest(),
-                signer: p.signer(),
+            .map(|p| {
+                let mut signatures: Vec<Digest> =
+                    p.signatures().map(|s| Digest::blake3(&s)).collect();
+                signatures.sort();
+                signatures.dedup();
+                verify::Signed {
+                    manifest: p.digest(),
+                    signer: p.signer(),
+                    signatures,
+                }
             })
             .collect();
         assert_eq!(checked.packages, signed);
+        // Each package carries a signature, and the plan will hold it.
+        assert!(checked.packages.iter().all(|p| !p.signatures.is_empty()));
         let locked: Vec<Digest> = lock.packages.iter().map(|p| p.manifest).collect();
         let manifests: Vec<Digest> = checked.packages.iter().map(|p| p.manifest).collect();
         assert_eq!(manifests, locked);

@@ -58,11 +58,20 @@ pub enum ErrorKind {
     /// The repository offered metadata older than the host has trusted: a
     /// host never goes back.
     RolledBack,
+    /// There is no such plan: the daemon never made it, has forgotten it,
+    /// or it has expired or been applied. Plan again.
+    NoSuchPlan,
+    /// The system or its repository isn't as it was when the plan was
+    /// made. Plan again.
+    PlanStale,
+    /// A generation is staged already; the message names it. Commit or
+    /// reject it first.
+    AlreadyStaged,
 }
 
 impl ErrorKind {
     /// Every kind.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 23] = [
         Self::Parse,
         Self::InvalidRequest,
         Self::MethodNotFound,
@@ -83,6 +92,9 @@ impl ErrorKind {
         Self::StillNeeded,
         Self::Misconfigured,
         Self::RolledBack,
+        Self::NoSuchPlan,
+        Self::PlanStale,
+        Self::AlreadyStaged,
     ];
 
     /// Its code: JSON-RPC's own for the first five, Ordin's from 1 up.
@@ -109,6 +121,9 @@ impl ErrorKind {
             Self::StillNeeded => 13,
             Self::Misconfigured => 14,
             Self::RolledBack => 15,
+            Self::NoSuchPlan => 16,
+            Self::PlanStale => 17,
+            Self::AlreadyStaged => 18,
         }
     }
 
@@ -136,6 +151,9 @@ impl ErrorKind {
             Self::StillNeeded => "still_needed",
             Self::Misconfigured => "misconfigured",
             Self::RolledBack => "rolled_back",
+            Self::NoSuchPlan => "no_such_plan",
+            Self::PlanStale => "plan_stale",
+            Self::AlreadyStaged => "already_staged",
         }
     }
 }

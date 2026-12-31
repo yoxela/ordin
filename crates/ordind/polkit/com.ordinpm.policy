@@ -24,4 +24,14 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+
+  <action id="com.ordinpm.apply">
+    <description>Stage a new generation of the system</description>
+    <message>Authentication is required to stage the generation that plan $(plan) makes</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

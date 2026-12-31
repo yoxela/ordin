@@ -32,7 +32,6 @@ use ordin_helper_api::unpack::{
     Answer, FILES, LISTED, MAX_FILES, MAX_METADATA, MAX_OBJECTS, Object, ObjectKind, Opened,
     Request, STATE, Setup, Written, file_name, listed,
 };
-use ordin_helper_api::verify::Signed;
 use ordin_helper_api::{MAX_FDS, Session};
 use ordin_plan::Lock;
 use ordin_repo::{Package, PackageContents, Snapshot};
@@ -108,10 +107,7 @@ fn serve(session: &Arc<Session>, dir: &Path) -> Result<(), String> {
         packages: verified
             .packages
             .iter()
-            .map(|p| Signed {
-                manifest: p.digest(),
-                signer: p.signer(),
-            })
+            .map(crate::verify::signed)
             .collect(),
     };
     session

@@ -32,6 +32,6 @@ pub use lock::{
     SoftResult,
 };
 pub use plan::{
-    Bound, Change, MAX_PLAN_SIZE, PLAN_FORMAT, Plan, Request, RoleVersions, Scope, Side, Start,
-    diff,
+    Bound, Change, MAX_PLAN_SIZE, MAX_SIGNATURES, PLAN_FORMAT, Plan, Request, RoleVersions, Scope,
+    Side, Start, diff,
 };

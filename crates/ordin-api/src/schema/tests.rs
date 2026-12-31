@@ -9,13 +9,16 @@ use proptest::string::string_regex;
 use super::check::valid;
 use super::*;
 use crate::{
-    Collected, Generation, JobResult, MAX_ID, Offered, Package, PassedOver, Request, Signer, State,
-    error_line, reply_line, update_line,
+    Collected, Generation, JobResult, MAX_ID, Offered, Package, PassedOver, Request, Signer,
+    Staged, State, error_line, reply_line, update_line,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json");
 
 const JOB: &str = "000102030405060708090a0b0c0d0eff";
+
+/// A plan's digest.
+const PLAN: &str = "blake3:0000000000000000000000000000000000000000000000000000000000000001";
 
 /// Every object and array of `value`, itself first.
 fn parts(value: &Value) -> Vec<&Value> {
@@ -127,6 +130,14 @@ fn it_takes_the_requests_the_daemon_takes() {
             json!({"update": null}),
             json!({"install": [], "remove": []}),
             json!({"upgrade": []}),
+            json!({"plan": PLAN}),
+            json!({"plan": PLAN, "interactive": true}),
+            json!({"plan": PLAN, "interactive": 1}),
+            json!({"plan": PLAN, "x": 1}),
+            json!({"plan": &PLAN[..PLAN.len() - 1]}),
+            json!({"plan": PLAN.to_uppercase()}),
+            json!({"plan": null}),
+            json!({"interactive": true}),
         ] {
             lines.push(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}));
         }
@@ -196,6 +207,14 @@ fn results() -> Vec<(&'static str, Value)> {
         meta: 2,
         removed: vec![1, 2],
     })));
+    let applied = job(Some(JobResult::Apply(Staged {
+        plan: digest,
+        generation: 3,
+        record: digest,
+        packages: 2,
+        files: 40,
+        bytes: u64::MAX,
+    })));
     let version = Version {
         version: "1".to_owned(),
         methods: vec!["v1.version".to_owned()],
@@ -224,7 +243,8 @@ fn results() -> Vec<(&'static str, Value)> {
         ("v1.list", json!(packages)),
         ("v1.gc", json!(job(None))),
         ("v1.plan", json!(planned)),
-        ("v1.job.list", json!({"jobs": [job(None), done]})),
+        ("v1.apply", json!(job(None))),
+        ("v1.job.list", json!({"jobs": [job(None), done, applied]})),
         ("v1.job.watch", json!(done)),
         ("v1.job.cancel", json!(job(None))),
     ]

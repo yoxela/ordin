@@ -418,12 +418,19 @@ fn a_session_opens_both_repositories_and_checks_a_lock_as_resolving_does() {
     let signed: Vec<Signed> = verified
         .packages
         .iter()
-        .map(|p| Signed {
-            manifest: p.digest(),
-            signer: p.signer(),
+        .map(|p| {
+            let mut signatures: Vec<Digest> = p.signatures().map(|s| Digest::blake3(&s)).collect();
+            signatures.sort();
+            signatures.dedup();
+            Signed {
+                manifest: p.digest(),
+                signer: p.signer(),
+                signatures,
+            }
         })
         .collect();
     assert_eq!(packages, signed);
+    assert!(packages.iter().all(|p| !p.signatures.is_empty()));
     let found: Vec<_> = found
         .iter()
         .map(|u| {

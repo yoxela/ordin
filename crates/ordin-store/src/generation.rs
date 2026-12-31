@@ -268,6 +268,20 @@ impl Store {
         })
     }
 
+    /// [`exclusive`](Self::exclusive), if nobody holds the store's lock:
+    /// `None` if someone does, so that a caller can wait for it and still
+    /// stop waiting when it is told to.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lock file can't be opened or locked.
+    pub fn try_exclusive(&self) -> Result<Option<Exclusive<'_>>, Error> {
+        Ok(self.try_lock_exclusive()?.map(|locked| Exclusive {
+            store: self,
+            _locked: locked,
+        }))
+    }
+
     /// Adds a lock to the store as a metadata object, and returns its
     /// identity.
     ///

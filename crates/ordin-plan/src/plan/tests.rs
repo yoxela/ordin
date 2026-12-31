@@ -78,6 +78,29 @@ fn bound(url: &str, s: Snapshot) -> Bound {
     }
 }
 
+/// The signatures of `new()`'s packages: two for nginx, one each for
+/// the others, named by what the test digests.
+const SIGNED: &[(&str, &[&str])] = &[
+    ("nginx 1.2-1", &["nginx signature", "nginx bundle"]),
+    ("openssl 3.5.0-1", &["openssl signature"]),
+    ("zlib 1.3-1", &["zlib signature"]),
+];
+
+fn signatures() -> BTreeMap<Digest, BTreeSet<Digest>> {
+    SIGNED
+        .iter()
+        .map(|(manifest, digests)| {
+            (
+                Digest::blake3(manifest.as_bytes()),
+                digests
+                    .iter()
+                    .map(|d| Digest::blake3(d.as_bytes()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 /// A plan using every field.
 fn sample() -> Plan {
     Plan {
@@ -98,6 +121,7 @@ fn sample() -> Plan {
             "oci://registry.example.org/yoxela-updates",
             snapshot("20261207T080000Z", 9),
         )),
+        signatures: signatures(),
         expires: 1_797_000_000,
     }
 }
@@ -189,6 +213,7 @@ const SAMPLE: &str = concat!(
     r#""repository":{"snapshot":{"index":"sha256:0707070707070707070707070707070707070707070707070707070707070707","name":"20261206T164012Z"},"url":"https://repo.example.org/yoxela/","versions":{"root":2,"snapshot":40,"targets":5,"timestamp":41}},"#,
     r#""request":{"action":"install","requires":["nginx[doc] >= 1.2"]},"#,
     r#""scope":"system","#,
+    r#""signatures":SIGNATURES,"#,
     r#""updates":{"snapshot":{"index":"sha256:0909090909090909090909090909090909090909090909090909090909090909","name":"20261207T080000Z"},"url":"oci://registry.example.org/yoxela-updates","versions":{"root":2,"snapshot":40,"targets":5,"timestamp":41}}}"#
 );
 
@@ -206,6 +231,36 @@ fn sample_text() -> String {
             "LOCK_BODY",
             &String::from_utf8(new().to_canonical_bytes().unwrap()).unwrap(),
         )
+        .replace("SIGNATURES", &signatures_text(SIGNED))
+}
+
+/// The `signatures` field's text for `signed`, sorted as text, so that
+/// the order the format uses is checked to be the digests' text order.
+fn signatures_text(signed: &[(&str, &[&str])]) -> String {
+    let b3 = |text: &str| Digest::blake3(text.as_bytes()).to_string();
+    let mut entries: Vec<(String, Vec<String>)> = signed
+        .iter()
+        .map(|(manifest, digests)| {
+            let mut digests: Vec<String> = digests.iter().map(|d| b3(d)).collect();
+            digests.sort();
+            (b3(manifest), digests)
+        })
+        .collect();
+    entries.sort();
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|(manifest, digests)| entry(manifest, digests))
+        .collect();
+    format!("[{}]", entries.join(","))
+}
+
+/// One entry of `signatures`.
+fn entry(manifest: &str, digests: &[String]) -> String {
+    let digests: Vec<String> = digests.iter().map(|d| format!("\"{d}\"")).collect();
+    format!(
+        r#"{{"digests":[{}],"manifest":"{manifest}"}}"#,
+        digests.join(",")
+    )
 }
 
 /// The error `from_bytes` gives once `from` in the sample's text is
@@ -621,6 +676,170 @@ fn every_rule_of_a_plan_is_checked() {
         read_with(&removed, r#""name":"exim4"}"#),
         "changes[0]: a change changes something"
     );
+}
+
+#[test]
+fn the_signatures_of_each_package_and_only_those_are_listed() {
+    let b3 = |text: &str| Digest::blake3(text.as_bytes()).to_string();
+    let field = signatures_text(SIGNED);
+    let read = |to: &str| read_with(&format!(r#""signatures":{field},"#), to);
+    // The entries in their order, and each's digests in theirs.
+    let mut entries: Vec<(String, Vec<String>)> = SIGNED
+        .iter()
+        .map(|(m, ds)| {
+            let mut ds: Vec<String> = ds.iter().map(|d| b3(d)).collect();
+            ds.sort();
+            (b3(m), ds)
+        })
+        .collect();
+    entries.sort();
+    let with = |entries: &[(String, Vec<String>)]| {
+        let texts: Vec<String> = entries.iter().map(|(m, ds)| entry(m, ds)).collect();
+        format!(r#""signatures":[{}],"#, texts.join(","))
+    };
+    assert_eq!(read(&with(&entries)), "read without an error");
+    assert_eq!(
+        read(r#""signatures":[],"#),
+        "signatures: empty; leave the field out instead"
+    );
+    let mut swapped = entries.clone();
+    swapped.swap(0, 1);
+    assert_eq!(
+        read(&with(&swapped)),
+        "signatures[1].manifest: signatures must be sorted by manifest, one entry per package"
+    );
+    let mut twice = entries.clone();
+    twice.insert(1, entries[0].clone());
+    assert_eq!(
+        read(&with(&twice)),
+        "signatures[1].manifest: signatures must be sorted by manifest, one entry per package"
+    );
+    // nginx's two digests, out of order and twice.
+    let two = entries.iter().position(|(_, ds)| ds.len() == 2).unwrap();
+    let mut reversed = entries.clone();
+    reversed[two].1.reverse();
+    assert_eq!(
+        read(&with(&reversed)),
+        format!("signatures[{two}].digests[1]: digests must be sorted, without duplicates")
+    );
+    let mut doubled = entries.clone();
+    doubled[two].1[1] = doubled[two].1[0].clone();
+    assert_eq!(
+        read(&with(&doubled)),
+        format!("signatures[{two}].digests[1]: digests must be sorted, without duplicates")
+    );
+    // Digests of another kind, a missing field, and one it doesn't know.
+    let mut sha = entries.clone();
+    sha[0].0 = Digest::new(Algorithm::Sha256, [1; 32]).to_string();
+    assert_eq!(
+        read(&with(&sha)),
+        "signatures[0].manifest: expected a blake3 digest"
+    );
+    let mut sha = entries.clone();
+    sha[0].1[0] = Digest::new(Algorithm::Sha256, [1; 32]).to_string();
+    assert_eq!(
+        read(&with(&sha)),
+        "signatures[0].digests[0]: expected a blake3 digest"
+    );
+    let first = entry(&entries[0].0, &entries[0].1);
+    assert_eq!(
+        read_with(
+            &first,
+            &first.replacen(r#","manifest":"#, r#","x":1,"manifest":"#, 1)
+        ),
+        "signatures[0].x: x isn't a field of this format"
+    );
+    assert_eq!(
+        read_with(&first, &format!(r#"{{"manifest":"{}"}}"#, entries[0].0)),
+        "signatures[0]: the field digests is missing"
+    );
+    assert_eq!(
+        read_with(
+            &first,
+            &first.replacen(r#""digests":["#, r#""digests":[],"old":["#, 1)
+        ),
+        "signatures[0].digests: empty; leave the field out instead"
+    );
+    assert_eq!(
+        read_with(&first, r#"{"digests":["x"]}"#),
+        "signatures[0]: the field manifest is missing"
+    );
+}
+
+#[test]
+fn every_package_of_the_lock_has_its_signatures_and_no_other() {
+    let refused = |plan: Plan, message: &str| {
+        assert_eq!(plan.to_canonical_bytes().unwrap_err().to_string(), message);
+    };
+    // Each package's left out in turn, by its name.
+    for (manifest, name) in [
+        ("nginx 1.2-1", "nginx"),
+        ("openssl 3.5.0-1", "openssl"),
+        ("zlib 1.3-1", "zlib"),
+    ] {
+        let mut plan = sample();
+        plan.signatures.remove(&Digest::blake3(manifest.as_bytes()));
+        refused(
+            plan,
+            &format!(
+                "signatures: the signatures of {name}, a package of the plan's lock, aren't listed"
+            ),
+        );
+    }
+    let mut plan = sample();
+    plan.signatures.clear();
+    assert!(
+        plan.to_canonical_bytes()
+            .unwrap_err()
+            .to_string()
+            .ends_with("a package of the plan's lock, aren't listed")
+    );
+    let stranger = Digest::blake3(b"stranger 1-1");
+    let mut plan = sample();
+    plan.signatures
+        .insert(stranger, [Digest::blake3(b"its signature")].into());
+    refused(
+        plan,
+        &format!("signatures: the plan's lock holds no package whose manifest is {stranger}"),
+    );
+    // A package with no signatures, or more than a package may carry.
+    let nginx = Digest::blake3(b"nginx 1.2-1");
+    let at = sample()
+        .signatures
+        .keys()
+        .position(|m| *m == nginx)
+        .unwrap();
+    let mut plan = sample();
+    plan.signatures.insert(nginx, BTreeSet::new());
+    refused(
+        plan,
+        &format!("signatures[{at}]: the field digests is missing"),
+    );
+    let many = |n: usize| -> BTreeSet<Digest> {
+        (0..n)
+            .map(|i| Digest::blake3(format!("{i}").as_bytes()))
+            .collect()
+    };
+    let mut plan = sample();
+    plan.signatures.insert(nginx, many(MAX_SIGNATURES));
+    let bytes = plan.to_canonical_bytes().unwrap();
+    assert_eq!(Plan::from_bytes(&bytes).unwrap().0, plan);
+    plan.signatures.insert(nginx, many(MAX_SIGNATURES + 1));
+    refused(
+        plan,
+        &format!(
+            "signatures[{at}].digests: a package carries at most {MAX_SIGNATURES} signatures, not {}",
+            MAX_SIGNATURES + 1
+        ),
+    );
+    // A lock of no packages lists no signatures, and leaves the field out.
+    let mut plan = sample();
+    plan.lock.packages.clear();
+    plan.changes = diff(&old(), &plan.lock);
+    plan.signatures.clear();
+    let text = String::from_utf8(plan.to_canonical_bytes().unwrap()).unwrap();
+    assert!(!text.contains("signatures"), "{text}");
+    assert_eq!(Plan::from_bytes(text.as_bytes()).unwrap().0, plan);
 }
 
 #[test]

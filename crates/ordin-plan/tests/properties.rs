@@ -205,6 +205,17 @@ fn plan() -> impl Strategy<Value = Plan> {
                 },
                 snapshot: snapshot.clone(),
             };
+            // One to three signatures for each package of the lock.
+            let signatures: BTreeMap<Digest, BTreeSet<Digest>> = new
+                .packages
+                .iter()
+                .map(|p| {
+                    let digests = (0..=version % 3)
+                        .map(|i| Digest::blake3(format!("{} {i}", p.manifest).as_bytes()))
+                        .collect();
+                    (p.manifest, digests)
+                })
+                .collect();
             Plan {
                 request: Request::Update(new.packages.iter().map(|p| p.name.clone()).collect()),
                 scope: Scope::System,
@@ -217,6 +228,7 @@ fn plan() -> impl Strategy<Value = Plan> {
                 lock: new,
                 repository: bound("https://repo.example.org/"),
                 updates: updates.then(|| bound("oci://registry.example.org/updates")),
+                signatures,
                 expires,
             }
         })

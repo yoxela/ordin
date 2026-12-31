@@ -30,6 +30,7 @@ The lock's rules (`LOCK.md`) hold: canonical JSON (RFC 8785), the bytes already 
 | `changes` | array of objects | no | How each package changes, sorted by name, one per name; see Changes. Left out when no package changes |
 | `repository` | object | yes | The repository the packages were chosen from; see Bound |
 | `updates` | object | no | The repository updates were looked for in (ORD-341), if there was one; see Bound |
+| `signatures` | array of objects | when the lock has packages | The signatures of each package of the lock, sorted by manifest, one entry per package; see Signatures |
 | `expires` | integer | yes | When the plan may no longer be applied: seconds since 1970-01-01T00:00:00 UTC. From that second on, it is refused |
 
 ### Request
@@ -81,10 +82,21 @@ What a plan is bound to: a repository as its signed metadata was trusted when th
 | `versions` | object | yes | The versions of its TUF roles that were trusted: `root`, `targets`, `snapshot` and `timestamp`, each an integer of at least 1 |
 | `snapshot` | object | yes | Its snapshot: `name`, the UTC time it was published (`20261206T164012Z`), and `index`, `sha256:` and the digest of its index file, as in a lock |
 
+### Signatures
+
+What each package of the lock was signed with when the plan was checked. Applying the plan keeps exactly these signatures with each package it adds, and refuses one whose signatures, as they are read again, are any other set.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `manifest` | *digest* | yes | The package's identity: `blake3:` and the digest of its manifest |
+| `digests` | set of *digest* | yes | `blake3:` and the digest of each signature and sigstore bundle it carries, from 1 to 64, sorted |
+
+There is an entry for every package of the lock and for no other. Entries are sorted by `manifest`, and digests are sorted, as text; for BLAKE3 digests that is the order of their bytes. The field is left out only when the lock has no packages.
+
 ## Example
 
-A plan to install `nginx[doc] >= 1.2`, which updates nginx, adds openssl and removes exim4 (digests shortened, the lock left out):
+A plan to install `nginx[doc] >= 1.2`, which updates nginx, adds openssl and removes exim4 (digests shortened, the lock and all but one entry of `signatures` left out):
 
 ```json
-{"changes":[{"from":{"arch":"x86_64","manifest":"blake3:…","version":"4.98-1"},"name":"exim4"},{"from":{"arch":"x86_64","facets":["runtime"],"manifest":"blake3:…","version":"1.0-1"},"name":"nginx","to":{"arch":"x86_64","facets":["doc","runtime"],"manifest":"blake3:…","version":"1.2-1"}},{"name":"openssl","to":{"arch":"noarch","manifest":"blake3:…","version":"3.5.0-1"}}],"expires":1797000000,"from":{"digest":"blake3:…","generation":3,"lock":"blake3:…"},"lock":{…},"plan":1,"repository":{"snapshot":{"index":"sha256:…","name":"20261206T164012Z"},"url":"https://repo.example.org/yoxela/","versions":{"root":2,"snapshot":40,"targets":5,"timestamp":41}},"request":{"action":"install","requires":["nginx[doc] >= 1.2"]},"scope":"system"}
+{"changes":[{"from":{"arch":"x86_64","manifest":"blake3:…","version":"4.98-1"},"name":"exim4"},{"from":{"arch":"x86_64","facets":["runtime"],"manifest":"blake3:…","version":"1.0-1"},"name":"nginx","to":{"arch":"x86_64","facets":["doc","runtime"],"manifest":"blake3:…","version":"1.2-1"}},{"name":"openssl","to":{"arch":"noarch","manifest":"blake3:…","version":"3.5.0-1"}}],"expires":1797000000,"from":{"digest":"blake3:…","generation":3,"lock":"blake3:…"},"lock":{…},"plan":1,"repository":{"snapshot":{"index":"sha256:…","name":"20261206T164012Z"},"url":"https://repo.example.org/yoxela/","versions":{"root":2,"snapshot":40,"targets":5,"timestamp":41}},"request":{"action":"install","requires":["nginx[doc] >= 1.2"]},"scope":"system","signatures":[{"digests":["blake3:…","blake3:…"],"manifest":"blake3:…"},…]}
 ```

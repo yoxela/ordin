@@ -67,6 +67,7 @@ fn config(root: &Path) -> Config {
         idle: HANG,
         keep_jobs: HANG,
         me: me(),
+        verity: Verity::WhereSupported,
         limits: Limits::default(),
         // Nobody is there to ask.
         polkit: Polkit::at("unix:path=/nonexistent/bus", HANG),
@@ -287,14 +288,7 @@ fn a_plan_on_a_system_with_no_repository_is_refused_and_the_connection_goes_on()
 #[test]
 fn a_plan_made_by_the_helpers_is_answered_whole_and_the_connection_goes_on() {
     let d = Daemon::start(|c| c.roles = Arc::new(crate::plan::tests::Fakes::scripted()));
-    let etc = d.dir.path().join("etc");
-    std::fs::create_dir_all(etc.join("ordin")).unwrap();
-    for dir in [etc.clone(), etc.join("ordin")] {
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let file = etc.join("ordin/repository.toml");
-    std::fs::write(&file, crate::plan::tests::plain()).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    d.configure();
     let mut c = d.connect();
     let planned = c.result("v1.plan", &json!({"install": ["nginx"]}));
     // Its digest is of the plan's canonical JSON, as a client checks it.
@@ -312,6 +306,104 @@ fn a_plan_made_by_the_helpers_is_answered_whole_and_the_connection_goes_on() {
     assert_eq!(added, ["app", "libc", "nginx"]);
     assert_eq!(planned["signers"].as_array().unwrap().len(), 3);
     assert_eq!(c.result("v1.list", &json!({}))["generation"], 3);
+}
+
+impl Daemon {
+    /// Writes the repository.toml plans are made from.
+    fn configure(&self) {
+        let etc = self.dir.path().join("etc");
+        std::fs::create_dir_all(etc.join("ordin")).unwrap();
+        for dir in [etc.clone(), etc.join("ordin")] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let file = etc.join("ordin/repository.toml");
+        std::fs::write(&file, crate::plan::tests::plain()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+/// A daemon whose helpers make plans, and whose unpack helper can't start.
+fn planning() -> Daemon {
+    let fakes = crate::plan::tests::Fakes::scripted().refusing("unpack");
+    let d = Daemon::start(|c| c.roles = Arc::new(fakes));
+    d.configure();
+    d
+}
+
+#[test]
+fn a_plan_never_made_isnt_applied() {
+    let d = planning();
+    let mut c = d.connect();
+    let digest = Digest::blake3(b"no plan");
+    let e = c.error("v1.apply", &json!({"plan": digest.to_string()}));
+    assert_eq!(
+        (&e["code"], &e["data"]["kind"]),
+        (&json!(16), &json!("no_such_plan"))
+    );
+    assert_eq!(c.result("v1.job.list", &json!({}))["jobs"], json!([]));
+}
+
+#[test]
+fn a_plan_is_applied_once_as_a_job() {
+    let d = planning();
+    let mut c = d.connect();
+    let digest = c.result("v1.plan", &json!({"install": ["nginx"]}))["digest"].clone();
+    let job = c.result("v1.apply", &json!({"plan": digest}));
+    assert_eq!(
+        (&job["method"], &job["owner"]),
+        (&json!("v1.apply"), &json!(me()))
+    );
+    let end = c.ending();
+    assert_eq!(end["state"], "failed", "{end}");
+    let error = end["error"].as_str().unwrap();
+    assert!(error.contains("starting the unpack helper"), "{error}");
+    // Forgotten as its job started.
+    let e = c.error("v1.apply", &json!({"plan": digest}));
+    assert_eq!(e["data"]["kind"], "no_such_plan");
+    assert!(d.store().read_ref(RefName::Staged).unwrap().is_none());
+}
+
+#[test]
+fn a_plan_that_cant_start_while_another_change_runs_is_kept() {
+    let d = planning();
+    let mut c = d.connect();
+    let digest = c.result("v1.plan", &json!({"install": ["nginx"]}))["digest"].clone();
+    let held = d.hold();
+    let mut other = d.connect();
+    let gc = other.result("v1.gc", &json!({"dry_run": true}))["job"].clone();
+    let e = c.error("v1.apply", &json!({"plan": digest}));
+    assert_eq!(
+        (&e["data"]["kind"], &e["data"]["job"]),
+        (&json!("busy"), &gc)
+    );
+    drop(held);
+    other.ending();
+    assert_eq!(
+        c.result("v1.apply", &json!({"plan": digest}))["state"],
+        "running"
+    );
+    c.ending();
+}
+
+#[test]
+fn a_plan_that_no_longer_holds_is_refused_before_it_starts() {
+    let d = planning();
+    let mut c = d.connect();
+    let digest = c.result("v1.plan", &json!({"install": ["nginx"]}))["digest"].clone();
+    d.store().set_ref(RefName::Staged, 2).unwrap();
+    let e = c.error("v1.apply", &json!({"plan": digest}));
+    assert_eq!(e["data"]["kind"], "already_staged", "{e}");
+    d.store().clear_ref(RefName::Staged).unwrap();
+    d.store().set_ref(RefName::Current, 2).unwrap();
+    let e = c.error("v1.apply", &json!({"plan": digest}));
+    assert_eq!(e["data"]["kind"], "plan_stale", "{e}");
+    // Neither took it: as the system was, it is applied.
+    d.store().set_ref(RefName::Current, 3).unwrap();
+    assert_eq!(
+        c.result("v1.apply", &json!({"plan": digest}))["state"],
+        "running"
+    );
+    c.ending();
 }
 
 #[test]

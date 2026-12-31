@@ -17,8 +17,9 @@ mod daemon {
 
     use ordin_api::{
         Call, Collected, ErrorKind, Gc, Id, Job, JobId, JobResult, Jobs, Named, Request, RpcError,
-        State, error_line, reply_line, update_line,
+        Staged, State, error_line, reply_line, update_line,
     };
+    use ordin_core::Digest;
     use serde_json::{Value, json};
 
     /// What the daemon does next.
@@ -361,7 +362,7 @@ mod daemon {
     #[test]
     fn a_result_of_another_kind_isnt_a_collection() {
         let mut other = serde_json::Map::new();
-        other.insert("apply".to_owned(), json!({"generation": 4}));
+        other.insert("later".to_owned(), json!({"generation": 4}));
         let odd = Job {
             result: Some(JobResult::Other(other)),
             ..job(State::Done, None)
@@ -500,8 +501,43 @@ mod daemon {
         ])
         .ordin(&["job", "watch", ID]);
         assert_eq!(o.status.code(), Some(11));
+        let staged = Job {
+            method: "v1.apply".to_owned(),
+            result: Some(JobResult::Apply(Staged {
+                plan: Digest::blake3(b"a plan"),
+                generation: 4,
+                record: Digest::blake3(b"a record"),
+                packages: 1,
+                files: 2,
+                bytes: 3072,
+            })),
+            ..job(State::Done, None)
+        };
+        let o = daemon(vec![watch(), Step::Reply(json!(staged))]).ordin(&["job", "watch", ID]);
+        assert_eq!(o.status.code(), Some(0));
+        assert_eq!(
+            text(&o.stdout),
+            format!(
+                "job {ID} v1.apply by user 1000: done\nstaged generation 4, from plan {}\n\
+                 took 1 package from the repository, and added 2 file objects, 3.0 KiB\n",
+                Digest::blake3(b"a plan")
+            )
+        );
+        let o = daemon(vec![watch(), Step::Reply(json!(staged))])
+            .ordin(&["job", "watch", ID, "--json"]);
+        assert_eq!(
+            json(&o)["result"],
+            json!({"apply": {
+                "bytes": 3072,
+                "files": 2,
+                "generation": 4,
+                "packages": 1,
+                "plan": Digest::blake3(b"a plan").to_string(),
+                "record": Digest::blake3(b"a record").to_string(),
+            }})
+        );
         let mut other = serde_json::Map::new();
-        other.insert("apply".to_owned(), json!({"generation": 4}));
+        other.insert("later".to_owned(), json!({"generation": 4}));
         let odd = Job {
             result: Some(JobResult::Other(other)),
             ..job(State::Done, None)
@@ -513,7 +549,7 @@ mod daemon {
         );
         let o =
             daemon(vec![watch(), Step::Reply(json!(odd))]).ordin(&["job", "watch", ID, "--json"]);
-        assert_eq!(json(&o)["result"], json!({"apply": {"generation": 4}}));
+        assert_eq!(json(&o)["result"], json!({"later": {"generation": 4}}));
         let o = daemon(vec![
             watch(),
             Step::Refuse(RpcError::new(ErrorKind::NoSuchJob, "no such job")),
@@ -604,6 +640,14 @@ mod daemon {
             vec![package("app", "1.1-1"), package("nginx", "1.2-1")],
             Some(snapshot.clone()),
         );
+        let signatures = after
+            .packages
+            .iter()
+            .map(|p| {
+                let signature = Digest::blake3(format!("signature of {}", p.manifest).as_bytes());
+                (p.manifest, [signature].into())
+            })
+            .collect();
         let plan = Plan {
             request: Request::Install(vec!["nginx".parse().unwrap()]),
             scope: Scope::System,
@@ -625,6 +669,7 @@ mod daemon {
                 snapshot,
             },
             updates: None,
+            signatures,
             expires: 1_798_243_200,
         };
         let value = serde_json::from_slice(&plan.to_canonical_bytes().unwrap()).unwrap();
