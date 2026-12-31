@@ -45,6 +45,11 @@ mod live {
     use crate::server::{Ca, Server};
 
     const STORE: &str = "/var/lib/ordin";
+    /// The file system the store is on: ext4 with fs-verity, as ordind
+    /// requires by default, in a file of its own, mounted here. The store
+    /// is a directory in it, bound on [`STORE`].
+    const IMAGE: &str = "/run/ordin-live-test.img";
+    const MOUNTED: &str = "/run/ordin-live-test";
     const PROGRAMS: &str = "/usr/libexec/ordin";
     const UNITS: &str = "/run/systemd/system";
     const POLICY: &str = "/usr/share/polkit-1/actions/com.ordinpm.policy";
@@ -97,7 +102,13 @@ mod live {
             let _ = fs::remove_file(format!("{UNITS}/ordind.service"));
             let _ = fs::remove_dir_all(format!("{UNITS}/ordind.service.d"));
             let _ = fs::remove_dir_all(PROGRAMS);
+            // Unmounted first, so nothing below is removed through them.
+            for mounted in [STORE, MOUNTED] {
+                let _ = Command::new("umount").arg(mounted).status();
+            }
             let _ = fs::remove_dir_all(STORE);
+            let _ = fs::remove_dir_all(MOUNTED);
+            let _ = fs::remove_file(IMAGE);
             let _ = fs::remove_file(POLICY);
             let _ = fs::remove_file(RULE);
             let _ = Command::new("systemctl")
@@ -108,7 +119,7 @@ mod live {
     }
 
     fn install() -> Installed {
-        for path in [STORE, PROGRAMS, POLICY, RULE] {
+        for path in [STORE, IMAGE, MOUNTED, PROGRAMS, POLICY, RULE] {
             assert!(
                 !Path::new(path).exists(),
                 "{path} is there: this machine isn't for tests"
@@ -146,7 +157,18 @@ mod live {
     }
 
     fn store() -> Store {
-        let store = Store::create(Path::new(STORE), Verity::WhereSupported).unwrap();
+        let image = fs::File::create_new(IMAGE).unwrap();
+        image.set_len(64 << 20).unwrap();
+        drop(image);
+        let here = Path::new("/");
+        run("mkfs.ext4", &["-q", "-O", "verity", IMAGE], here);
+        fs::create_dir(MOUNTED).unwrap();
+        run("mount", &["-o", "loop", IMAGE, MOUNTED], here);
+        let made = format!("{MOUNTED}/store");
+        drop(Store::create(Path::new(&made), Verity::Require).unwrap());
+        fs::create_dir(STORE).unwrap();
+        run("mount", &["--bind", &made, STORE], here);
+        let store = Store::open(Path::new(STORE), Verity::Require).unwrap();
         for (arch, parent) in [
             (Arch::X86_64, None),
             (Arch::Aarch64, Some(1)),
