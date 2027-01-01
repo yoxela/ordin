@@ -849,7 +849,7 @@ mod live {
                 v["error"].as_str().unwrap().ends_with("or it isn't yours"),
                 "{v}"
             );
-            assert_eq!(store.generations().unwrap(), [1, 2, 3]);
+            assert_eq!(store.generations().unwrap(), [1, 2, 3, 4]);
             held = None;
         });
         let end = end.unwrap();
