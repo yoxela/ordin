@@ -358,6 +358,11 @@ took {} from the repository, and added {}, {}
     )
 }
 
+/// What `ordin apply` staged, as canonical JSON.
+pub fn staged_json(s: &Staged) -> String {
+    json::canonical(&staged_value(s))
+}
+
 fn staged_value(s: &Staged) -> Value {
     object([
         ("bytes", int(s.bytes)),
@@ -455,6 +460,12 @@ pub fn stage(stage: &str) -> &str {
         "waiting" => "waiting for the store's lock",
         "reading" => "reading what the kept generations refer to",
         "removing" => "removing",
+        "checking" => "checking the plan again",
+        "opening" => "opening the plan's snapshot",
+        "fetching" => "fetching and checking what the store lacks",
+        "taking in" => "taking the files into the store",
+        "composing" => "composing /usr",
+        "staging" => "staging the new generation",
         other => other,
     }
 }
@@ -1271,6 +1282,35 @@ mod tests {
             )
         );
         assert!(staged_text(&staged(0, 0)).contains("took 0 packages"));
+        assert!(staged_text(&staged(1, 0)).contains("took 1 package from"));
+        assert_eq!(
+            staged_json(&staged(1, 3)),
+            format!(
+                "{{\"bytes\":0,\"files\":3,\"generation\":2,\"packages\":1,\
+                 \"plan\":\"{plan}\",\"record\":\"{}\"}}",
+                ordin_core::Digest::blake3(b"a record")
+            )
+        );
+    }
+
+    #[test]
+    fn every_stage_of_a_job_is_said_in_words() {
+        for (name, said) in [
+            ("starting", "starting"),
+            ("waiting", "waiting for the store's lock"),
+            ("reading", "reading what the kept generations refer to"),
+            ("removing", "removing"),
+            ("checking", "checking the plan again"),
+            ("opening", "opening the plan's snapshot"),
+            ("fetching", "fetching and checking what the store lacks"),
+            ("taking in", "taking the files into the store"),
+            ("composing", "composing /usr"),
+            ("staging", "staging the new generation"),
+            // A stage a newer daemon has is said as it is named.
+            ("later", "later"),
+        ] {
+            assert_eq!(stage(name), said);
+        }
     }
 
     /// A plan from generation 2 that changes nothing, bound to a

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The Ordin Authors
 
-//! `ordin gc` and `ordin job` (ORD-413) against a daemon that says what
+//! `ordin gc` and `ordin job` (ORD-413), `ordin plan` (ORD-430) and
+//! `ordin apply` (ORD-431) against a daemon that says what
 //! each test needs, on a socket of its own: what the CLI asks, what it
 //! prints, and the exit code it gives.
 
@@ -16,8 +17,8 @@ mod daemon {
     use std::time::Duration;
 
     use ordin_api::{
-        Call, Collected, ErrorKind, Gc, Id, Job, JobId, JobResult, Jobs, Named, Request, RpcError,
-        Staged, State, error_line, reply_line, update_line,
+        Apply, Call, Collected, ErrorKind, Gc, Id, Job, JobId, JobResult, Jobs, Named, Request,
+        RpcError, Staged, State, error_line, reply_line, update_line,
     };
     use ordin_core::Digest;
     use serde_json::{Value, json};
@@ -839,5 +840,222 @@ mod daemon {
                 .unwrap();
             assert_eq!(o.status.code(), Some(2), "{args:?}: {}", text(&o.stderr));
         }
+    }
+
+    /// The plan `ordin apply` is given.
+    const PLAN: &str = "blake3:0101010101010101010101010101010101010101010101010101010101010101";
+
+    fn plan() -> Digest {
+        PLAN.parse().unwrap()
+    }
+
+    fn apply() -> Step {
+        Step::Expect(Call::Apply(Apply {
+            plan: plan(),
+            // The tests' standard input is no terminal.
+            interactive: false,
+        }))
+    }
+
+    fn applying(state: State, stage: Option<&str>) -> Job {
+        Job {
+            method: "v1.apply".to_owned(),
+            cancellable: state == State::Running && stage != Some("staging"),
+            ..job(state, stage)
+        }
+    }
+
+    fn staged_from(plan: Digest) -> Job {
+        Job {
+            result: Some(JobResult::Apply(Staged {
+                plan,
+                generation: 4,
+                record: Digest::blake3(b"a record"),
+                packages: 2,
+                files: 3,
+                bytes: 4096,
+            })),
+            ..applying(State::Done, None)
+        }
+    }
+
+    #[test]
+    fn apply_asks_the_daemon_and_follows_its_job_to_the_generation_it_staged() {
+        let mut steps = vec![
+            apply(),
+            Step::Reply(json!(applying(State::Running, Some("waiting")))),
+        ];
+        for stage in [
+            "checking",
+            "opening",
+            "fetching",
+            "taking in",
+            "composing",
+            "staging",
+        ] {
+            steps.push(Step::Update(applying(State::Running, Some(stage))));
+        }
+        steps.push(Step::Update(staged_from(plan())));
+        let o = daemon(steps).ordin(&["apply", PLAN]);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        assert_eq!(
+            text(&o.stdout),
+            format!(
+                "staged generation 4, from plan {PLAN}\n\
+                 took 2 packages from the repository, and added 3 file objects, 4.0 KiB\n"
+            )
+        );
+        assert_eq!(
+            text(&o.stderr),
+            format!(
+                "ordin: job {ID} started; if this stops, `ordin job watch {ID}` follows it again\n\
+                 ordin: job {ID}: waiting for the store's lock\n\
+                 ordin: job {ID}: checking the plan again\n\
+                 ordin: job {ID}: opening the plan's snapshot\n\
+                 ordin: job {ID}: fetching and checking what the store lacks\n\
+                 ordin: job {ID}: taking the files into the store\n\
+                 ordin: job {ID}: composing /usr\n\
+                 ordin: job {ID}: staging the new generation\n"
+            )
+        );
+    }
+
+    #[test]
+    fn apply_as_json_says_only_what_was_staged() {
+        let o = daemon(vec![
+            apply(),
+            Step::Reply(json!(applying(State::Running, Some("waiting")))),
+            Step::Update(staged_from(plan())),
+        ])
+        .ordin(&["apply", PLAN, "--json", "--no-ask-password"]);
+        assert_eq!(o.status.code(), Some(0));
+        assert_eq!(
+            text(&o.stdout),
+            format!(
+                "{{\"bytes\":4096,\"files\":3,\"generation\":4,\"packages\":2,\
+                 \"plan\":\"{PLAN}\",\"record\":\"{}\"}}",
+                Digest::blake3(b"a record")
+            )
+        );
+        assert_eq!(text(&o.stderr), "");
+    }
+
+    #[test]
+    fn a_plan_that_cant_be_applied_now_has_its_own_exit_code() {
+        for (kind, code) in [
+            (ErrorKind::NoSuchPlan, 12),
+            (ErrorKind::PlanStale, 12),
+            (ErrorKind::AlreadyStaged, 13),
+            (ErrorKind::Forbidden, 8),
+            (ErrorKind::AuthorizationRequired, 8),
+            (ErrorKind::Misconfigured, 1),
+        ] {
+            let e = RpcError::new(kind, "no");
+            let o = daemon(vec![apply(), Step::Refuse(e.clone())]).ordin(&["apply", PLAN]);
+            assert_eq!(o.status.code(), Some(code), "{kind:?}");
+            assert_eq!(
+                text(&o.stderr),
+                format!("ordin: error: asking ordind to apply the plan {PLAN}: no\n")
+            );
+            let o = daemon(vec![apply(), Step::Refuse(e)]).ordin(&["apply", PLAN, "--json"]);
+            assert_eq!(o.status.code(), Some(code), "{kind:?}");
+            assert_eq!(
+                json(&o)["error"],
+                format!("asking ordind to apply the plan {PLAN}: no")
+            );
+        }
+        let o = daemon(vec![apply(), Step::Refuse(RpcError::busy(id()))]).ordin(&["apply", PLAN]);
+        assert_eq!(o.status.code(), Some(9));
+    }
+
+    #[test]
+    fn an_apply_that_fails_or_is_cancelled_says_so() {
+        let failed = Job {
+            error: Some(
+                "nginx carries the signature blake3:00, which the plan doesn't list".to_owned(),
+            ),
+            ..applying(State::Failed, None)
+        };
+        let o = daemon(vec![apply(), Step::Reply(json!(failed))]).ordin(&["apply", PLAN]);
+        assert_eq!(o.status.code(), Some(1));
+        assert_eq!(text(&o.stdout), "");
+        assert!(
+            text(&o.stderr).ends_with(&format!(
+                "ordin: error: job {ID} failed: nginx carries the signature blake3:00, \
+                 which the plan doesn't list\n"
+            )),
+            "{}",
+            text(&o.stderr)
+        );
+        let o = daemon(vec![
+            apply(),
+            Step::Reply(json!(applying(State::Running, Some("fetching")))),
+            Step::Update(applying(State::Cancelled, None)),
+        ])
+        .ordin(&["apply", PLAN, "--json"]);
+        assert_eq!(o.status.code(), Some(11));
+        assert_eq!(
+            json(&o)["error"],
+            format!("job {ID} was cancelled before it changed anything")
+        );
+    }
+
+    #[test]
+    fn only_the_plan_asked_for_is_taken_as_staged() {
+        // Another plan's generation, or another kind of result, is no
+        // answer to this one.
+        let other = Digest::blake3(b"another plan");
+        let o = daemon(vec![apply(), Step::Reply(json!(staged_from(other)))])
+            .ordin(&["apply", PLAN, "--json"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert_eq!(
+            json(&o)["error"],
+            format!("job {ID} staged the plan {other}, not {PLAN}")
+        );
+        let o = daemon(vec![
+            apply(),
+            Step::Reply(json!(Job {
+                result: Some(JobResult::Gc(collected(false))),
+                ..applying(State::Done, None)
+            })),
+        ])
+        .ordin(&["apply", PLAN, "--json"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert_eq!(
+            json(&o)["error"],
+            format!("job {ID} ended without staging anything")
+        );
+    }
+
+    #[test]
+    fn what_isnt_a_plans_digest_is_never_asked_about() {
+        let sha = PLAN.replace("blake3:", "sha256:");
+        for args in [
+            &["apply"][..],
+            &["apply", "plan.json"],
+            &["apply", "blake3:0101"],
+            &["apply", &sha],
+            &["apply", PLAN, PLAN],
+        ] {
+            let o = Command::new(env!("CARGO_BIN_EXE_ordin"))
+                .args(args)
+                .args(["--socket", "/nonexistent/ordind.sock"])
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {}", text(&o.stderr));
+        }
+        let o = Command::new(env!("CARGO_BIN_EXE_ordin"))
+            .args(["apply", &sha])
+            .output()
+            .unwrap();
+        assert!(
+            text(&o.stderr).contains("a plan's digest starts with 'blake3:', not \"sha256\""),
+            "{}",
+            text(&o.stderr)
+        );
+        // A daemon that isn't there can't be asked.
+        let dir = tempfile::tempdir().unwrap();
+        let o = run(&["apply", PLAN], &dir.path().join("none.sock"));
+        assert_eq!(o.status.code(), Some(10));
     }
 }

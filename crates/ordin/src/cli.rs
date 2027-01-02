@@ -51,6 +51,10 @@ pub enum Command {
     /// it, and keeps it for an hour.
     #[command(subcommand)]
     Plan(PlanCommand),
+    /// Stage the generation a plan makes, by the plan's digest, as `ordin
+    /// plan` said it: ordind fetches and checks what the store lacks, as a
+    /// job, and the running system stays as it is.
+    Apply(ApplyArgs),
     /// Work out what a request installs, from a directory of packages.
     Resolve(Box<ResolveArgs>),
     /// Install a first generation into an empty root, from a directory of
@@ -719,6 +723,36 @@ pub struct PlanOut {
     pub json: bool,
 }
 
+/// `ordin apply`.
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// The plan's digest, `blake3:` and 64 hex digits, as `ordin plan`
+    /// said it.
+    #[arg(value_name = "DIGEST", value_parser = plan_digest)]
+    pub plan: ordin_core::Digest,
+    /// Never ask for a password, even at a terminal.
+    #[arg(long)]
+    pub no_ask_password: bool,
+    /// The daemon's socket.
+    #[command(flatten)]
+    pub daemon: DaemonArgs,
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// A plan's digest: BLAKE3, as every plan's is.
+fn plan_digest(text: &str) -> Result<ordin_core::Digest, String> {
+    let digest: ordin_core::Digest = text.parse().map_err(|e| format!("{e}"))?;
+    if digest.algorithm() != ordin_core::Algorithm::Blake3 {
+        return Err(format!(
+            "a plan's digest starts with 'blake3:', not {:?}",
+            text.split_once(':').map_or(text, |(a, _)| a)
+        ));
+    }
+    Ok(digest)
+}
+
 /// `ordin job list`.
 #[derive(Debug, Args)]
 pub struct JobListArgs {
@@ -1222,6 +1256,25 @@ mod tests {
             owner("/var/lib/x=www:www").unwrap()
         );
         assert!(owner("var/lib/x").is_err());
+    }
+
+    #[test]
+    fn a_plan_is_named_by_its_blake3_digest() {
+        let hex = "ab".repeat(32);
+        let digest = plan_digest(&format!("blake3:{hex}")).unwrap();
+        assert_eq!(digest.to_string(), format!("blake3:{hex}"));
+        assert_eq!(
+            plan_digest(&format!("sha256:{hex}")).unwrap_err(),
+            "a plan's digest starts with 'blake3:', not \"sha256\""
+        );
+        for bad in [
+            "",
+            "blake3:",
+            "plan.json",
+            &format!("blake3:{}", "AB".repeat(32)),
+        ] {
+            assert!(plan_digest(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

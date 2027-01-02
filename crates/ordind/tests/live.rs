@@ -45,6 +45,11 @@ mod live {
     use crate::server::{Ca, Server};
 
     const STORE: &str = "/var/lib/ordin";
+    /// The file system the store is on: ext4 with fs-verity, as ordind
+    /// requires by default, in a file of its own, mounted here. The store
+    /// is a directory in it, bound on [`STORE`].
+    const IMAGE: &str = "/run/ordin-live-test.img";
+    const MOUNTED: &str = "/run/ordin-live-test";
     const PROGRAMS: &str = "/usr/libexec/ordin";
     const UNITS: &str = "/run/systemd/system";
     const POLICY: &str = "/usr/share/polkit-1/actions/com.ordinpm.policy";
@@ -97,7 +102,13 @@ mod live {
             let _ = fs::remove_file(format!("{UNITS}/ordind.service"));
             let _ = fs::remove_dir_all(format!("{UNITS}/ordind.service.d"));
             let _ = fs::remove_dir_all(PROGRAMS);
+            // Unmounted first, so nothing below is removed through them.
+            for mounted in [STORE, MOUNTED] {
+                let _ = Command::new("umount").arg(mounted).status();
+            }
             let _ = fs::remove_dir_all(STORE);
+            let _ = fs::remove_dir_all(MOUNTED);
+            let _ = fs::remove_file(IMAGE);
             let _ = fs::remove_file(POLICY);
             let _ = fs::remove_file(RULE);
             let _ = Command::new("systemctl")
@@ -108,7 +119,7 @@ mod live {
     }
 
     fn install() -> Installed {
-        for path in [STORE, PROGRAMS, POLICY, RULE] {
+        for path in [STORE, IMAGE, MOUNTED, PROGRAMS, POLICY, RULE] {
             assert!(
                 !Path::new(path).exists(),
                 "{path} is there: this machine isn't for tests"
@@ -146,7 +157,18 @@ mod live {
     }
 
     fn store() -> Store {
-        let store = Store::create(Path::new(STORE), Verity::WhereSupported).unwrap();
+        let image = fs::File::create_new(IMAGE).unwrap();
+        image.set_len(64 << 20).unwrap();
+        drop(image);
+        let here = Path::new("/");
+        run("mkfs.ext4", &["-q", "-O", "verity", IMAGE], here);
+        fs::create_dir(MOUNTED).unwrap();
+        run("mount", &["-o", "loop", IMAGE, MOUNTED], here);
+        let made = format!("{MOUNTED}/store");
+        drop(Store::create(Path::new(&made), Verity::Require).unwrap());
+        fs::create_dir(STORE).unwrap();
+        run("mount", &["--bind", &made, STORE], here);
+        let store = Store::open(Path::new(STORE), Verity::Require).unwrap();
         for (arch, parent) in [
             (Arch::X86_64, None),
             (Arch::Aarch64, Some(1)),
@@ -600,6 +622,97 @@ mod live {
         fs::write(format!("{kept}/versions"), format!("{record}\n")).unwrap();
         let (code, v) = said(&ordin(0, &install));
         assert_eq!(code, Some(0), "{v}");
+        applies(v["digest"].as_str().unwrap());
+    }
+
+    /// What the daemon makes of applying the plan `digest`, made from
+    /// generation 3 while nothing is staged: polkit decides for others,
+    /// and for root the plan is staged, once, through the real helpers,
+    /// into a store on a file system with fs-verity, as ordind requires
+    /// by default.
+    fn applies(digest: &str) {
+        // Someone else needs a password, and isn't asked for one here;
+        // the plan is still kept.
+        let (code, v) = said(&ordin(NOBODY, &["apply", digest, "--json"]));
+        assert_eq!(code, Some(8), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("password"), "{v}");
+
+        let (code, v) = said(&ordin(0, &["apply", digest, "--json"]));
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(
+            (&v["plan"], &v["generation"], &v["packages"], &v["files"]),
+            (&json!(digest), &json!(4), &json!(1), &json!(1)),
+            "{v}"
+        );
+        let store = Store::open(Path::new(STORE), Verity::Require).unwrap();
+        let (staged, generation) = store.read_ref(RefName::Staged).unwrap().unwrap();
+        assert_eq!(staged.generation, 4);
+        assert_eq!(json!(staged.digest.to_string()), v["record"]);
+        assert!(generation.usr.is_some(), "{generation:?}");
+        let (current, _) = store.read_ref(RefName::Current).unwrap().unwrap();
+        assert_eq!(current.generation, 3);
+        assert_eq!(
+            generation.parent.map(|p| (p.number, p.digest)),
+            Some((3, current.digest))
+        );
+        // hello's one file is in the store: root's, read-only, with
+        // fs-verity, and nothing is left where the helper wrote it.
+        let mut found = Vec::new();
+        for prefix in fs::read_dir(format!("{STORE}/objects/files")).unwrap() {
+            for object in fs::read_dir(prefix.unwrap().path()).unwrap() {
+                let path = object.unwrap().path();
+                if fs::read(&path).unwrap() == b"hello\n" {
+                    found.push(path);
+                }
+            }
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        let x = rustix::fs::statx(
+            rustix::fs::CWD,
+            &found[0],
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            rustix::fs::StatxFlags::BASIC_STATS,
+        )
+        .unwrap();
+        let verity = rustix::fs::StatxAttributes::VERITY;
+        assert!(
+            x.stx_attributes_mask.contains(verity),
+            "fs-verity isn't reported"
+        );
+        assert!(
+            x.stx_attributes.contains(verity),
+            "{} has no fs-verity",
+            found[0].display()
+        );
+        assert_eq!((x.stx_uid, x.stx_gid, x.stx_mode & 0o7777), (0, 0, 0o444));
+        let left: Vec<_> = fs::read_dir(format!("{STORE}/unpack/files"))
+            .map(|d| d.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default();
+        assert_eq!(left, Vec::<std::path::PathBuf>::new());
+        // The whole store checks.
+        let o = ordin(0, &["verify", "--store", "--root", "/", "--json"]);
+        let (code, v) = said(&o);
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(v["damaged"], false, "{v}");
+
+        // A plan is applied once.
+        let (code, v) = said(&ordin(0, &["apply", digest, "--json"]));
+        assert_eq!(code, Some(12), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("no plan"), "{v}");
+        // Nothing more is staged while a generation is.
+        let (code, v) = said(&ordin(0, &["plan", "install", "hello", "--json"]));
+        assert_eq!(code, Some(0), "{v}");
+        let again = v["digest"].as_str().unwrap();
+        let (code, v) = said(&ordin(0, &["apply", again, "--json"]));
+        assert_eq!(code, Some(13), "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("generation 4 is staged already"),
+            "{v}"
+        );
+        assert_eq!(store.generations().unwrap(), [1, 2, 3, 4]);
     }
 
     fn within(what: &str, mut done: impl FnMut() -> bool) {
@@ -698,7 +811,7 @@ mod live {
         polkit_decides();
         the_cli_asks();
         plans();
-        assert_eq!(store.generations().unwrap(), [1, 2, 3]);
+        assert_eq!(store.generations().unwrap(), [1, 2, 3, 4]);
 
         // A job whose client is killed goes on, and another follows it.
         let held = store.lock_shared().unwrap();
@@ -736,7 +849,7 @@ mod live {
                 v["error"].as_str().unwrap().ends_with("or it isn't yours"),
                 "{v}"
             );
-            assert_eq!(store.generations().unwrap(), [1, 2, 3]);
+            assert_eq!(store.generations().unwrap(), [1, 2, 3, 4]);
             held = None;
         });
         let end = end.unwrap();
@@ -746,8 +859,8 @@ mod live {
             panic!("{end:?}");
         };
         assert_eq!(gc.removed, [1, 2]);
-        // So its sandbox lets it do its work.
-        assert_eq!(store.generations().unwrap(), [3]);
+        // So its sandbox lets it do its work; what a ref names stays.
+        assert_eq!(store.generations().unwrap(), [3, 4]);
 
         // Once nobody needs it, it goes; the next client starts another.
         drop(c);
@@ -765,6 +878,6 @@ mod live {
         systemctl(&["stop", "ordind.socket", "ordind.service"]);
         let (code, v) = said(&ordin(0, &["gc", "--json"]));
         assert_eq!(code, Some(10), "{v}");
-        assert_eq!(store.generations().unwrap(), [3]);
+        assert_eq!(store.generations().unwrap(), [3, 4]);
     }
 }
